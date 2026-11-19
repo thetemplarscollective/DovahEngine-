@@ -1,0 +1,198 @@
+== ARMO (real EDIDs) ==
+--- ArmorIronCuirass 0x00012e49 (ARMO) ---
+  DATA (8 B): 7d 00 00 00 00 00 f0 41
+  DNAM (4 B): c4 09 00 00
+  BOD2 (8 B): 04 00 00 00 01 00 00 00
+  value=125 weight=30
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000003503
+  BOD2 slots=0x00000004
+  ARMA 0x00012e48 race=0x00000019 M=Armor\Iron\Male\CuirassLight_1.nif F=Armor\Iron\F\CuirassLight_1.nif
+--- ArmorIronHelmet 0x00012e4d (ARMO) ---
+  DATA (8 B): 3c 00 00 00 00 00 a0 40
+  DNAM (4 B): dc 05 00 00
+  BOD2 (8 B): 02 10 00 00 01 00 00 00
+  value=60 weight=5
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000002102
+  BOD2 slots=0x00001002
+  ARMA 0x00012e4c race=0x00000019 M=Armor\Iron\Male\Helmet.nif F=Armor\Iron\F\Helmet.nif
+  ARMA 0x000babfe race=0x00013740 M=Armor\Iron\Male\HelmetArgonian.nif F=Armor\Iron\F\HelmetArgonian.nif
+  ARMA 0x000babff race=0x00013745 M=Armor\Iron\Male\HelmetKhajiit.nif F=Armor\Iron\F\HelmetKhajiit.nif
+--- ArmorIronBoots 0x00012e4b (ARMO) ---
+  DATA (8 B): 19 00 00 00 00 00 c0 40
+  DNAM (4 B): e8 03 00 00
+  BOD2 (8 B): 80 00 00 00 01 00 00 00
+  value=25 weight=6
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000001401
+  BOD2 slots=0x00000080
+  ARMA 0x00012e4a race=0x00000019 M=Armor\Iron\Male\Boots_1.nif F=Armor\Iron\F\Boots_1.nif
+--- ArmorIronGauntlets 0x00012e46 (ARMO) ---
+  DATA (8 B): 19 00 00 00 00 00 a0 40
+  DNAM (4 B): e8 03 00 00
+  BOD2 (8 B): 08 00 00 00 01 00 00 00
+  value=25 weight=5
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000001401
+  BOD2 slots=0x00000008
+  ARMA 0x00012e47 race=0x00000019 M=Armor\Iron\Male\Gauntlets_1.nif F=Armor\Iron\F\Gauntlets_1.nif
+--- ArmorIronShield 0x00012eb6 (ARMO) ---
+  DATA (8 B): 3c 00 00 00 00 00 40 41
+  DNAM (4 B): d0 07 00 00
+  BOD2 (8 B): 00 02 00 00 01 00 00 00
+  value=60 weight=12
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000002803
+  BOD2 slots=0x00000200
+  ARMA 0x00012eb8 race=0x00000019 M=Armor\Iron\Shield.nif F=
+--- ClothesFarmShirt01: NOT FOUND ---
+--- ClothesFarmPants01: NOT FOUND ---
+--- ClothesFarmBoots01 0x0001be1b (ARMO) ---
+  DATA (8 B): 02 00 00 00 00 00 80 3f
+  DNAM (4 B): 00 00 00 00
+  BOD2 (8 B): 80 00 00 00 02 00 00 00
+  value=2 weight=1
+  armor rating (DNAM f32)=0
+  BOD2 slots=0x00000080
+  ARMA 0x0001be19 race=0x00000019 M=Clothes\FarmClothes01\bootsm_1.nif F=Clothes\FarmClothes01\shoesf_1.nif
+
+== ALCH food vs potion ==
+--- FoodBread01A 0x00065c97 (ALCH) ---
+  DATA (4 B): cd cc 4c 3e
+  ENIT (20 B): 02 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 94 af 0c 00
+  ENIT flags=0x00000002
+  MODL=Clutter\Food\Bread01A.nif
+--- FoodSweetRoll: NOT FOUND ---
+--- FoodApple 0x00064b2e (ALCH) ---
+  DATA (4 B): cd cc cc 3d
+  ENIT (20 B): 03 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 94 af 0c 00
+  ENIT flags=0x00000003
+  MODL=Clutter\Food\Apple01.nif
+--- FoodCheeseWheel01A 0x00064b33 (ALCH) ---
+  DATA (4 B): 00 00 00 40
+  ENIT (20 B): 0a 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 94 af 0c 00
+  ENIT flags=0x0000000a
+  MODL=Clutter\Food\CheeseWheel01A.nif
+--- RestoreHealth01 0x0003eadd (ALCH) ---
+  DATA (4 B): 00 00 00 3f
+  ENIT (20 B): 11 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 35 64 0b 00
+  ENIT flags=0x00000011
+  MODL=Clutter\Potions\PotionHealthLesser.nif
+--- RestoreStamina02 0x00039be8 (ALCH) ---
+  DATA (4 B): 00 00 00 3f
+  ENIT (20 B): 2c 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 35 64 0b 00
+  ENIT flags=0x0000002c
+  MODL=Clutter\Potions\PotionStaminaGreat.nif
+--- FoodWineAlto 0x0003133b (ALCH) ---
+  DATA (4 B): 00 00 00 3f
+  ENIT (20 B): 0c 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 35 64 0b 00
+  ENIT flags=0x0000000c
+  MODL=Clutter\Wine\WineBottle01B.nif
+--- Gold001 0x0000000f (MISC) ---
+  DATA (8 B): 01 00 00 00 00 00 00 00
+  value=1 weight=0
+  MODL=Clutter\Coin01.nif
+
+== BOOK ==
+--- Book2CommonGreatWar 0x000f456d (BOOK) ---
+  DATA (16 B): 00 00 00 00 ff ff ff ff 06 00 00 00 00 00 80 3f
+  value=0 weight=NaN
+  MODL=Clutter\Books\Book02LowPoly02.nif
+--- Book3ValuableBlades 0x000f4530 (BOOK) ---
+  DATA (16 B): 00 00 00 00 ff ff ff ff 0b 00 00 00 00 00 80 3f
+  value=0 weight=NaN
+  MODL=Clutter\Books\BasicBook06.nif
+
+== LVLI ==
+--- LVLI LItemBarrelFoodSame70 0x0010fcfb ---
+  LVLD (1 B): 1e
+  LVLO: lvl 1 count 1 LItemFoodCabbage 0x0010bf6e (LVLI)
+  LVLO: lvl 1 count 1 LItemFoodAppleGreen 0x0010bf71 (LVLI)
+  LVLO: lvl 1 count 1 LItemFoodAppleRed 0x0010bf70 (LVLI)
+  LVLO: lvl 1 count 1 LItemFoodCarrot 0x0010bf74 (LVLI)
+  LVLO: lvl 1 count 1 LItemFoodPotato 0x0010bf72 (LVLI)
+  LVLO: lvl 1 count 1 LItemFoodTomato 0x0010bf73 (LVLI)
+  LVLO: lvl 1 count 1 LItemFoodSalt 0x0010f5e7 (LVLI)
+  7 LVLO entries
+--- LVLI LItemFoodInnCommon 0x00098e5f ---
+  LVLD (1 B): 00
+  LVLO: lvl 1 count 1 FoodApple 0x00064b2e (ALCH)
+  LVLO: lvl 1 count 1 FoodBread01A 0x00065c97 (ALCH)
+  LVLO: lvl 1 count 1 FoodBread01B 0x00065c98 (ALCH)
+  LVLO: lvl 1 count 1 FoodApple02 0x00064b2f (ALCH)
+  LVLO: lvl 1 count 1 FoodCarrot 0x00064b40 (ALCH)
+  LVLO: lvl 1 count 1 FoodCheeseWedge01 0x00064b31 (ALCH)
+  LVLO: lvl 1 count 1 FoodCheeseWedge02 0x00064b32 (ALCH)
+  LVLO: lvl 1 count 1 FoodHoneyNutTreat 0x00064b38 (ALCH)
+  LVLO: lvl 1 count 1 FoodLeeksGrilled 0x00064b3e (ALCH)
+  LVLO: lvl 1 count 1 FoodPie 0x00064b43 (ALCH)
+  LVLO: lvl 1 count 1 FoodPotatoesBaked 0x00064b3a (ALCH)
+  LVLO: lvl 1 count 1 FoodSalmonCooked 0x00064b3b (ALCH)
+  LVLO: lvl 1 count 1 FoodSlaughterfishCooked 0x00064b3c (ALCH)
+  LVLO: lvl 1 count 1 FoodSweetroll 0x00064b3d (ALCH)
+  LVLO: lvl 1 count 1 FoodTomato 0x00064b42 (ALCH)
+  LVLO: lvl 1 count 1 SaltPile 0x00034cdf (INGR)
+  LVLO: lvl 1 count 1 FoodVenisonCooked 0x000722bd (ALCH)
+  LVLO: lvl 1 count 1 FoodRabbitCooked 0x000722c2 (ALCH)
+  LVLO: lvl 1 count 1 FoodHorkerMeatCooked 0x0007224e (ALCH)
+  LVLO: lvl 1 count 1 FoodGoatMeatCooked 0x0007224c (ALCH)
+  LVLO: lvl 1 count 1 FoodChickenCooked 0x000e8947 (ALCH)
+  LVLO: lvl 1 count 1 FoodChickenCooked 0x000e8947 (ALCH)
+  LVLO: lvl 1 count 1 FoodBeefCooked 0x000721e8 (ALCH)
+  LVLO: lvl 1 count 1 FoodBeefCooked 0x000721e8 (ALCH)
+  LVLO: lvl 1 count 1 FoodBeefCooked 0x000721e8 (ALCH)
+  25 LVLO entries
+--- LVLI LItemInnRuralDrink 0x00098e5e ---
+  LVLD (1 B): 00
+  LVLO: lvl 1 count 1 Ale 0x00034c5e (ALCH)
+  LVLO: lvl 1 count 1 FoodMead 0x00034c5d (ALCH)
+  LVLO: lvl 1 count 1 FoodWineBottle02 0x0003133c (ALCH)
+  LVLO: lvl 1 count 1 Ale 0x00034c5e (ALCH)
+  LVLO: lvl 1 count 1 FoodMead 0x00034c5d (ALCH)
+  LVLO: lvl 1 count 1 FoodWineAlto 0x0003133b (ALCH)
+  LVLO: lvl 1 count 1 LItemInnRuralDrinkSpecificMeads 0x0009af06 (LVLI)
+  7 LVLO entries
+--- LVLI LootGoldChange 0x00037c2b ---
+  LVLD (1 B): 0a
+  LVLO: lvl 1 count 1 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 2 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 3 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 4 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 5 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 6 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 7 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 8 Gold001 0x0000000f (MISC)
+  LVLO: lvl 1 count 9 Gold001 0x0000000f (MISC)
+  9 LVLO entries
+--- LVLI LItemMiscVendorClothing75 0x0009af15 ---
+  LVLD (1 B): 19
+  LVLO: lvl 1 count 1 LItemClothesFarmAll 0x0009af17 (LVLI)
+  LVLO: lvl 1 count 1 LItemClothesRegular 0x0009af18 (LVLI)
+  LVLO: lvl 1 count 1 LItemClothesWork 0x0009af16 (LVLI)
+  3 LVLO entries
+
+== player head ==
+  FaceGen 00000007.nif does NOT exist in Meshes0/1
+  generic head-ish NIFs under actors/character (20):
+    meshes/actors/character/character assets/childhead.nif
+    meshes/actors/character/character assets/decapitatedheadfemaleargonian_0.nif
+    meshes/actors/character/character assets/decapitatedheadfemaleargonian_1.nif
+    meshes/actors/character/character assets/decapitatedheadfemalekhajiit_0.nif
+    meshes/actors/character/character assets/decapitatedheadfemalekhajiit_1.nif
+    meshes/actors/character/character assets/decapitatedheadgorehumanoidfemale_0.nif
+    meshes/actors/character/character assets/decapitatedheadgorehumanoidfemale_1.nif
+    meshes/actors/character/character assets/decapitatedheadgorehumanoidmale_0.nif
+    meshes/actors/character/character assets/decapitatedheadgorehumanoidmale_1.nif
+    meshes/actors/character/character assets/decapitatedheadmaleargonian_0.nif
+    meshes/actors/character/character assets/decapitatedheadmaleargonian_1.nif
+    meshes/actors/character/character assets/decapitatedheadmalekhajiit_0.nif
+    meshes/actors/character/character assets/decapitatedheadmalekhajiit_1.nif
+    meshes/actors/character/character assets/femalehead.nif
+    meshes/actors/character/character assets/femaleheadargonian.nif
+    meshes/actors/character/character assets/femaleheadkhajiit.nif
+    meshes/actors/character/character assets/femaleheadwerewolf.nif
+    meshes/actors/character/character assets/malehead.nif
+    meshes/actors/character/character assets/maleheadargonian.nif
+    meshes/actors/character/character assets/maleheadkhajiit.nif
+
+== player NPC_ 0x00000007 ==
+  type=NPC_ edid=Some("Player")
+  ACBS: 30 00 00 00 32 00 32 00 01 00 00 00 64 00 64 00 00 00 00 00 32 00 00 00
+  RNAM: 46 37 01 00
+  DOFT: 7c 69 01 00

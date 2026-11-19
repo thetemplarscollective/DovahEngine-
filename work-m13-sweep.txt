@@ -1,0 +1,85 @@
+    Finished `release` profile [optimized] target(s) in 2.52s
+     Running `target/release/examples/nif_sweep test-data/Skyrim_-_Meshes0.bsa test-data/Skyrim_-_Meshes1.bsa`
+test-data/Skyrim_-_Meshes0.bsa: version 105, 19338 files, 18757 .nif
+  ... 2000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 4000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 6000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 8000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 10000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 12000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 14000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 16000/18757 in test-data/Skyrim_-_Meshes0.bsa
+  ... 18000/18757 in test-data/Skyrim_-_Meshes0.bsa
+test-data/Skyrim_-_Meshes1.bsa: version 105, 14127 files, 3070 .nif
+  ... 2000/3070 in test-data/Skyrim_-_Meshes1.bsa
+
+=== NIF sweep summary ===
+archives: 2
+files listed: 33465
+.nif files: 21827
+parsed ok: 21821
+extract failures: none
+parse failures: 6 total
+       4  unsupported NIF version 0x14020007 (user 11, BS stream 32); only 20.2.0.7 with BS stream 83 or 100 is supported
+           e.g. meshes/architecture/farmhouse/fern01.nif
+           e.g. meshes/architecture/farmhouse/fern02.nif
+           e.g. meshes/test/testwhite01.nif
+           e.g. meshes/test/testwhite02.nif
+       2  unsupported NIF version 0x14020007 (user 11, BS stream 34); only 20.2.0.7 with BS stream 83 or 100 is supported
+           e.g. meshes/weapons/1handmelee/1handsword.nif
+           e.g. meshes/weapons/2handmelee/2handsword.nif
+panics: none
+BS stream versions:
+  BS 100: 21821 files
+files with zero meshes: 464 (of 21821 parsed)
+  of those, with a BSDynamicTriShape block: 1
+files with a BSDynamicTriShape block (any): 3686
+BSDynamicTriShape blocks: 21132 parsed, 0 with trailing bytes (max 0 bytes)
+dynamic sections with size != stride x num_vertices: 0
+dynamic positions parsed: 8179552, outside bounding sphere: 18276
+shapes with no inline vertices (geometry in skin partition): 5848 BSTriShape, 21132 BSDynamicTriShape
+BSTriShape blocks with BOTH inline vertices and a skin instance: 0
+NiSkinPartition blocks: 26915, with trailing bytes: 0; NiSkinData blocks with trailing bytes: 0
+meshes reconstructed from skin partitions (bind pose): 26942
+top block types in zero-mesh files:
+     464  NiNode
+     337  BSXFlags
+     274  NiFloatInterpolator
+     228  NiBoolInterpolator
+     214  NiTransformInterpolator
+     212  NiAlphaProperty
+     211  BSEffectShaderProperty
+     208  NiBoolData
+     206  NiPSysBoundUpdateModifier
+     206  NiPSysData
+     206  NiPSysAgeDeathModifier
+     206  BSPSysLODModifier
+  e.g. meshes/actors/ambient/chicken/character assets/skeleton.nif
+  e.g. meshes/actors/ambient/hare/character assets/skeleton.nif
+  e.g. meshes/actors/atronachflame/character assets/skeleton.nif
+  e.g. meshes/actors/atronachfrost/character assets/skeleton.nif
+  e.g. meshes/actors/atronachstorm/character assets/skeleton.nif
+meshes assembled: 80447 (35885508 vertices, 41839747 triangles)
+files with unknown block types: 14237
+top unknown block types (124 distinct):
+   37143  NiFloatInterpolator
+   34251  NiFloatData
+   17686  NiTransformInterpolator
+   16493  NiTransformData
+   13004  bhkCollisionObject
+   12853  BSXFlags
+   10812  bhkRigidBody
+    8672  BSEffectShaderPropertyFloatController
+    8393  NiBoolTimelineInterpolator
+    8161  bhkMoppBvTreeShape
+    8092  BSEffectShaderProperty
+    8061  NiBlendFloatInterpolator
+    8047  bhkCompressedMeshShape
+    8047  bhkCompressedMeshShapeData
+    7766  NiBoolInterpolator
+    4844  NiTextKeyExtraData
+    4698  NiControllerSequence
+    4674  NiTransformController
+    4622  NiBoolData
+    3753  NiBlendBoolInterpolator
+elapsed: 145.4s

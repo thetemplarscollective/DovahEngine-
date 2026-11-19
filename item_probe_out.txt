@@ -1,0 +1,376 @@
+inn children: 485
+
+== pickupable refs in the inn: 199 ==
+  ref 0x001060af BOOK  Book2CommonGreatWar pos=(-687,-614,156)
+  ref 0x001060ae BOOK  Book3ValuableBlades pos=(66,1070,-225)
+  ref 0x001060ad BOOK  Book3ValuableThereBeDragons pos=(-1160,-10,56)
+  ref 0x001060ac BOOK  Book2CommonFallFromGlory pos=(-728,920,67)
+  ref 0x000f9959 BOOK  Book3ValuableDragonborn pos=(209,798,-190)
+  ref 0x000dec56 MISC  BasicTankard01 pos=(223,872,-192)
+  ref 0x000dec55 MISC  Quill01 pos=(253,872,-191)
+  ref 0x00038079 MISC  Spigot01 pos=(-1179,112,78)
+  ref 0x00031345 ALCH  FoodWineBottle02 pos=(-1240,-121,0)
+  ref 0x00031344 ALCH  FoodWineBottle02 pos=(-1258,-144,16)
+  ref 0x00031343 ALCH  FoodWineAlto pos=(-1193,-108,6)
+  ref 0x00031342 ALCH  FoodWineAlto pos=(-1257,-121,0)
+  ref 0x00031341 ALCH  FoodWineAlto pos=(-1201,-88,0)
+  ref 0x00031340 ALCH  FoodWineAlto pos=(-1197,-72,0)
+  ref 0x0003133f ALCH  FoodWineAlto pos=(-1210,-97,0)
+  ref 0x0003133e ALCH  FoodWineBottle02 pos=(-1141,-6,78)
+  ref 0x0003133d ALCH  FoodWineAlto pos=(-1144,66,78)
+  ref 0x0003328a ALCH  FoodSalmonCooked pos=(-1158,39,79)
+  ref 0x00033288 ALCH  FoodCheeseWheel02B pos=(-1143,14,79)
+  ref 0x00033287 ALCH  FoodCheeseWheel02A pos=(-1166,9,78)
+  ref 0x00033286 ALCH  FoodCheeseWheel01B pos=(-1174,-153,78)
+  ref 0x00033285 ALCH  FoodCheeseWheel01A pos=(-1148,-71,78)
+  ref 0x00033284 ALCH  FoodCheeseWedge02 pos=(-1154,22,78)
+  ref 0x00033283 ALCH  FoodCheeseWedge01 pos=(-1138,-45,78)
+  ref 0x0003327a MISC  BasicWoodenPlate01 pos=(-1158,38,78)
+  ref 0x0006013e MISC  Bucket01 pos=(-1469,28,0)
+  ref 0x0006012d ALCH  FoodWineAlto pos=(-1524,63,18)
+  ref 0x0006012c ALCH  FoodWineBottle02 pos=(-1542,136,18)
+  ref 0x0006012b ALCH  FoodWineBottle02 pos=(-1529,146,18)
+  ref 0x00060129 MISC  BasicTankard01 pos=(-1524,55,63)
+  ref 0x00060126 MISC  BasicKnife01 pos=(-1523,58,109)
+  ref 0x00060125 MISC  BasicKnife01 pos=(-1523,65,104)
+  ref 0x00060124 MISC  BasicFork01 pos=(-1526,71,109)
+  ref 0x00060123 MISC  BasicFork01 pos=(-1522,82,110)
+  ref 0x00060122 MISC  Bucket01 pos=(-1534,118,108)
+  ref 0x0006011e ALCH  FoodWineAlto pos=(-1540,50,18)
+  ref 0x0006011d ALCH  FoodWineAlto pos=(-1536,76,18)
+  ref 0x0006011c ALCH  FoodWineBottle02 pos=(-1532,91,18)
+  ref 0x0006011b ALCH  FoodWineBottle02 pos=(-1536,104,18)
+  ref 0x0006011a ALCH  FoodWineBottle02 pos=(-1532,119,18)
+  ref 0x00060119 MISC  Basket03 pos=(-1530,132,63)
+  ref 0x000600fc ALCH  FoodSalmonCooked pos=(33,-319,64)
+  ref 0x000600fb MISC  BasicWoodenPlate01 pos=(34,-320,63)
+  ref 0x000600fa ALCH  FoodCheeseWheel01A pos=(59,-353,63)
+  ref 0x000600f9 ALCH  FoodCheeseWedge01 pos=(1,-376,63)
+  ref 0x000600f8 ALCH  FoodWineBottle02 pos=(3,-344,63)
+  ref 0x000600f7 ALCH  FoodCheeseWheel02B pos=(-37,-365,64)
+  ref 0x000600f6 ALCH  FoodCheeseWedge02 pos=(-42,-353,63)
+  ref 0x000600f5 ALCH  FoodCheeseWheel02A pos=(-17,-358,63)
+  ref 0x000600f4 MISC  BasicWoodenPlate01 pos=(-50,-321,63)
+  ref 0x000600f3 ALCH  FoodSalmonCooked pos=(-51,-320,64)
+  ref 0x000600f2 ALCH  FoodWineAlto pos=(-10,-340,63)
+  ref 0x000600f1 MISC  Gold001 pos=(-687,480,64)
+  ref 0x000600f0 MISC  Gold001 pos=(-689,495,64)
+  ref 0x000600ef MISC  Gold001 pos=(-680,502,64)
+  ref 0x000600ee MISC  BasicTankard01 pos=(-715,498,64)
+  ref 0x000600ed WEAP  IronDagger pos=(-719,471,65)
+  ref 0x000600eb MISC  Gold001 pos=(-697,490,64)
+  ref 0x000600dd ALCH  FoodBlackBriarMead pos=(-866,-876,60)
+  ref 0x0006014e MISC  BasicWoodenPlate01 pos=(-472,-317,63)
+  ref 0x0006014f MISC  BasicWoodenPlate01 pos=(-556,-318,63)
+  ref 0x00060158 MISC  BasicWoodenPlate01 pos=(-44,323,63)
+  ref 0x00060159 MISC  BasicWoodenPlate01 pos=(46,325,63)
+  ref 0x0006015c MISC  BasicWoodenPlate01 pos=(-551,323,63)
+  ref 0x0006015d MISC  BasicWoodenPlate01 pos=(-461,326,63)
+  ref 0x00060162 ALCH  FoodWineBottle02 pos=(-499,-354,63)
+  ref 0x00060163 ALCH  FoodWineAlto pos=(-506,-343,63)
+  ref 0x00060164 ALCH  FoodWineBottle02 pos=(-527,-356,63)
+  ref 0x00060168 ALCH  FoodWineBottle02 pos=(-4,345,63)
+  ref 0x00060169 ALCH  FoodWineAlto pos=(0,369,63)
+  ref 0x0006016a ALCH  FoodWineBottle02 pos=(10,357,63)
+  ref 0x0006016b ALCH  FoodWineAlto pos=(8,383,63)
+  ref 0x0006016c ALCH  FoodWineAlto pos=(-436,346,63)
+  ref 0x0006016d ALCH  FoodWineAlto pos=(-439,362,63)
+  ref 0x0006016e ALCH  FoodWineBottle02 pos=(-455,365,63)
+  ref 0x00060179 MISC  BasicTankard01 pos=(-495,349,63)
+  ref 0x0006017b MISC  BasicTankard01 pos=(-25,341,63)
+  ref 0x0006017c MISC  BasicTankard01 pos=(57,347,63)
+  ref 0x00060182 MISC  BasicTankard01 pos=(-588,-329,69)
+  ref 0x00060185 MISC  BasicTankard01 pos=(-450,-337,63)
+  ref 0x00060187 MISC  BasicTankard01 pos=(37,-340,63)
+  ref 0x00060189 MISC  BasicTankard01 pos=(-67,-339,64)
+  ref 0x0006018a ALCH  FoodBread01A pos=(-484,-344,63)
+  ref 0x0006018b ALCH  FoodBread01A pos=(-522,-337,63)
+  ref 0x0006018e ALCH  FoodBread01A pos=(84,-350,63)
+  ref 0x00060191 ALCH  FoodBread01A pos=(-503,371,63)
+  ref 0x00060192 ALCH  FoodBread01A pos=(-528,358,63)
+  ref 0x00060193 ALCH  FoodBread01A pos=(-590,361,63)
+  ref 0x00060194 ALCH  FoodBread01A pos=(-73,345,63)
+  ref 0x00060195 ALCH  FoodBread01A pos=(-82,372,63)
+  ref 0x000601a4 MISC  Bucket01 pos=(-1262,380,108)
+  ref 0x000601a5 MISC  Basket03 pos=(-1196,374,63)
+  ref 0x000601a9 ALCH  FoodBread01A pos=(-1279,380,63)
+  ref 0x000601aa ALCH  FoodBread01A pos=(-1261,378,63)
+  ref 0x000601ab ALCH  FoodBread01A pos=(-1246,380,63)
+  ref 0x000601ac ALCH  FoodBread01A pos=(-1226,377,63)
+  ref 0x000601ad MISC  Basket01 pos=(-1206,376,108)
+  ref 0x000601b2 ALCH  FoodWineAlto pos=(-1277,383,18)
+  ref 0x000601b3 ALCH  FoodWineBottle02 pos=(-1260,376,18)
+  ref 0x000601b4 ALCH  FoodWineBottle02 pos=(-1246,386,18)
+  ref 0x000601b5 ALCH  FoodWineAlto pos=(-1229,385,18)
+  ref 0x000601b6 ALCH  FoodWineBottle02 pos=(-1215,383,18)
+  ref 0x000601b7 ALCH  FoodWineBottle02 pos=(-1205,371,18)
+  ref 0x000601b8 ALCH  FoodWineBottle02 pos=(-1193,383,18)
+  ref 0x000601b9 ALCH  FoodWineBottle02 pos=(-1182,369,18)
+  ref 0x000601c7 MISC  Basket01 pos=(-683,-664,0)
+  ref 0x000601d1 WEAP  IronWarAxe pos=(-1160,-29,18)
+  ref 0x000601d2 MISC  BasicTankard01 pos=(-1160,110,78)
+  ref 0x000601d3 MISC  BasicTankard01 pos=(-1145,93,78)
+  ref 0x000601d4 MISC  BasicTankard01 pos=(-1165,101,16)
+  ref 0x000601d5 MISC  BasicTankard01 pos=(-1167,116,16)
+  ref 0x000601d6 MISC  BasicTankard01 pos=(-1166,84,16)
+  ref 0x000601d7 MISC  BasicTankard01 pos=(-1163,69,21)
+  ref 0x000601d8 MISC  BasicTankard01 pos=(-1166,135,21)
+  ref 0x000601d9 ALCH  FoodWineBottle02 pos=(-1237,-147,16)
+  ref 0x000601da MISC  Bucket01 pos=(-1234,151,16)
+  ref 0x000601db MISC  Gold001 pos=(-1179,73,56)
+  ref 0x000601dd MISC  Gold001 pos=(-1174,57,56)
+  ref 0x000601de MISC  Gold001 pos=(-1174,86,56)
+  ref 0x000601df MISC  Gold001 pos=(-1180,98,56)
+  ref 0x000601e0 MISC  Gold001 pos=(-1166,100,56)
+  ref 0x000601f1 MISC  Basket05 pos=(-1122,-609,62)
+  ref 0x000601f2 MISC  Bucket01 pos=(-1118,-561,62)
+  ref 0x00060207 MISC  Kettle01 pos=(-796,452,0)
+  ref 0x00060209 MISC  Kettle01 pos=(-675,-470,0)
+  ref 0x0006020e MISC  Basket05 pos=(-848,452,1)
+  ref 0x0006020f MISC  Basket04 pos=(-1116,450,0)
+  ref 0x00093a59 MISC  BasicTankard01 pos=(-1528,74,63)
+  ref 0x00093a5a MISC  BasicTankard01 pos=(-1529,94,63)
+  ref 0x00093a5b MISC  BasicTankard01 pos=(-540,341,63)
+  ref 0x0009dce7 MISC  BasicWoodenPlate01 pos=(-213,325,63)
+  ref 0x0009dce6 MISC  BasicWoodenPlate01 pos=(-303,323,63)
+  ref 0x0009dcef ALCH  FoodBread01A pos=(-341,372,63)
+  ref 0x0009dcee ALCH  FoodBread01A pos=(-332,345,63)
+  ref 0x0009dced MISC  BasicTankard01 pos=(-203,347,63)
+  ref 0x0009dcec MISC  BasicTankard01 pos=(-285,341,63)
+  ref 0x0009dceb ALCH  FoodWineAlto pos=(-252,383,63)
+  ref 0x0009dcea ALCH  FoodWineBottle02 pos=(-250,357,63)
+  ref 0x0009dce9 ALCH  FoodWineAlto pos=(-260,369,63)
+  ref 0x0009dce8 ALCH  FoodWineBottle02 pos=(-264,345,63)
+  ref 0x0009dd04 MISC  CastIronPotSmall01 pos=(-691,26,29)
+  ref 0x0009dd03 MISC  CastIronPotMedium01 pos=(-654,57,48)
+  ref 0x00093f90 ALCH  FoodWineBottle02A pos=(-672,469,64)
+  ref 0x00093f8f ALCH  FoodWineBottle02 pos=(-664,485,64)
+  ref 0x00093f8e ALCH  FoodWineBottle02 pos=(-662,503,64)
+  ref 0x00093f8d ALCH  FoodWineBottle02 pos=(-662,519,64)
+  ref 0x00093f8c ALCH  FoodApple pos=(-677,539,64)
+  ref 0x00093f8b ALCH  FoodApple02 pos=(-669,548,64)
+  ref 0x00093f8a ALCH  FoodApple02 pos=(-659,544,64)
+  ref 0x00093f89 ALCH  FoodApple02 pos=(-669,567,64)
+  ref 0x00093f88 ALCH  FoodApple pos=(-663,574,71)
+  ref 0x00093f87 ALCH  FoodApple pos=(-667,558,64)
+  ref 0x00093f86 ALCH  FoodBread01A pos=(-690,554,64)
+  ref 0x00093f85 ALCH  FoodBread01A pos=(-687,572,64)
+  ref 0x00093f78 MISC  Gold001 pos=(19,1065,-225)
+  ref 0x00093f76 MISC  Gold001 pos=(36,1067,-226)
+  ref 0x00093f75 MISC  Gold001 pos=(31,1071,-225)
+  ref 0x00093f74 MISC  Gold001 pos=(25,1068,-225)
+  ref 0x00093f72 WEAP  SteelDagger pos=(20,1075,-224)
+  ref 0x00093f69 ALCH  RestoreStamina02 pos=(524,574,-177)
+  ref 0x00093f68 ALCH  FortifySkillBlock01 pos=(527,587,-177)
+  ref 0x00093e8f ALCH  FortifySkillDestruction01 pos=(539,785,-239)
+  ref 0x00093e8b ALCH  FortifySkillOneHanded01 pos=(552,774,-239)
+  ref 0x00093e8a ALCH  RestoreStamina02 pos=(556,761,-239)
+  ref 0x00093e80 ALCH  RestoreMagicka01 pos=(554,748,-239)
+  ref 0x00093d8c ALCH  RestoreHealth01 pos=(554,734,-239)
+  ref 0x00093d86 ALCH  ResistFire25 pos=(541,741,-239)
+  ref 0x00093d81 ALCH  FortifyHealth01 pos=(536,722,-239)
+  ref 0x00093d80 ALCH  FortifyHealth02 pos=(554,722,-237)
+  ref 0x00093d7f INGR  TundraCotton pos=(538,748,-188)
+  ref 0x00093d78 INGR  TundraCotton pos=(552,745,-188)
+  ref 0x00093d77 INGR  Taproot pos=(544,779,-188)
+  ref 0x00093d76 INGR  SlaughterfishEgg01 pos=(555,734,-146)
+  ref 0x00093d75 INGR  SlaughterfishEgg01 pos=(550,719,-146)
+  ref 0x00093d74 INGR  SlaughterfishEgg01 pos=(546,727,-146)
+  ref 0x00093d73 INGR  SlaughterfishEgg01 pos=(554,726,-146)
+  ref 0x00093d72 INGR  SlaughterfishEgg01 pos=(544,736,-146)
+  ref 0x00093d71 INGR  NordicBarnacles pos=(553,747,-145)
+  ref 0x00093d70 INGR  SaltPile pos=(550,763,-145)
+  ref 0x00093d6f INGR  IceWraithTeeth pos=(552,783,-147)
+  ref 0x00093d6e INGR  IceWraithTeeth pos=(545,778,-141)
+  ref 0x00093d6d INGR  Lavender pos=(537,867,-163)
+  ref 0x00093d6c INGR  GiantToes pos=(557,877,-164)
+  ref 0x00093d6b INGR  glowDust pos=(537,881,-165)
+  ref 0x00093fa7 MISC  Basket02 pos=(-667,714,0)
+  ref 0x00093fa6 MISC  Basket05 pos=(-672,897,0)
+  ref 0x00093fa4 MISC  BasicTankard01 pos=(-791,888,64)
+  ref 0x00093fa3 MISC  BasicTankard01 pos=(-811,888,64)
+  ref 0x00093fa2 ALCH  FoodWineAlto pos=(-741,903,64)
+  ref 0x00093fa1 ALCH  FoodWineAlto pos=(-760,888,64)
+  ref 0x00093fa0 ALCH  FoodWineAltoA pos=(-761,904,64)
+  ref 0x00093f9f ALCH  FoodWineAltoA pos=(-779,899,64)
+  ref 0x00093f9e ALCH  FoodWineAlto pos=(-801,902,64)
+  ref 0x000a0d74 AMMO  SteelArrow pos=(304,490,-256)
+  ref 0x000ff228 MISC  MQ106DragonParchment pos=(286,829,-192)
+  ref 0x000a0e2f WEAP  SteelSword pos=(81,503,-154)
+  ref 0x000a0d77 WEAP  AkaviriKatana pos=(47,505,-154)
+  ref 0x000a0e41 WEAP  OrcishGreatsword pos=(11,508,-154)
+  ref 0x000a0d66 WEAP  LongBow pos=(240,498,-153)
+pickupable by type: {"MISC": 73, "WEAP": 7, "INGR": 15, "AMMO": 1, "BOOK": 5, "ALCH": 98}
+all placed refs by base type: {"MISC": 73, "INGR": 15, "IDLM": 6, "FURN": 25, "ACTI": 18, "FLOR": 25, "ALCH": 98, "WEAP": 7, "STAT": 170, "MSTT": 5, "LIGH": 8, "BOOK": 5, "NPC_": 3, "CONT": 18, "AMMO": 1, "DOOR": 6, "SOUN": 1}
+
+== position collisions ==
+  pos [45.927822, 473.17105, -217.87614]: 2 refs (pickupable involved: false)
+    ref 0x000a0d79 ACTI WeaponRackMidACTIVATOR
+    ref 0x000a0d84 ACTI WeaponRackMid
+  pos [239.82874, 466.3477, -216.8084]: 2 refs (pickupable involved: false)
+    ref 0x000a0d67 ACTI WeaponRackMidACTIVATOR
+    ref 0x000a0d6b ACTI WeaponRackMid
+  pos [-507.83194, -353.46634, 7.6293945e-6]: 2 refs (pickupable involved: false)
+    ref 0x0010c0cd STAT FarmTable01
+    ref 0x0005ed98 FURN FarmTableBench01
+  pos [-634.0, 800.0, 0.0]: 2 refs (pickupable involved: false)
+    ref 0x00093bdb DOOR RifRmSmSecretCabinetPanel01
+    ref 0x00093bcd DOOR MQDelphineSecretDoor
+  pos [-1406.2025, 185.72386, 149.56093]: 6 refs (pickupable involved: false)
+    ref 0x00065feb FLOR HangingRabbit02
+    ref 0x00065fea FLOR HangingRabbit02
+    ref 0x000397e8 FLOR HangingRabbit01
+    ref 0x000397ea STAT HangingAnimalsRing02
+    ref 0x000397eb FLOR HangingRabbit01
+    ref 0x000397ed FLOR HangingRabbit01
+  pos [-258.2342, 357.05798, 7.6293945e-6]: 2 refs (pickupable involved: false)
+    ref 0x0010c0c9 STAT FarmTable01
+    ref 0x0009dce5 FURN FarmTableBench01
+  pos [207.84087, 467.0123, -216.8084]: 2 refs (pickupable involved: false)
+    ref 0x000a0d72 ACTI WeaponRackMid
+    ref 0x000a0d73 ACTI WeaponRackMidACTIVATOR
+  pos [13.939874, 473.8356, -217.87614]: 2 refs (pickupable involved: false)
+    ref 0x000a0d86 ACTI WeaponRackMid
+    ref 0x000a0db2 ACTI WeaponRackMidACTIVATOR
+  pos [-1400.2943, -149.49873, 146.48946]: 7 refs (pickupable involved: false)
+    ref 0x00065fe9 FLOR HangingRabbit02
+    ref 0x00020bf8 STAT HangingAnimalsRing02
+    ref 0x00039795 FLOR HangingPheasant02
+    ref 0x00039796 FLOR HangingRabbit01
+    ref 0x00039797 FLOR HangingRabbit01
+    ref 0x00039799 FLOR HangingPheasant01
+    ref 0x0003979a FLOR HangingPheasant02
+  pos [-1222.9663, -160.0, 0.0]: 2 refs (pickupable involved: false)
+    ref 0x00036c34 STAT BarRight01
+    ref 0x0005ed91 STAT BarStraight01
+  pos [2.1480827, -356.44608, 7.6293945e-6]: 2 refs (pickupable involved: false)
+    ref 0x0010c0cc STAT FarmTable01
+    ref 0x0001341e FURN FarmTableBench01
+  pos [239.44167, 705.51215, -255.01263]: 2 refs (pickupable involved: false)
+    ref 0x0010d962 FURN LeanTableMarker
+    ref 0x00036366 FURN MQ203_EsbernTable
+  pos [-896.0, 0.0, 0.0]: 2 refs (pickupable involved: false)
+    ref 0x000600a1 STAT FarmIntInnEnd03
+    ref 0x000539e6 STAT FarmIntInnEnd06
+  pos [-1222.9663, 160.0, 0.0]: 2 refs (pickupable involved: false)
+    ref 0x00036c36 STAT BarLeft01
+    ref 0x0005ed92 STAT BarStraight01
+  pos [-512.0, 0.0, 0.0]: 2 refs (pickupable involved: false)
+    ref 0x0005d6a8 STAT FarmIntInnWall01
+    ref 0x0009dd06 STAT FarmIntLHFirePit03
+  pos [1.4422302, 357.05798, 7.6293945e-6]: 2 refs (pickupable involved: false)
+    ref 0x0010c0cb STAT FarmTable01
+    ref 0x000600a8 FURN FarmTableBench01
+  pos [77.921364, 472.5062, -217.87614]: 2 refs (pickupable involved: false)
+    ref 0x000a0d7b ACTI WeaponRackMid
+    ref 0x000a0d7e ACTI WeaponRackMidACTIVATOR
+  pos [-512.8564, 357.34555, 7.6293945e-6]: 2 refs (pickupable involved: false)
+    ref 0x0010c0ca STAT FarmTable01
+    ref 0x0005ed9a FURN FarmTableBench01
+  pos [271.82233, 465.6829, -216.8084]: 2 refs (pickupable involved: false)
+    ref 0x000a0d68 ACTI WeaponRackMid
+    ref 0x000a0d6a ACTI WeaponRackMidACTIVATOR
+  pos [-1400.2943, -87.33522, 146.48946]: 7 refs (pickupable involved: false)
+    ref 0x00065fe8 FLOR HangingRabbit02
+    ref 0x000600b2 FLOR HangingPheasant02
+    ref 0x000600b1 FLOR HangingPheasant01
+    ref 0x000600af FLOR HangingRabbit01
+    ref 0x000600ae FLOR HangingRabbit01
+    ref 0x000600ad FLOR HangingPheasant02
+    ref 0x000600ac STAT HangingAnimalsRing02
+
+== CONT containers in the inn ==
+  ref 0x00036c37 BarrelFood01 pos=Some([-1133.6656, 370.59222, 2.2888184e-5])
+    CNTO: 1x LItemBarrelFoodSame70 0x0010fcfb (LVLI)
+  ref 0x0006013c Dresser01 pos=Some([-1116.7323, -578.1521, 3.4332275e-5])
+    CNTO: 4x LItemMiscVendorClothing75 0x0009af15 (LVLI)
+  ref 0x000600b7 BarrelFood01 pos=Some([-1519.235, -270.4993, 2.2888184e-5])
+    CNTO: 1x LItemBarrelFoodSame70 0x0010fcfb (LVLI)
+  ref 0x000600b5 BarrelFood01 pos=Some([-1494.8229, -210.13127, 2.2888184e-5])
+    CNTO: 1x LItemBarrelFoodSame70 0x0010fcfb (LVLI)
+  ref 0x0006014c TreasBanditChestEMPTY pos=Some([-705.43774, -711.4515, 0.0])
+  ref 0x000601c3 CommonWardrobe01 pos=Some([-681.63574, -574.17413, 3.0517578e-5])
+    CNTO: 1x LItemMiscVendorClothing75 0x0009af15 (LVLI)
+  ref 0x000601ed BarrelFood01 pos=Some([193.06264, 376.5248, 2.2888184e-5])
+    CNTO: 1x LItemBarrelFoodSame70 0x0010fcfb (LVLI)
+  ref 0x000539e4 BarrelFish01 pos=Some([252.55632, -322.4402, 2.2888184e-5])
+    CNTO: 1x LItemFoodSaltSmall 0x0010d964 (LVLI)
+    CNTO: 1x LItemFoodFishList 0x0010cd5e (LVLI)
+  ref 0x000539dd TreasBanditChestEMPTY pos=Some([-1092.1967, -711.4515, 0.0])
+  ref 0x00093f97 PersonalChestSmall pos=Some([-1021.76245, 687.7144, 6.0856342e-5])
+    CNTO: 1x LootImperialLuck 0x000aa02c (LVLI)
+    CNTO: 2x LItemMiscVendorAnimalPart75 0x0009af0b (LVLI)
+    CNTO: 2x LItemMiscVendorMiscItems75 0x0009af0a (LVLI)
+    CNTO: 1x LootPerkGoldenTouchChange 0x000424eb (LVLI)
+    CNTO: 1x LootGoldChange 0x00037c2b (LVLI)
+    CNTO: 1x TGLootProwlersProfit 0x000fff52 (LVLI)
+    CNTO: 1x LItemTorch05 0x00000e60 (LVLI)
+  ref 0x00093f83 DelphineSecretRoomChest pos=Some([52.023705, 508.0285, -255.99994])
+    CNTO: 1x LootGoldChange 0x00037c2b (LVLI)
+    CNTO: 1x LootPerkGoldenTouchChange 0x000424eb (LVLI)
+    CNTO: 1x LootImperialLuck 0x000aa02c (LVLI)
+    CNTO: 1x LootWarlockChestPotions100 0x000350a1 (LVLI)
+    CNTO: 1x LootWarlockScrolls100 0x0003509e (LVLI)
+    CNTO: 1x TGLootProwlersProfit 0x000fff52 (LVLI)
+  ref 0x00093f7b MiscSack02SmallFlat pos=Some([102.727936, 1074.348, -241.96082])
+    CNTO: 1x LItemBarrelFoodSameSmall 0x0010d95b (LVLI)
+  ref 0x00093f7a MiscSack02SmallFlat pos=Some([91.72351, 1095.8024, -250.58241])
+    CNTO: 1x LItemBarrelFoodSameSmall 0x0010d95b (LVLI)
+  ref 0x00093f79 MiscSackLarge pos=Some([133.6385, 1057.0204, -232.31595])
+    CNTO: 1x LItemBarrelFoodSame70 0x0010fcfb (LVLI)
+  ref 0x00093c77 BarrelIngredientCommon01 pos=Some([544.7618, 873.5218, -256.0])
+    CNTO: 1x LItemBarrelIngredientsCommonSame100 0x0010c1e1 (LVLI)
+  ref 0x00093fa5 MiscSackLarge pos=Some([-870.9145, 893.59375, 27.621092])
+    CNTO: 1x LItemBarrelFoodSame70 0x0010fcfb (LVLI)
+  ref 0x000539ef MQ201PlayerContainerNoResetNEW pos=Some([253.16821, 1083.0791, -256.0])
+  ref 0x00078c0f MerchantRiverwoodSleepingGiantChest pos=Some([-460.25726, -113.87775, -179.52594])
+    CNTO: 1x SaltPile 0x00034cdf (INGR)
+    CNTO: 10x LItemFoodInnCommon 0x00098e5f (LVLI)
+    CNTO: 7x LItemInnRuralDrink 0x00098e5e (LVLI)
+    CNTO: 1x VendorGoldInn 0x00072aea (LVLI)
+    CNTO: 1x LItemHonningbrewWhiterunRuralInnDrink 0x00101d80 (LVLI)
+    CNTO: 2x LItemApothecaryIngredienstRare75 0x0009cd4a (LVLI)
+    CNTO: 4x LItemApothecaryIngredienstUncommon75 0x0009cd49 (LVLI)
+    CNTO: 6x LItemApothecaryIngredientsCommon75 0x0009cd48 (LVLI)
+    CNTO: 3x Wheat 0x0004b0ba (INGR)
+    CNTO: 3x Mushroom06 0x0004da25 (INGR)
+    CNTO: 1x LItemApothecaryRecipesCommon100 0x0010f91a (LVLI)
+    CNTO: 1x LItemApothecaryRecipesPoisons50 0x0010f91b (LVLI)
+
+== item field layouts ==
+--- IronSword 0x00012eb7 (WEAP) ---
+  DATA (10 B): 19 00 00 00 00 00 10 41 07 00
+  DNAM (100 B): 01 00 00 00 00 00 80 3f 00 00 80 3f 00 00 00 00 00 00 00 00 00 00 00 00 00 ff 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 3f cd cc 4c 3f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 06 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff 00 00 00 00 00 00 40 3f
+  DESC (4 B): 00 00 00 00
+  value=25 weight=9
+  damage@8=7
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000000001
+  MODL=Weapons\Iron\LongSword.nif
+--- IronDagger 0x0001397e (WEAP) ---
+  DATA (10 B): 0a 00 00 00 00 00 00 40 04 00
+  DNAM (100 B): 02 00 00 00 66 66 a6 3f 33 33 33 3f 40 00 00 00 00 00 00 00 00 00 00 00 00 ff 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 80 3f 00 00 00 3f 00 00 00 3f 00 00 80 3f c3 f5 a8 3e 00 00 00 00 00 00 00 00 00 00 00 00 06 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff 00 00 00 00 00 00 00 00
+  DESC (4 B): 00 00 00 00
+  value=10 weight=2
+  damage@8=4
+  armor rating (DNAM f32)=0.000000000000000000000000000000000000000000003
+  MODL=Weapons\Iron\IronDagger.nif
+--- IronArmor: NOT FOUND ---
+--- IronHelmet: NOT FOUND ---
+--- IronBoots: NOT FOUND ---
+--- IronGauntlets: NOT FOUND ---
+--- IronShield: NOT FOUND ---
+--- Tankard: NOT FOUND ---
+--- SweetRoll: NOT FOUND ---
+--- FoodBread01: NOT FOUND ---
+--- Lockpick 0x0000000a (MISC) ---
+  DATA (8 B): 02 00 00 00 00 00 00 00
+  value=2 weight=0
+  MODL=Clutter\Common\Lockpick.nif
+--- ClothesFarm01: NOT FOUND ---
+--- PotionMinorHealing: NOT FOUND ---
+
+== player head ==
+  could not open test-data/Skyrim - Meshes0.bsa: I/O error: No such file or directory (os error 2)
+  could not open test-data/Skyrim - Meshes1.bsa: I/O error: No such file or directory (os error 2)
+  FaceGen 00000007.nif does NOT exist in Meshes0/1
+  generic head-ish NIFs under actors/character (0):

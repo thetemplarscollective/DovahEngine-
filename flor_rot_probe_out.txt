@@ -1,0 +1,41 @@
+warning: unnecessary parentheses around type
+  --> crates/dovah-app/examples/flor_rot_probe.rs:47:26
+   |
+47 |     let mut map: HashMap<([u32; 6]), Vec<(u32, String)>> = HashMap::new();
+   |                          ^        ^
+   |
+   = note: `#[warn(unused_parens)]` (part of `#[warn(unused)]`) on by default
+help: remove these parentheses
+   |
+47 -     let mut map: HashMap<([u32; 6]), Vec<(u32, String)>> = HashMap::new();
+47 +     let mut map: HashMap<[u32; 6], Vec<(u32, String)>> = HashMap::new();
+   |
+
+  FLOR ref 0x00065feb HangingRabbit02 pos=(-1406.2,185.7,149.6) rot=(0.000,-0.000,1.571)
+  FLOR ref 0x00065fea HangingRabbit02 pos=(-1406.2,185.7,149.6) rot=(0.000,-0.000,5.498)
+  FLOR ref 0x00065fe9 HangingRabbit02 pos=(-1400.3,-149.5,146.5) rot=(0.000,-0.000,1.571)
+  FLOR ref 0x00065fe8 HangingRabbit02 pos=(-1400.3,-87.3,146.5) rot=(0.000,-0.000,2.671)
+  FLOR ref 0x00039795 HangingPheasant02 pos=(-1400.3,-149.5,146.5) rot=(0.000,-0.000,2.356)
+  FLOR ref 0x00039796 HangingRabbit01 pos=(-1400.3,-149.5,146.5) rot=(0.000,-0.000,3.142)
+  FLOR ref 0x00039797 HangingRabbit01 pos=(-1400.3,-149.5,146.5) rot=(0.000,-0.000,0.785)
+  FLOR ref 0x00039799 HangingPheasant01 pos=(-1400.3,-149.5,146.5) rot=(0.000,-0.000,4.712)
+  FLOR ref 0x0003979a HangingPheasant02 pos=(-1400.3,-149.5,146.5) rot=(0.000,-0.000,5.498)
+  FLOR ref 0x000397e8 HangingRabbit01 pos=(-1406.2,185.7,149.6) rot=(0.000,-0.000,0.000)
+  FLOR ref 0x000397eb HangingRabbit01 pos=(-1406.2,185.7,149.6) rot=(0.000,-0.000,2.356)
+  FLOR ref 0x000397ed HangingRabbit01 pos=(-1406.2,185.7,149.6) rot=(0.000,-0.000,3.927)
+  FLOR ref 0x00060131 HangingFrostMirriam pos=(-1391.6,61.1,198.3) rot=(0.000,-0.000,4.816)
+  FLOR ref 0x00060130 HangingElvesEar01 pos=(-1390.2,92.7,193.6) rot=(0.000,-0.000,1.508)
+  FLOR ref 0x0006012f HangingGarlicBraid pos=(-1391.0,116.9,197.0) rot=(0.000,-0.000,6.066)
+  FLOR ref 0x0006012e HangingGarlicBraid pos=(-1391.5,138.5,197.0) rot=(0.000,-0.000,3.425)
+  FLOR ref 0x000600ea CoinPurseMedium pos=(-701.1,476.8,63.2) rot=(-0.002,-0.003,0.000)
+  FLOR ref 0x000600b2 HangingPheasant02 pos=(-1400.3,-87.3,146.5) rot=(0.000,-0.000,0.315)
+  FLOR ref 0x000600b1 HangingPheasant01 pos=(-1400.3,-87.3,146.5) rot=(0.000,-0.000,5.812)
+  FLOR ref 0x000600af HangingRabbit01 pos=(-1400.3,-87.3,146.5) rot=(0.000,-0.000,1.885)
+  FLOR ref 0x000600ae HangingRabbit01 pos=(-1400.3,-87.3,146.5) rot=(0.000,-0.000,4.242)
+  FLOR ref 0x000600ad HangingPheasant02 pos=(-1400.3,-87.3,146.5) rot=(0.000,-0.000,3.456)
+  FLOR ref 0x000601e1 CoinPurseSmall pos=(-1174.8,-40.3,23.8) rot=(0.000,0.000,0.000)
+  FLOR ref 0x00093f73 CoinPurseLarge pos=(23.6,1091.8,-225.6) rot=(-0.005,-0.003,0.450)
+  FLOR ref 0x00093f9b CoinPurseSmall pos=(-824.6,901.8,62.7) rot=(0.010,0.003,1.599)
+
+== (position + rotation) collisions among FLOR ==
+  (none — every FLOR ref is unique by position+rotation)

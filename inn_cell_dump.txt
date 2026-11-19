@@ -1,0 +1,206 @@
+CELL RiverwoodSleepingGiantInn form=0x000133c6 name="s#" interior=true
+  placed objects: 485 {"NAVM": 1, "REFR": 481, "ACHR": 3}
+  ACHR 0x0003550c -> NPC_ Embry
+  ACHR 0x00013485 -> NPC_ Delphine
+  ACHR 0x00013486 -> NPC_ Orgnar
+  distinct model paths: 159 (20 REFRs with no model: triggers/markers)
+  MODEL Architecture\Farmhouse\FarmhouseAnimDoor01.nif
+  MODEL Architecture\Farmhouse\FarmhouseAnimDoor02.nif
+  MODEL Architecture\Farmhouse\FarmhouseLDoor01.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBCorner01.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBCorner02.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBCorner03.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBCorner04.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBMiddle01.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBWall01.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBWall02.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBWall03.nif
+  MODEL Architecture\Farmhouse\Interior\Basement\FarmBWallEntrance05.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntInnEnd01.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntInnEnd02.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntInnEnd03.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntInnEnd06.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntInnWall01.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntInnWallEntrance01.nif
+  MODEL Architecture\Farmhouse\Interior\FarmIntLHFirePit03.nif
+  MODEL Architecture\Riften\Interior\SmallRoomFirst\RifRmSmSecretCabinetDoor01.nif
+  MODEL Architecture\Riften\Interior\SmallRoomFirst\RifRmSmSecretCabinetPanel01.nif
+  MODEL Clutter\BarSet\BarCornerIn01.nif
+  MODEL Clutter\BarSet\BarLeft01.nif
+  MODEL Clutter\BarSet\BarRight01.nif
+  MODEL Clutter\BarSet\BarStraight01.nif
+  MODEL Clutter\Barrel01.NIF
+  MODEL Clutter\Barrel02.nif
+  MODEL Clutter\Basket01.NIF
+  MODEL Clutter\Basket02.NIF
+  MODEL Clutter\Basket03.NIF
+  MODEL Clutter\Basket04.NIF
+  MODEL Clutter\Basket05.NIF
+  MODEL Clutter\Bones\DeerSkullHornsStatic.nif
+  MODEL Clutter\Books\BasicBook06.nif
+  MODEL Clutter\Books\BasicBook07.nif
+  MODEL Clutter\Books\Book02LowPoly02.nif
+  MODEL Clutter\Books\BookSkyrim.nif
+  MODEL Clutter\BreweryCaskLargeClosed01.nif
+  MODEL Clutter\Bucket01.NIF
+  MODEL Clutter\Candles\CandleHornChandelier01.nif
+  MODEL Clutter\Candles\CandleHornChandelier02.nif
+  MODEL Clutter\Candles\CandleHornFloor01.nif
+  MODEL Clutter\Candles\CandleHornTable01.nif
+  MODEL Clutter\Candles\CandleHornWall01.nif
+  MODEL Clutter\CivilWar\CivilWarMap01.nif
+  MODEL Clutter\Coin01.nif
+  MODEL Clutter\Common\CommonShelf01.nif
+  MODEL Clutter\Common\CommonTable02.nif
+  MODEL Clutter\Common\CommonTableLow02.nif
+  MODEL Clutter\Common\CommonTableRound01.nif
+  MODEL Clutter\Common\CommonTableSquare01.nif
+  MODEL Clutter\Common\Dresser01.nif
+  MODEL Clutter\Common\Quill01.nif
+  MODEL Clutter\Common\Wardrobe01.nif
+  MODEL Clutter\Containers\Chest01\Chest01.nif
+  MODEL Clutter\Containers\MiscSack02SmallFlat.nif
+  MODEL Clutter\Containers\MiscSackLarge.nif
+  MODEL Clutter\DeadAnimals\HangingAnimalsRing02.nif
+  MODEL Clutter\DeadAnimals\HangingPheasant01.nif
+  MODEL Clutter\DeadAnimals\HangingPheasant02.nif
+  MODEL Clutter\DeadAnimals\HangingRabbit01.nif
+  MODEL Clutter\DeadAnimals\HangingRabbit02.nif
+  MODEL Clutter\DeadAnimals\MountedFemaleElk.nif
+  MODEL Clutter\DeadAnimals\MountedMaleElk.nif
+  MODEL Clutter\DeadAnimals\WallMountedMudcrab01.nif
+  MODEL Clutter\Dining Set\BasicFork01.nif
+  MODEL Clutter\Dining Set\BasicKnife01.nif
+  MODEL Clutter\Dining Set\BasicTankard01.nif
+  MODEL Clutter\Dining Set\BasicWoodenPlate01.nif
+  MODEL Clutter\DragonMap\DragonParchment01.nif
+  MODEL Clutter\Firewood\FirewoodPileLarge01.nif
+  MODEL Clutter\Firewood\FirewoodPileSmall01.nif
+  MODEL Clutter\Floral\SnowberryWreath.nif
+  MODEL Clutter\Food\Apple01.nif
+  MODEL Clutter\Food\Apple02.nif
+  MODEL Clutter\Food\Bread01A.nif
+  MODEL Clutter\Food\CheeseWedge01.nif
+  MODEL Clutter\Food\CheeseWedge02.nif
+  MODEL Clutter\Food\CheeseWheel01A.nif
+  MODEL Clutter\Food\CheeseWheel01B.nif
+  MODEL Clutter\Food\CheeseWheel02A.nif
+  MODEL Clutter\Food\CheeseWheel02B.nif
+  MODEL Clutter\Food\CookedSalmonSteak01.nif
+  MODEL Clutter\Hay\HayBale01.nif
+  MODEL Clutter\Hay\HayMound01.nif
+  MODEL Clutter\Hay\HayScatter02.nif
+  MODEL Clutter\Ingredients\GiantsToe.nif
+  MODEL Clutter\Ingredients\Glowdust01.nif
+  MODEL Clutter\Ingredients\IceWraithTeeth.nif
+  MODEL Clutter\Ingredients\SaltPile.nif
+  MODEL Clutter\Ingredients\SprigganTaproot.nif
+  MODEL Clutter\Kettle01.NIF
+  MODEL Clutter\Kitchen\CastIronPotMedium01.nif
+  MODEL Clutter\Kitchen\CastIronPotSmall01.nif
+  MODEL Clutter\Meadery\MeadBarrel01.nif
+  MODEL Clutter\Meadery\Spigot01.nif
+  MODEL Clutter\Pelts\PeltFloor01.nif
+  MODEL Clutter\Pelts\PeltFloor02.nif
+  MODEL Clutter\Pelts\PeltFloor03.nif
+  MODEL Clutter\Pelts\PeltHanging01.nif
+  MODEL Clutter\Pelts\PeltHanging02.nif
+  MODEL Clutter\Pelts\PeltHanging03.nif
+  MODEL Clutter\Potions\MeadBlackBriar.nif
+  MODEL Clutter\Potions\PotionFortifyHealthExtra.nif
+  MODEL Clutter\Potions\PotionFortifyHealthLesser.nif
+  MODEL Clutter\Potions\PotionFortifySkill01.nif
+  MODEL Clutter\Potions\PotionHealthLesser.nif
+  MODEL Clutter\Potions\PotionMagickaLesser.nif
+  MODEL Clutter\Potions\PotionResistFire50.nif
+  MODEL Clutter\Potions\PotionStaminaGreat.nif
+  MODEL Clutter\PracticeDummy\PracticeDummy01.nif
+  MODEL Clutter\WeaponRack\WRSingle01.nif
+  MODEL Clutter\WeaponRack\WRSingleEndCap01.nif
+  MODEL Clutter\WeaponRack\WRSingleTrigger02.nif
+  MODEL Clutter\Wine\WineBottle01A.nif
+  MODEL Clutter\Wine\WineBottle01B.nif
+  MODEL Clutter\Wine\WineBottle02A.nif
+  MODEL Clutter\Wine\WineBottle02B.nif
+  MODEL Clutter\WoodFires\FireplaceWood01Burning.nif
+  MODEL Effects\Ambient\FXAmbBeamDust02.nif
+  MODEL Furniture\AlchemyWorkbench.nif
+  MODEL Furniture\AlchemyWorkstation.nif
+  MODEL Furniture\Common\CommonBed01.nif
+  MODEL Furniture\Common\CommonChair01.nif
+  MODEL Furniture\CounterLeanMarker.nif
+  MODEL Furniture\EnchantingWorkStation.nif
+  MODEL Furniture\Farm\FarmTable01.nif
+  MODEL Furniture\Farm\FarmTableBench01.nif
+  MODEL Furniture\LeanTableMarker.nif
+  MODEL Furniture\MQ203_EsbernTable.nif
+  MODEL Furniture\Noble\NobleBedSingle01.nif
+  MODEL Furniture\Noble\NobleChair01.nif
+  MODEL Furniture\Noble\NobleEndTable01.nif
+  MODEL Furniture\Noble\NobleTableShort01.nif
+  MODEL Furniture\Noble\NobleTableThin01.nif
+  MODEL Furniture\WoodenChair01.nif
+  MODEL MarkerCOCHeading.nif
+  MODEL MarkerX.nif
+  MODEL MarkerXHeading.nif
+  MODEL Marker_North.nif
+  MODEL Markers\BlackPlane01.nif
+  MODEL Plants\CoinBagLarge.nif
+  MODEL Plants\CoinBagMed.nif
+  MODEL Plants\CoinBagSmall.nif
+  MODEL Plants\HangingElvesEar01.nif
+  MODEL Plants\HangingFrostMirriam01.nif
+  MODEL Plants\HangingGarlicBraid01.nif
+  MODEL Plants\Lavender01.nif
+  MODEL Plants\NordicBarnacle01.nif
+  MODEL Plants\SlaughterfishEgg01.nif
+  MODEL Plants\TundraCotton01.nif
+  MODEL Weapons\Akaviri\BladesSword.nif
+  MODEL Weapons\Iron\IronDagger.nif
+  MODEL Weapons\Iron\WarAxe.nif
+  MODEL Weapons\Orcish\OrcishGreatsword.nif
+  MODEL Weapons\Steel\SteelArrow.nif
+  MODEL Weapons\Steel\SteelDagger.nif
+  MODEL Weapons\Steel\SteelSword.nif
+  MODEL Weapons\Wooden\Woodenbow.nif
+  REFR 0x0010fedb -> STAT XMarker [MarkerX.nif]
+  REFR 0x0010fed8 -> STAT BlackPlane01 [Markers\BlackPlane01.nif]
+  REFR 0x0010fcba -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x0010fcb9 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x0010fcb8 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x0010fcb7 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x0010d9ef -> STAT XMarker [MarkerX.nif]
+  REFR 0x0010d962 -> FURN LeanTableMarker [Furniture\LeanTableMarker.nif]
+  REFR 0x001027da -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x00105580 -> STAT XMarker [MarkerX.nif]
+  REFR 0x000ff228 -> MISC MQ106DragonParchment [Clutter\DragonMap\DragonParchment01.nif]
+  REFR 0x00093bdb -> DOOR RifRmSmSecretCabinetPanel01 [Architecture\Riften\Interior\SmallRoomFirst\RifRmSmSecretCabinetPanel01.nif]
+  REFR 0x000bcf06 -> ACTI defaultSceneStartTrigger
+  REFR 0x000bd05a -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000bd058 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000bd056 -> STAT XMarker [MarkerX.nif]
+  REFR 0x000b3a3f -> ACTI DefaultOnEnterTrigger
+  REFR 0x000ade4e -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000ade0b -> STAT XMarker [MarkerX.nif]
+  REFR 0x0006deb4 -> FURN CounterBarLeanMarker [Furniture\CounterLeanMarker.nif]
+  REFR 0x0005ed9a -> FURN FarmTableBench01 [Furniture\Farm\FarmTableBench01.nif]
+  REFR 0x0002135e -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000212ff -> ACTI DefaultOnEnterTrigger
+  REFR 0x000212f4 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000e3a79 -> DOOR FarmhouseAnimDoor02 [Architecture\Farmhouse\FarmhouseAnimDoor02.nif]
+  REFR 0x000c65b3 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000c65af -> FURN LeanTableMarker [Furniture\LeanTableMarker.nif]
+  REFR 0x0002c745 -> FURN CounterBarLeanMarker [Furniture\CounterLeanMarker.nif]
+  REFR 0x000539ef -> CONT MQ201PlayerContainerNoResetNEW [Clutter\Containers\Chest01\Chest01.nif]
+  REFR 0x0005eda7 -> FURN CommonBed01L [Furniture\Common\CommonBed01.nif]
+  REFR 0x00098e60 -> STAT XMarker [MarkerX.nif]
+  REFR 0x0008afc4 -> STAT XMarker [MarkerX.nif]
+  REFR 0x00078c0f -> CONT MerchantRiverwoodSleepingGiantChest [Clutter\Containers\Chest01\Chest01.nif]
+  REFR 0x000750c0 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x000750bf -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x0003fb03 -> ACTI TriggerBox
+  REFR 0x00037be3 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x00037be2 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x00036369 -> STAT XMarkerHeading [MarkerXHeading.nif]
+  REFR 0x00036366 -> FURN MQ203_EsbernTable [Furniture\MQ203_EsbernTable.nif]
+  ... and 445 more REFRs

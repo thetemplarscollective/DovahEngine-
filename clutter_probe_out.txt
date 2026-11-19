@@ -1,0 +1,230 @@
+inn children: 485
+
+== pickupable refs dropped by cell.rs filters ==
+  DROPPED ref 0x000ff228 MISC MQ106DragonParchment (initially disabled)
+pickupables kept: 198, dropped: 1
+
+== FLOR refs (harvestable?) ==
+  ref 0x00065feb base 0x00038b0e HangingRabbit02
+  ref 0x00065fea base 0x00038b0e HangingRabbit02
+  ref 0x00065fe9 base 0x00038b0e HangingRabbit02
+  ref 0x00065fe8 base 0x00038b0e HangingRabbit02
+  ref 0x00039795 base 0x00038b0c HangingPheasant02
+  ref 0x00039796 base 0x00038b0f HangingRabbit01
+  ref 0x00039797 base 0x00038b0f HangingRabbit01
+  ref 0x00039799 base 0x00038b0d HangingPheasant01
+  ref 0x0003979a base 0x00038b0c HangingPheasant02
+  ref 0x000397e8 base 0x00038b0f HangingRabbit01
+  ref 0x000397eb base 0x00038b0f HangingRabbit01
+  ref 0x000397ed base 0x00038b0f HangingRabbit01
+  ref 0x00060131 base 0x00034d2c HangingFrostMirriam
+  ref 0x00060130 base 0x00034d2d HangingElvesEar01
+  ref 0x0006012f base 0x00034d30 HangingGarlicBraid
+  ref 0x0006012e base 0x00034d30 HangingGarlicBraid
+  ref 0x000600ea base 0x000d8e7f CoinPurseMedium
+  ref 0x000600b2 base 0x00038b0c HangingPheasant02
+  ref 0x000600b1 base 0x00038b0d HangingPheasant01
+  ref 0x000600af base 0x00038b0f HangingRabbit01
+  ref 0x000600ae base 0x00038b0f HangingRabbit01
+  ref 0x000600ad base 0x00038b0c HangingPheasant02
+  ref 0x000601e1 base 0x000d790c CoinPurseSmall
+  ref 0x00093f73 base 0x000d8e80 CoinPurseLarge
+  ref 0x00093f9b base 0x000d790c CoinPurseSmall
+  base 0x00038b0e HangingRabbit02 fields:
+    EDID: 48 61 6e 67 69 6e 67 52 61 62 62 69 74 30 32 00
+    OBND: eb ff f1 ff db ff f3 ff fe ff 09 00
+    FULL: 91 fa 00 00
+    MODL: (40 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 0a 07 01 00
+    FNAM: 00 00
+    PFIG: 9e 5c 06 00 -> 0x00065c9e ALCH Some("FoodRabbit")
+    SNAM: ab db 04 00 -> 0x0004dbab SNDR Some("ITMIngredientMeatUp")
+    PFPC: 64 64 64 64
+  base 0x00038b0c HangingPheasant02 fields:
+    EDID: 48 61 6e 67 69 6e 67 50 68 65 61 73 61 6e 74 30 32 00
+    OBND: eb ff ef ff cd ff f1 ff ff ff 04 00
+    FULL: 94 4e 00 00
+    MODL: (42 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 4b 0a 01 00
+    FNAM: 00 00
+    PFIG: 9d 5c 06 00 -> 0x00065c9d ALCH Some("FoodPheasant")
+    SNAM: ab db 04 00 -> 0x0004dbab SNDR Some("ITMIngredientMeatUp")
+    PFPC: 64 64 64 64
+  base 0x00038b0f HangingRabbit01 fields:
+    EDID: 48 61 6e 67 69 6e 67 52 61 62 62 69 74 30 31 00
+    OBND: ec ff eb ff ce ff f7 ff fb ff 0b 00
+    FULL: 2a cf 00 00 -> 0x0000cf2a CELL None
+    MODL: (40 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 76 0b 01 00
+    FNAM: 00 00
+    PFIG: 9e 5c 06 00 -> 0x00065c9e ALCH Some("FoodRabbit")
+    SNAM: ab db 04 00 -> 0x0004dbab SNDR Some("ITMIngredientMeatUp")
+    PFPC: 64 64 64 64
+  base 0x00038b0d HangingPheasant01 fields:
+    EDID: 48 61 6e 67 69 6e 67 50 68 65 61 73 61 6e 74 30 31 00
+    OBND: e6 ff f0 ff c7 ff f5 ff 00 00 06 00
+    FULL: 24 98 00 00 -> 0x00009824 CELL Some("MilitaryCampFalkreathSons04")
+    MODL: (42 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 9a 0a 01 00
+    FNAM: 00 00
+    PFIG: 9d 5c 06 00 -> 0x00065c9d ALCH Some("FoodPheasant")
+    SNAM: ab db 04 00 -> 0x0004dbab SNDR Some("ITMIngredientMeatUp")
+    PFPC: 64 64 64 64
+  base 0x00034d2c HangingFrostMirriam fields:
+    EDID: 48 61 6e 67 69 6e 67 46 72 6f 73 74 4d 69 72 72 69 61 6d 00
+    OBND: ec ff ec ff d0 ff 14 00 0e 00 08 00
+    FULL: be 0d 00 00
+    MODL: (33 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 2f 05 01 00
+    FNAM: 00 00
+    PFIG: 32 4d 03 00 -> 0x00034d32 INGR Some("FrostMirriam")
+    SNAM: 88 0f 10 00 -> 0x00100f88 SNDR Some("ITMIngredientGrassUp")
+    PFPC: 64 64 64 64
+  base 0x00034d2d HangingElvesEar01 fields:
+    EDID: 48 61 6e 67 69 6e 67 45 6c 76 65 73 45 61 72 30 31 00
+    OBND: f3 ff fb ff c7 ff 0d 00 10 00 0f 00
+    FULL: 4c aa 00 00 -> 0x0000aa4c LAND None
+    MODL: (29 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: da 0a 01 00
+    FNAM: 00 00
+    PFIG: 31 4d 03 00 -> 0x00034d31 INGR Some("ElvesEar")
+    SNAM: 88 0f 10 00 -> 0x00100f88 SNDR Some("ITMIngredientGrassUp")
+    PFPC: 64 64 64 64
+  base 0x00034d30 HangingGarlicBraid fields:
+    EDID: 48 61 6e 67 69 6e 67 47 61 72 6c 69 63 42 72 61 69 64 00
+    OBND: f9 ff f9 ff d2 ff 07 00 08 00 00 00
+    FULL: 82 bd 00 00
+    MODL: (32 bytes)
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 33 06 01 00
+    FNAM: 00 00
+    PFIG: 22 4d 03 00 -> 0x00034d22 INGR Some("Garlic")
+    SNAM: 61 36 0f 00 -> 0x000f3661 SNDR Some("ITMIngredientGarlicUp")
+    PFPC: 64 64 64 64
+  base 0x000d8e7f CoinPurseMedium fields:
+    EDID: 43 6f 69 6e 50 75 72 73 65 4d 65 64 69 75 6d 00
+    OBND: f9 ff f9 ff 00 00 07 00 07 00 12 00
+    FULL: 0a f3 00 00 -> 0x0000f30a CELL None
+    MODL: 50 6c 61 6e 74 73 5c 43 6f 69 6e 42 61 67 4d 65 64 2e 6e 69 66 00
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: ab 0a 01 00
+    FNAM: 00 00
+    PFIG: 7d 8e 0d 00 -> 0x000d8e7d LVLI Some("CoinPurseGoldMedium")
+    SNAM: ad 99 08 00 -> 0x000899ad SNDR Some("ITMCoinPouchUp")
+    PFPC: 64 64 64 64
+  base 0x000d790c CoinPurseSmall fields:
+    EDID: 43 6f 69 6e 50 75 72 73 65 53 6d 61 6c 6c 00
+    OBND: fc ff fb ff 00 00 05 00 05 00 0d 00
+    FULL: 73 eb 00 00
+    MODL: 50 6c 61 6e 74 73 5c 43 6f 69 6e 42 61 67 53 6d 61 6c 6c 2e 6e 69 66 00
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 97 a3 00 00 -> 0x0000a397 LAND None
+    FNAM: 00 00
+    PFIG: 0b 79 0d 00 -> 0x000d790b LVLI Some("CoinPurseGoldSmall")
+    SNAM: ad 99 08 00 -> 0x000899ad SNDR Some("ITMCoinPouchUp")
+    PFPC: 64 64 64 64
+  base 0x000d8e80 CoinPurseLarge fields:
+    EDID: 43 6f 69 6e 50 75 72 73 65 4c 61 72 67 65 00
+    OBND: f8 ff f7 ff 00 00 09 00 08 00 17 00
+    FULL: 2a c5 00 00 -> 0x0000c52a LAND None
+    MODL: 50 6c 61 6e 74 73 5c 43 6f 69 6e 42 61 67 4c 61 72 67 65 2e 6e 69 66 00
+    MODT: (36 bytes)
+    PNAM: 00 00 00 00
+    RNAM: 5e 06 01 00
+    FNAM: 00 00
+    PFIG: 7e 8e 0d 00 -> 0x000d8e7e LVLI Some("CoinPurseGoldLarge")
+    SNAM: ad 99 08 00 -> 0x000899ad SNDR Some("ITMCoinPouchUp")
+    PFPC: 64 64 64 64
+
+== WEAP refs ==
+  ref 0x000600ed IronDagger pos=(-719,471,65) disabled=false
+  ref 0x000601d1 IronWarAxe pos=(-1160,-29,18) disabled=false
+  ref 0x00093f72 SteelDagger pos=(20,1075,-224) disabled=false
+  ref 0x000a0e2f SteelSword pos=(81,503,-154) disabled=false
+  ref 0x000a0d77 AkaviriKatana pos=(47,505,-154) disabled=false
+  ref 0x000a0e41 OrcishGreatsword pos=(11,508,-154) disabled=false
+  ref 0x000a0d66 LongBow pos=(240,498,-153) disabled=false
+
+== ACTI refs (racks, etc.) ==
+  ref 0x0010feda defaultPlayerEnableDisableLinkedRef pos=(-552,800,36)
+  ref 0x00093be7 CWMap01 pos=(240,809,-192)
+  ref 0x000bcf06 defaultSceneStartTrigger pos=(-260,-301,132)
+  ref 0x000b3a3f DefaultOnEnterTrigger pos=(-876,746,188)
+  ref 0x000212ff DefaultOnEnterTrigger pos=(144,867,-169)
+  ref 0x0003fb03 TriggerBox pos=(-739,-701,103)
+  ref 0x000a0d67 WeaponRackMidACTIVATOR pos=(240,466,-217)
+  ref 0x000a0d68 WeaponRackMid pos=(272,466,-217)
+  ref 0x000a0d6a WeaponRackMidACTIVATOR pos=(272,466,-217)
+  ref 0x000a0d6b WeaponRackMid pos=(240,466,-217)
+  ref 0x000a0d72 WeaponRackMid pos=(208,467,-217)
+  ref 0x000a0d73 WeaponRackMidACTIVATOR pos=(208,467,-217)
+  ref 0x000a0d79 WeaponRackMidACTIVATOR pos=(46,473,-218)
+  ref 0x000a0d7b WeaponRackMid pos=(78,473,-218)
+  ref 0x000a0d84 WeaponRackMid pos=(46,473,-218)
+  ref 0x000a0d86 WeaponRackMid pos=(14,474,-218)
+  ref 0x000a0d7e WeaponRackMidACTIVATOR pos=(78,473,-218)
+  ref 0x000a0db2 WeaponRackMidACTIVATOR pos=(14,474,-218)
+
+== STAT refs with clutter-like EDIDs ==
+  ref 0x0001e3a5 MeadBarrel01
+  ref 0x00036c0d CandleHornChandelier01
+  ref 0x00060117 CandleHornWall01
+  ref 0x00060116 CandleHornWall01
+  ref 0x00060115 CandleHornWall01
+  ref 0x00060114 CandleHornWall01
+  ref 0x00060113 CandleHornWall01
+  ref 0x00060112 CandleHornWall01
+  ref 0x00060111 CandleHornWall01
+  ref 0x00060110 CandleHornWall01
+  ref 0x0006010e CandleHornWall01
+  ref 0x0006010d CandleHornWall01
+  ref 0x0006010a CandleHornTable01
+  ref 0x00060109 CandleHornTable01
+  ref 0x00060108 CandleHornTable01
+  ref 0x00060107 CandleHornTable01
+  ref 0x00060104 CandleHornTable01
+  ref 0x00060103 CandleHornTable01
+  ref 0x00060102 CandleHornTable01
+  ref 0x00060101 CandleHornTable01
+  ref 0x000600dc CandleHornTable01
+  ref 0x000600be MeadBarrel01
+  ref 0x000600a3 MeadBarrel01
+  ref 0x0006014b CandleHornChandelier01
+  ref 0x000601ae MeadBarrel01
+  ref 0x000601d0 WallMountedElkFemale
+  ref 0x000601ef WallMountedElkFemale
+  ref 0x000601f0 WallMountedElkFemale
+  ref 0x00060200 WallMountedElkMale
+  ref 0x00060201 WallMountedElkMale
+  ref 0x000539f0 WallMountedElkFemale
+  ref 0x000539e8 CandleHornChandelier01
+  ref 0x000539e3 MeadBarrel01
+  ref 0x000539e2 CandleHornWall01
+  ref 0x000539df CandleHornTable01
+  ref 0x000539da CandleHornWall01
+  ref 0x000539d9 CandleHornChandelier01
+  ref 0x0009dce4 CandleHornTable01
+  ref 0x0009dce3 CandleHornTable01
+  ref 0x00093f96 CandleHornTable01
+  ref 0x00093f94 CandleHornTable01
+  ref 0x00093f34 CandleHornFloor01
+  ref 0x00093f33 CandleHornFloor01
+  ref 0x00093d66 HayBale01
+  ref 0x00093d65 HayBale01
+  ref 0x00093d64 HayBale01
+  ref 0x00093c9a CandleHornChandelier02

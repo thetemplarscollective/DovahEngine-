@@ -1,0 +1,134 @@
+--- a/core/src/avm1/globals/selection.rs
++++ b/core/src/avm1/globals/selection.rs
+@@ -6,6 +6,7 @@
+ use crate::avm1::property_decl::{DeclContext, StaticDeclarations};
+ use crate::avm1::{Object, Value};
+ use crate::display_object::{EditText, TDisplayObject, TInteractiveObject, TextSelection};
++use crate::string::AvmString;
+ 
+ const OBJECT_DECLS: StaticDeclarations = declare_static_properties! {
+     "getBeginIndex" => method(get_begin_index; DONT_ENUM | DONT_DELETE | READ_ONLY);
+@@ -14,6 +15,13 @@
+     "getFocus" => method(get_focus; DONT_ENUM | DONT_DELETE | READ_ONLY);
+     "setFocus" => method(set_focus; DONT_ENUM | DONT_DELETE | READ_ONLY);
+     "setSelection" => method(set_selection; DONT_ENUM | DONT_DELETE | READ_ONLY);
++    // Scaleform controller focus groups (Dovahengine patch 0008,
++    // M5) — see the function docs below.
++    "numFocusGroups" => property(get_num_focus_groups);
++    "getControllerFocusGroup" => method(get_controller_focus_group; DONT_ENUM | DONT_DELETE | READ_ONLY);
++    "getControllerMaskByFocusGroup" => method(get_controller_mask_by_focus_group; DONT_ENUM | DONT_DELETE | READ_ONLY);
++    "getFocusBitmask" => method(get_focus_bitmask; DONT_ENUM | DONT_DELETE | READ_ONLY);
++    "findFocus" => method(find_focus; DONT_ENUM | DONT_DELETE | READ_ONLY);
+ };
+ 
+ pub fn create<'gc>(
+@@ -149,3 +157,78 @@
+         }
+     }
+ }
++
++/// Scaleform controller focus groups (Dovahengine patch 0008, M5).
++///
++/// Flash's `Selection` has a single focus; Scaleform (GFx) extends
++/// it with controller focus groups, so keyboard/mouse and each
++/// gamepad can hold separate focus. Skyrim's CLIK `FocusHandler`
++/// routes EVERY key press through
++/// `Selection.getControllerFocusGroup`, its `setFocus` calls
++/// `getControllerMaskByFocusGroup`, and `UIComponent`'s focus
++/// cleanup calls `getFocusBitmask` / `numFocusGroups` / `findFocus`
++/// — under stock Ruffle all of these are undefined, the calls
++/// throw, the key handler aborts, and the menu ignores all
++/// keyboard input. (Mouse clicks bypass the FocusHandler entirely,
++/// which is why they kept working while every key died.)
++///
++/// Dovahengine has one controller (keyboard/mouse/touch), so one
++/// focus group: every controller maps to group 0, group 0's mask
++/// is controller 0, and there is 1 group. `findFocus` returns null
++/// — there is no native focus navigation; the menus handle input
++/// themselves. `getFocusBitmask` reads the clip's CLIK-maintained
++/// `focused` bitmask (0 when unset), which is the value the
++/// FocusHandler itself writes.
++pub fn get_num_focus_groups<'gc>(
++    _activation: &mut Activation<'_, 'gc>,
++    _this: Object<'gc>,
++    _args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    Ok(1.into())
++}
++
++pub fn get_controller_focus_group<'gc>(
++    _activation: &mut Activation<'_, 'gc>,
++    _this: Object<'gc>,
++    _args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    Ok(0.into())
++}
++
++pub fn get_controller_mask_by_focus_group<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    _this: Object<'gc>,
++    args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    let group = args
++        .get(0)
++        .map(|v| v.coerce_to_i32(activation))
++        .transpose()?
++        .unwrap_or(0);
++    Ok((if group == 0 { 1 } else { 0 }).into())
++}
++
++pub fn get_focus_bitmask<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    _this: Object<'gc>,
++    args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    let Some(target) = args.get(0) else {
++        return Ok(0.into());
++    };
++    let Ok(object) = target.coerce_to_object_or_bare(activation) else {
++        return Ok(0.into());
++    };
++    let focused = object
++        .get(AvmString::new_utf8(activation.gc(), "focused"), activation)
++        .unwrap_or(Value::Undefined);
++    Ok(focused.coerce_to_i32(activation).unwrap_or(0).into())
++}
++
++pub fn find_focus<'gc>(
++    _activation: &mut Activation<'_, 'gc>,
++    _this: Object<'gc>,
++    _args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    Ok(Value::Null)
++}
+--- a/core/src/avm1/globals/system_capabilities.rs
++++ b/core/src/avm1/globals/system_capabilities.rs
+@@ -39,6 +39,11 @@
+     "hasIME" => property(get_has_ime);
+     "supports32BitProcesses" => property(get_has_32_bit_support);
+     "supports64BitProcesses" => property(get_has_64_bit_support);
++    // Scaleform extension (Dovahengine patch 0008, M5): the number
++    // of input controllers. The CLIK FocusHandler loops
++    // `while (i < numControllers)` in setFocus; without the
++    // property the loop never runs and native focus is never set.
++    "numControllers" => property(get_num_controllers);
+ };
+ 
+ pub fn create<'gc>(context: &mut DeclContext<'_, 'gc>) -> Object<'gc> {
+@@ -102,6 +107,16 @@
+ inverse_capabilities_func!(get_is_av_hardware_disabled, SystemCapabilities::AV_HARDWARE);
+ inverse_capabilities_func!(get_is_windowless_disabled, SystemCapabilities::WINDOW_LESS);
+ 
++/// One controller on Dovahengine (keyboard/mouse/touch) — see the
++/// `numControllers` declaration above (patch 0008).
++pub fn get_num_controllers<'gc>(
++    _activation: &mut Activation<'_, 'gc>,
++    _this: Object<'gc>,
++    _args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    Ok(1.into())
++}
++
+ pub fn get_player_type<'gc>(
+     activation: &mut Activation<'_, 'gc>,
+     _this: Object<'gc>,

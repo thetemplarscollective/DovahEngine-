@@ -1,0 +1,18 @@
+[package]
+name = "dovah-esm"
+version = "0.1.0"
+edition = "2021"
+description = "ESM/ESP plugin parser for Dovahengine (Skyrim Special Edition)"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+flate2 = "1"
+
+[dev-dependencies]
+dovah-bsa = { path = "../dovah-bsa" }
+# Only for the inn_gap_probe + material_profile_probe examples
+# (material round, 2026-11-19): NIF parse + DDS decode timing
+# without the dovah-app lib.
+dovah-nif = { path = "../dovah-nif" }
+dovah-dds = { path = "../dovah-dds" }
+flate2 = "1"

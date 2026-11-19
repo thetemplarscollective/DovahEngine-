@@ -1,0 +1,197 @@
+Tamriel grid map: 11186 cells
+  grid (4,-12): LAND DATA=31
+  grid (4,-11): LAND DATA=31
+  grid (4,-10): LAND DATA=31
+  grid (5,-12): LAND DATA=31
+  grid (5,-11): LAND DATA=31
+  grid (5,-10): LAND DATA=31
+  grid (6,-12): LAND DATA=31
+  grid (6,-11): LAND DATA=31
+  grid (6,-10): LAND DATA=31
+exterior refs with models: 1107 (lands: 9/9)
+inn refs with models: 426
+door refs (inn + exterior block): 13
+
+=== A. TERRAIN vs MESH BOTTOMS (bottom_z - terrain_z, Skyrim units; 70 units = 1 m) ===
+  ACTI   n=  13 median    59.8u ( 0.85 m)  min  -285.1u  max  1182.9u
+  ALCH   n=  10 median    47.8u ( 0.68 m)  min    44.2u  max    70.3u
+  CONT   n=  23 median     0.9u ( 0.01 m)  min  -170.9u  max   277.3u
+  DOOR   n=   7 median    27.4u ( 0.39 m)  min     1.8u  max   227.4u
+  FLOR   n=  31 median    50.5u ( 0.72 m)  min   -80.4u  max   154.8u
+  FURN   n=  18 median     2.5u ( 0.04 m)  min   -76.3u  max   339.2u
+  MISC   n=  24 median    64.1u ( 0.92 m)  min    -3.0u  max   319.1u
+  MSTT   n=  63 median    37.2u ( 0.53 m)  min  -908.6u  max   701.9u
+  STAT   n= 578 median   -45.1u (-0.64 m)  min -3606.6u  max   307.3u
+  TREE   n= 330 median   -22.5u (-0.32 m)  min  -388.1u  max   244.7u
+  WEAP   n=   5 median   148.3u ( 2.12 m)  min    67.4u  max   165.9u
+  -- 20 most BURIED (mesh bottom below terrain) --
+     -3606.6u (-51.52 m)  STAT   MountainCliff02_SparseSN  meshes\Landscape\Mountains\MountainCliff02.nif
+     -3282.7u (-46.90 m)  STAT   MountainCliff03_LightSN  meshes\Landscape\Mountains\MountainCliff03.nif
+      -913.6u (-13.05 m)  STAT   RockCliff03SnowLight  meshes\Landscape\Rocks\RockCliff03.nif
+      -908.6u (-12.98 m)  MSTT   FXWaterfallThin2048x128  meshes\Effects\FXWaterfallThin2048x128.nif
+      -901.4u (-12.88 m)  STAT   RockCliff01Snow01_HeavySN  meshes\Landscape\Rocks\RockCliff01.nif
+      -703.3u (-10.05 m)  STAT   Bridge01  meshes\Landscape\Bridges\Bridge01.nif
+      -580.7u ( -8.30 m)  STAT   RockCliff08_HeavySN  meshes\Landscape\Rocks\RockCliff08.nif
+      -518.3u ( -7.40 m)  STAT   RockL05  meshes\Landscape\Rocks\RockL05.nif
+      -497.1u ( -7.10 m)  STAT   RockL02SnowLight  meshes\Landscape\Rocks\RockL02.nif
+      -441.8u ( -6.31 m)  STAT   TreePineForestLog02  meshes\Landscape\Trees\TreePineForestLog02.nif
+      -430.4u ( -6.15 m)  STAT   RockL02  meshes\Landscape\Rocks\RockL02.nif
+      -388.1u ( -5.54 m)  TREE   TreePineForest04  meshes\Landscape\Trees\TreePineForest04.nif
+      -378.6u ( -5.41 m)  STAT   Farmhouse06  meshes\Architecture\Farmhouse\Farmhouse06.nif
+      -375.8u ( -5.37 m)  STAT   WalkwayBend01  meshes\Architecture\Farmhouse\Walkway\WalkwayBend01.nif
+      -374.8u ( -5.35 m)  STAT   TreePineForestLog02  meshes\Landscape\Trees\TreePineForestLog02.nif
+      -374.7u ( -5.35 m)  STAT   RockL01Wet  meshes\Landscape\Rocks\WetRocks\RockL01Wet.nif
+      -371.7u ( -5.31 m)  STAT   RockL01Wet  meshes\Landscape\Rocks\WetRocks\RockL01Wet.nif
+      -360.3u ( -5.15 m)  STAT   RockL02  meshes\Landscape\Rocks\RockL02.nif
+      -353.5u ( -5.05 m)  MSTT   FXWaterfallThin512x128  meshes\Effects\FXWaterfallThin512x128.nif
+      -348.5u ( -4.98 m)  STAT   WalkwayBend01  meshes\Architecture\Farmhouse\Walkway\WalkwayBend01.nif
+  -- 10 most FLOATING (mesh bottom above terrain) --
+      1182.9u ( 16.90 m)  ACTI   FXbirdOPreyACT  meshes\Critters\fcHawk\fcHawkWithNest.nif
+       701.9u ( 10.03 m)  MSTT   FXPineDroppings  meshes\Effects\FXPineDroppings.nif
+       563.9u (  8.06 m)  MSTT   FXPineDroppings  meshes\Effects\FXPineDroppings.nif
+       559.3u (  7.99 m)  MSTT   FXPineDroppings  meshes\Effects\FXPineDroppings.nif
+       426.0u (  6.09 m)  MSTT   FXPineDroppings  meshes\Effects\FXPineDroppings.nif
+       412.9u (  5.90 m)  MSTT   FXMistStreet01  meshes\Effects\Ambient\FXMistStreet01.nif
+       405.8u (  5.80 m)  MSTT   FXPineDroppings  meshes\Effects\FXPineDroppings.nif
+       405.6u (  5.79 m)  MSTT   FXMistStreet01  meshes\Effects\Ambient\FXMistStreet01.nif
+       373.9u (  5.34 m)  MSTT   FXPineDroppings  meshes\Effects\FXPineDroppings.nif
+       362.4u (  5.18 m)  MSTT   FXMistStreet01  meshes\Effects\Ambient\FXMistStreet01.nif
+  refs outside terrain coverage: 0, NIFs not found/unparsed: 5
+
+=== D. DOOR vs TERRAIN ===
+  inn door arrival (23259.8,-44476.2): arrival Z -8.3u, terrain -102.5u, diff 94.2u (1.35 m)
+  exterior door ref 0x00070e69 FarmhouseLDoor01 pos=(21995.4,-45684.7,105.0) terrain=-122.4u diff=227.4u (3.25 m)
+  exterior door ref 0x0001cbb0 FarmhouseLDoor01 pos=(20669.5,-46394.5,-122.1) terrain=-148.7u diff=26.5u (0.38 m)
+  exterior door ref 0x00013424 FarmhouseLDoor01 pos=(23320.5,-44530.2,-8.3) terrain=-95.0u diff=86.7u (1.24 m)
+  exterior door ref 0x00013423 FarmhouseLDoor01 pos=(23556.0,-47255.0,-18.6) terrain=-24.0u diff=5.4u (0.08 m)
+  exterior door ref 0x00013420 FarmhouseLDoor01 pos=(21365.4,-44736.1,-81.3) terrain=-157.6u diff=76.3u (1.09 m)
+  exterior door ref 0x0001341f FarmhouseLDoor01 pos=(22022.2,-45713.1,-118.8) terrain=-120.6u diff=1.8u (0.03 m)
+  exterior door ref 0x00012dfe FarmhouseLDoor01 pos=(21663.2,-48130.2,35.5) terrain=8.1u diff=27.4u (0.39 m)
+
+=== B. PARENT TRANSFORMS (shapes under non-identity parent NiNodes) ===
+  unique NIFs audited: 381
+  NIFs with non-identity parents: 75 / 381  |  shapes affected: 327 / 1123
+  -- 15 largest parent translations --
+    parent moves shape by   1478.4u ( 21.12 m) rot 0.000 rad scale 1.000  CutPile:2  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by   1478.4u ( 21.12 m) rot 0.000 rad scale 1.000  CutPile:1  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by   1478.4u ( 21.12 m) rot 0.000 rad scale 1.000  CutPile:0  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    690.6u (  9.87 m) rot 1.571 rad scale 1.000  SawBlade:2  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    677.8u (  9.68 m) rot 0.000 rad scale 1.000  Guide:6  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    677.8u (  9.68 m) rot 0.000 rad scale 1.000  Guide:1  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    677.8u (  9.68 m) rot 0.000 rad scale 1.000  Bolt  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    657.9u (  9.40 m) rot 1.571 rad scale 1.000  SawSash:3  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    657.9u (  9.40 m) rot 1.571 rad scale 1.000  SawSash:1  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    657.9u (  9.40 m) rot 1.571 rad scale 1.000  SawSash:0  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    649.5u (  9.28 m) rot 1.571 rad scale 1.000  SawGear:9  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    649.5u (  9.28 m) rot 1.571 rad scale 1.000  SawGear:1  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    546.1u (  7.80 m) rot 1.571 rad scale 1.000  Ragdoll_Object02:0  in meshes\Architecture\Farmhouse\Lumbermill01WaterWheel01.nif
+    parent moves shape by    531.3u (  7.59 m) rot 0.000 rad scale 1.000  SawChute:19  in meshes\Furniture\Clutter\MillLogPile.nif
+    parent moves shape by    531.3u (  7.59 m) rot 0.000 rad scale 1.000  SawChute:5  in meshes\Furniture\Clutter\MillLogPile.nif
+
+=== C. ALPHA (NiAlphaProperty + tree texture transparency) ===
+  shapes with NiAlphaProperty: 426 in 212 NIFs
+    flags 0x100d: 15 shapes
+    flags 0x10ed: 66 shapes
+    flags 0x1200: 74 shapes
+    flags 0x12ec: 241 shapes
+    flags 0x12ed: 1 shapes
+    flags 0x520d: 10 shapes
+    flags 0x5243: 10 shapes
+    flags 0x92ec: 9 shapes
+  tree diffuse textures with alpha properties: 8
+    textures\architecture\farmhouse\Ivy01.dds: 1024x1024 alpha<128: 47.3%  partial: 4.8%
+    textures\landscape\trees\TreePineForestBranchCompSnowL.dds: 4096x2048 alpha<128: 87.3%  partial: 10.0%
+    textures\landscape\trees\TreePineForestCut01.dds: 2048x2048 alpha<128: 30.4%  partial: 1.0%
+    skyrimhd\build\pc\data\textures\architecture\farmhouse\Ivy01.dds: 1024x1024 alpha<128: 47.3%  partial: 4.8%
+    textures\landscape\trees\TreePineForestAddOn01.dds: 1024x1024 alpha<128: 64.1%  partial: 14.3%
+    skyrimhd\build\pc\data\textures\landscape\trees\TreePineForestBranchComp.dds: 4096x2048 alpha<128: 87.3%  partial: 10.7%
+    textures\landscape\trees\TreePineForestBranchComp.dds: 4096x2048 alpha<128: 87.3%  partial: 10.7%
+    skyrimhd\build\pc\data\textures\landscape\trees\TreePineForestAddOn01.dds: 1024x1024 alpha<128: 64.1%  partial: 14.3%
+
+=== E. DOOR PANELS (world-space AABB, Skyrim units; 70 units = 1 m) ===
+  door 0x00093bdb RifRmSmSecretCabinetPanel01 scale=1.000 ref pos=(-634.0,800.0,0.0) rot=(0.000,-0.000,1.571)
+    model: meshes\Architecture\Riften\Interior\SmallRoomFirst\RifRmSmSecretCabinetPanel01.nif
+    shape 'BackPanel01:28': local t=(0.0,-10.0,0.0) s=1.000 | world min=(-626.0,761.1,15.5) max=(-622.0,838.9,184.8) | size 0.06x1.11x2.42 m | bottom vs ref Z: 15.5u (0.22 m)
+  door 0x000e3a79 FarmhouseAnimDoor02 scale=1.000 ref pos=(-1023.9,415.5,0.0) rot=(0.000,-0.000,-0.000)
+    model: meshes\Architecture\Farmhouse\FarmhouseAnimDoor02.nif
+    shape 'Door02:7': local t=(-48.0,4.0,88.0) s=1.000 | world min=(-1071.9,406.5,0.0) max=(-975.9,424.5,176.0) | size 1.37x0.26x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00013419 FarmhouseLDoor01 scale=1.000 ref pos=(-255.8,-422.5,-0.0) rot=(0.000,-0.000,3.142)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(-303.8,-458.5,-0.0) max=(-207.8,-422.5,176.0) | size 1.37x0.51x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(-303.8,-426.5,-0.0) max=(-207.8,-413.5,176.0) | size 1.37x0.19x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00093bcd MQDelphineSecretDoor scale=1.000 ref pos=(-634.0,800.0,0.0) rot=(0.000,-0.000,1.571)
+    model: meshes\Architecture\Riften\Interior\SmallRoomFirst\RifRmSmSecretCabinetDoor01.nif
+    shape 'LeftDoor01:28': local t=(-39.8,-33.0,101.9) s=1.000 | world min=(-602.5,758.6,15.5) max=(-596.9,800.0,188.3) | size 0.08x0.59x2.47 m | bottom vs ref Z: 15.5u (0.22 m)
+    shape 'RightDoor01:28': local t=(39.8,-33.0,101.9) s=1.000 | world min=(-602.5,800.0,15.5) max=(-596.9,841.4,188.3) | size 0.08x0.59x2.47 m | bottom vs ref Z: 15.5u (0.22 m)
+    shape 'Frame01:28': local t=(0.0,-22.5,0.0) s=1.000 | world min=(-626.0,758.6,-0.0) max=(-599.6,841.4,188.4) | size 0.38x1.18x2.69 m | bottom vs ref Z: -0.0u (-0.00 m)
+  door 0x000e3a7b FarmhouseAnimDoor02 scale=1.000 ref pos=(-767.7,-417.6,0.0) rot=(0.000,-0.000,3.142)
+    model: meshes\Architecture\Farmhouse\FarmhouseAnimDoor02.nif
+    shape 'Door02:7': local t=(-48.0,4.0,88.0) s=1.000 | world min=(-815.7,-426.6,0.0) max=(-719.7,-408.6,176.0) | size 1.37x0.26x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x000e3a7a FarmhouseAnimDoor01 scale=1.000 ref pos=(-1024.1,-416.6,0.0) rot=(0.000,-0.000,3.142)
+    model: meshes\Architecture\Farmhouse\FarmhouseAnimDoor01.nif
+    shape 'Door01:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(-1072.1,-425.6,0.0) max=(-976.1,-407.6,176.0) | size 1.37x0.26x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00070e69 FarmhouseLDoor01 scale=1.000 ref pos=(21995.4,-45684.7,105.0) rot=(0.000,-0.000,2.356)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(21936.0,-45744.1,105.0) max=(22029.4,-45650.8,281.0) | size 1.33x1.33x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(21958.7,-45721.5,105.0) max=(22035.7,-45644.4,281.0) | size 1.10x1.10x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x0001cbb0 FarmhouseLDoor01 scale=1.000 ref pos=(20669.5,-46394.5,-122.1) rot=(0.000,-0.000,2.638)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(20610.1,-46449.2,-122.1) max=(20711.5,-46371.3,53.9) | size 1.45x1.11x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(20625.5,-46421.1,-122.1) max=(20715.9,-46363.4,53.9) | size 1.29x0.82x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00013424 FarmhouseLDoor01 scale=1.000 ref pos=(23320.5,-44530.2,-8.3) rot=(0.000,-0.000,2.304)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(23261.6,-44590.0,-8.3) max=(23352.6,-44494.5,167.7) | size 1.30x1.36x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(23285.4,-44568.6,-8.3) max=(23359.3,-44488.5,167.7) | size 1.06x1.14x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00013423 FarmhouseLDoor01 scale=1.000 ref pos=(23556.0,-47255.0,-18.6) rot=(0.000,-0.000,2.356)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(23496.6,-47314.4,-18.6) max=(23590.0,-47221.0,157.4) | size 1.33x1.33x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(23519.3,-47291.7,-18.6) max=(23596.3,-47214.6,157.4) | size 1.10x1.10x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00013420 FarmhouseLDoor01 scale=1.000 ref pos=(21365.4,-44736.1,-81.3) rot=(0.000,-0.000,5.498)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(21331.5,-44770.0,-81.3) max=(21424.8,-44676.7,94.7) | size 1.33x1.33x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(21325.1,-44776.4,-81.3) max=(21402.2,-44699.3,94.7) | size 1.10x1.10x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x0001341f FarmhouseLDoor01 scale=1.000 ref pos=(22022.2,-45713.1,-118.8) rot=(0.000,-0.000,2.356)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(21962.8,-45772.4,-118.8) max=(22056.2,-45679.1,57.2) | size 1.33x1.33x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(21985.4,-45749.8,-118.8) max=(22062.5,-45672.7,57.2) | size 1.10x1.10x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+  door 0x00012dfe FarmhouseLDoor01 scale=1.000 ref pos=(21663.2,-48130.2,35.5) rot=(0.000,-0.000,3.232)
+    model: meshes\Architecture\Farmhouse\FarmhouseLDoor01.nif
+    shape 'DoorBlack': local t=(0.0,0.0,88.0) s=1.000 | world min=(21615.4,-48170.4,35.5) max=(21714.3,-48125.9,211.5) | size 1.41x0.64x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+    shape 'Door:7': local t=(48.0,4.0,88.0) s=1.000 | world min=(21614.6,-48138.5,35.5) max=(21711.4,-48116.9,211.5) | size 1.38x0.31x2.51 m | bottom vs ref Z: 0.0u (0.00 m)
+
+=== F. TERRAIN vs REFR Z (delta = terrain - ref Z, metres) ===
+  n=1161 median 0.00 m  mean -0.32 m  p10 -1.93 m  p90 0.71 m  within 0.5 m: 702/1161 (60%)  no terrain: 0
+       2.60 m  FarmInn01
+       0.13 m  Farmhouse02
+      -0.19 m  Farmhouse02Walkway
+      -0.08 m  Farmhouse04
+      -0.11 m  Farmhouse04Walkway
+       2.93 m  Farmhouse05
+       3.12 m  Farmhouse06
+      -3.25 m  FarmhouseLDoor01
+      -0.38 m  FarmhouseLDoor01
+      -1.24 m  FarmhouseLDoor01
+      -0.08 m  FarmhouseLDoor01
+      -1.09 m  FarmhouseLDoor01
+      -0.03 m  FarmhouseLDoor01
+      -0.39 m  FarmhouseLDoor01
+       1.81 m  FarmhouseSmith01
+       0.49 m  RockM02Snow
+       0.75 m  RockM02Snow
+       1.00 m  RockM02Snow
+       0.01 m  RockShelf01
+      -0.01 m  SignRiverwoodSleepingGiantInn01
+       0.03 m  TreeDeadShrubSnow
+       0.23 m  TreeDeadShrubSnow
+       0.02 m  TreePineForestSnowL02
+       0.32 m  TreePineForestSnowL03
+       0.33 m  TreePineForestSnowL03Dead
+       0.03 m  TreePineForestSnowL05
+       0.08 m  TreePineForestSnowL05
+       1.08 m  TreePineShrub01Snow
+       0.01 m  TreePineShrub01Snow
+       0.16 m  TreePineShrub01Snow
+       0.09 m  TreePineShrub01Snow
+       0.14 m  TreePineShrub01Snow
+
+DONE

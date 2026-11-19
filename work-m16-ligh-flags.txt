@@ -1,0 +1,86 @@
+bit12 WITHOUT 'shadow' in EDID: SovngardeLightBounce flags 0x1001
+bit12 WITHOUT 'shadow' in EDID: TwlightSepulcherPurpleShadLight flags 0x3001
+bit12 WITHOUT 'shadow' in EDID: TestInventoryLightRim flags 0x1001
+bit12 WITHOUT 'shadow' in EDID: MS06WolfSkullCaveMainLight flags 0x3001
+bit12 WITHOUT 'shadow' in EDID: RannveigsTorch01 flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: MarkarthFireLightShad flags 0x1009
+bit12 WITHOUT 'shadow' in EDID: DefaultCandleLight01_DesatFXDark flags 0x3081
+bit12 WITHOUT 'shadow' in EDID: WindhelmFireLight01 flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: IceTorch01_Saturate flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: IceSunlightBounceAmb01 flags 0x3001
+bit12 WITHOUT 'shadow' in EDID: IceTorch01Desat flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: IceTorch01_SuperFast flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: IceTorch01_FastDesat flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: IceTorch01_Fast flags 0x3009
+bit12 WITHOUT 'shadow' in EDID: IceTorch01 flags 0x3009
+---
+LIGH bases with DATA: 435
+flags 0x0000: 37
+flags 0x0001: 77
+flags 0x0009: 47
+flags 0x000b: 2
+flags 0x0040: 10
+flags 0x0041: 1
+flags 0x0081: 8
+flags 0x0401: 14
+flags 0x0409: 3
+flags 0x0801: 2
+flags 0x0809: 1
+flags 0x1000: 1
+flags 0x1001: 14
+flags 0x1009: 22
+flags 0x100b: 1
+flags 0x1081: 1
+flags 0x2001: 39
+flags 0x2009: 55
+flags 0x2081: 14
+flags 0x2401: 12
+flags 0x2408: 1
+flags 0x2409: 7
+flags 0x2481: 2
+flags 0x2801: 5
+flags 0x2809: 4
+flags 0x3000: 2
+flags 0x3001: 12
+flags 0x3009: 24
+flags 0x3081: 17
+bases with bit 12 (0x1000): 94
+bit12 bases without 'shadow' in EDID: 63
+EDIDs containing 'shadow': 37
+  MGFirePillarLightBlueShadow flags 0x1009
+  MGFirePillarLightShadow flags 0x1009
+  FXLightWhiteBasicShadow flags 0x1001
+  SolitudeInnSpotlightDefaultShadow flags 0x401
+  SolitudeInnCandleDefaultShadow flags 0x1009
+  FarmInteriorShadowSunLight01 flags 0x1009
+  SolitudeInnSunlightShadow flags 0x1001
+  WRChandlierFlickerShadow flags 0x3009
+  SovngardeShadowOmni flags 0x1001
+  WRShadowOmni flags 0x1001
+  WRCandlePulseShadow flags 0x3081
+  KorvanJundOrangeShadowOmni flags 0x1009
+  HHShadowOmni02 flags 0x401
+  SolitudeInnFirePlacesShadowDefault flags 0x1009
+  HHShadowOmni01 flags 0x801
+  IceCavern_OrangeFlicker_Shadow flags 0x1009
+  IceCavern_Warm_OmniLight_Shadow flags 0x1009
+  IceCave_Blue_Omni_Shadow flags 0x1001
+  Ilinaltas_OmniLight_Warm_Shadows1 flags 0x1009
+  Ilinaltas_OmniLight_Blue_Shadows flags 0x1001
+  Ilinaltas_OmniLight_Shadows flags 0x1009
+  DefaultWhiteOmniShadow flags 0x3000
+  DefaultSunlightBounce01Shadow flags 0x3001
+  SolitudeSunlightShadowXLG flags 0x1001
+  ShadowDepthBiasTestLightHemi flags 0x809
+  ShadowDepthBiasTestLightSpot flags 0x409
+  ShadowDepthBiasTestLight flags 0x1009
+  WRUderforgeOmniBrightShadow flags 0x1001
+  WRFireLightShadow01 flags 0x1009
+  WRShadowDirectional flags 0x401
+  WRTempleofKLightShadow flags 0x1001
+  FarmInteriorShadowLight01 flags 0x1009
+  BleakFallsSunlightBounce01Shadow flags 0x3001
+  Torch01Shadow flags 0x100b
+  BleakFallsWhiteOmniShadow flags 0x3000
+  DarylLightOrangeShadow flags 0x1001
+  TestShadowOmniDirectional flags 0x1000
