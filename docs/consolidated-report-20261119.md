@@ -541,13 +541,22 @@ land when Dylan calls them. APK after the targeted checks pass.
 
 ## 6. Decisions owed from Dylan
 
-| # | Item | What it is | Cost / tradeoff |
-|---|------|-----------|-----------------|
-| D1 | Exterior LIGH filter fix | Extend the M14 exemption to exteriors; Riverwood gains its real lights (13 refs) | Low risk; interior path proves parse + spawn |
-| D2 | Cap shadow lights 2→1 (fire only) | −6 shadow views (~20% of inn render CPU) | Loses basement shadows only — free for the main room |
-| D3 | Upload budget (`RenderAssetBytesPerFrame`) | One-line fix; OpenMW spreads compile vs target framerate, Mudcrab caps 16 MiB/frame | None known; defect-class |
-| D4 | Texture cache bound + eviction | P16 = Cortana P0; stops unbounded growth (desktop RSS 3.1–4.4 GB) | Needs a byte budget + eviction policy |
-| D5 | Sun shadows + mobile cascade config (2 × 1024) | After the A/B + phone cost measurement | 4 cascades ≈ +95% desktop exterior render; 2 × 1024 ≈ 8.4 MB GPU |
-| D6 | Occlusion-culling opt-in + measure | Bevy `OcclusionCulling` + `DepthPrepass` + Hi-Z | TBDR caveat: Adreno already does hidden-surface removal; phone benefit uncertain until measured |
-| D7 | Exterior lighting data path | WRLD LTMP → LGTM + weather (the real Q5 fix) | Staged; replaces the invented 2400/sky-blue constants with Skyrim data |
-| D8 | Static shadow maps + room/portal culling | 60-fps horizon; room/portal is the biggest inn capability gap, needs XLRM data | Bevy-level projects, not round-sized tasks |
+**DECIDED 2026-11-19 16:11 EST (all eight).** D5 is conditional (test
+only — no permanent enable until A/B renders + Adreno 830 measurements).
+D6 is opt-in testing (runtime toggle; measure before global enable). D8 is
+deferred implementation (research + design only). The conditional and
+deferred decisions must not block the independently authorized fixes.
+Priorities, in Dylan's order: correctness, stable frame pacing, controlled
+memory usage, then higher visual quality. Working build throughout;
+validate on the actual Adreno 830 device.
+
+| # | Item | What it is | Cost / tradeoff | Decision |
+|---|------|-----------|-----------------|----------|
+| D1 | Exterior LIGH filter fix | Extend the M14 exemption to exteriors; Riverwood gains its real lights (13 refs) | Low risk; interior path proves parse + spawn | **APPROVED** |
+| D2 | Cap shadow lights 2→1 (fire only) | −6 shadow views (~20% of inn render CPU) | Loses basement shadows only — free for the main room | **APPROVED** |
+| D3 | Upload budget (`RenderAssetBytesPerFrame`) | One-line fix; OpenMW spreads compile vs target framerate, Mudcrab caps 16 MiB/frame | None known; defect-class | **APPROVED** (+ instrument upload behavior) |
+| D4 | Texture cache bound + eviction | P16 = Cortana P0; stops unbounded growth (desktop RSS 3.1–4.4 GB) | Needs a byte budget + eviction policy | **APPROVED** (+ memory instrumentation) |
+| D5 | Sun shadows + mobile cascade config (2 × 1024) | After the A/B + phone cost measurement | 4 cascades ≈ +95% desktop exterior render; 2 × 1024 ≈ 8.4 MB GPU | **CONDITIONALLY APPROVED** (test only) |
+| D6 | Occlusion-culling opt-in + measure | Bevy `OcclusionCulling` + `DepthPrepass` + Hi-Z | TBDR caveat: Adreno already does hidden-surface removal; phone benefit uncertain until measured | **APPROVED FOR OPT-IN TESTING** |
+| D7 | Exterior lighting data path | WRLD LTMP → LGTM + weather (the real Q5 fix) | Staged; replaces the invented 2400/sky-blue constants with Skyrim data | **APPROVED** |
+| D8 | Static shadow maps + room/portal culling | 60-fps horizon; room/portal is the biggest inn capability gap, needs XLRM data | Bevy-level projects, not round-sized tasks | **DEFERRED** (research + design only) |
