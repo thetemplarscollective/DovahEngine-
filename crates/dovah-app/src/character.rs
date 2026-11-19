@@ -1513,13 +1513,74 @@ fn open_character_menu(
 // Keys
 // ---------------------------------------------------------------------------
 
-/// The character menu's keys. When closed: Tab (desktop) or
-/// MAP (touch) opens, guarded on the other menus (the pause
+/// The character menu's OPEN keys (P6). Tab (desktop) or MAP
+/// (touch) opens, guarded on the other menus (the pause
 /// screen's `PrevMenus` race — a Tab that closes the inventory
 /// must not also open this menu). MAP from the inventory hands
 /// off (the inventory closes a frame later via the request).
-/// When open: Tab/Esc/MAP closes; Q/E cycle tabs (skipping
-/// Items); per-tab keys navigate.
+/// Runs ONLY in AppState::InGame (`.run_if` at registration):
+/// `magic.built` is a one-way latch that stays true across a
+/// door transition, so gating on it alone let the map open
+/// mid-build (v0.4.17 phone log: map pressed at +110.480 s,
+/// loading text behind the map). Runs BEFORE `character_keys`
+/// (the Update tuple is `.chain()`ed — a plain tuple creates
+/// no ordering edges); the close branch there skips a menu
+/// opened this same frame (`open.is_changed()`).
+#[allow(clippy::too_many_arguments)]
+fn open_character_menu_keys(
+    keyboard: Res<ButtonInput<KeyCode>>,
+    touch: Option<Res<crate::touch::TouchInputState>>,
+    inventory_open: Option<Res<crate::inventory::InventoryOpen>>,
+    dialogue_open: Option<Res<crate::dialogue::DialogueOpen>>,
+    pause_open: Option<Res<crate::pause::PauseOpen>>,
+    prev: Res<PrevCharacterMenus>,
+    mut open: ResMut<CharacterMenuOpen>,
+    mut state: ResMut<CharacterState>,
+    mut dirty: ResMut<CharacterDirty>,
+    magic: Res<MagicIndex>,
+    mut inventory_request: ResMut<crate::inventory::InventoryRequest>,
+) {
+    if open.0 {
+        return;
+    }
+    if !magic.built {
+        // The indexes build on InGame entry; before that the
+        // menu would open empty, so the open keys are ignored.
+        return;
+    }
+    let cur_inv = inventory_open.map(|o| o.0).unwrap_or(false);
+    let cur_dlg = dialogue_open.map(|o| o.0).unwrap_or(false);
+    let cur_pause = pause_open.map(|o| o.0).unwrap_or(false);
+    let tab = keyboard.just_pressed(KeyCode::Tab);
+    let map_btn = touch.as_deref().map(|t| t.map_pressed).unwrap_or(false);
+    if tab
+        && !prev.inventory
+        && !prev.dialogue
+        && !prev.pause
+        && !cur_inv
+        && !cur_dlg
+        && !cur_pause
+    {
+        open_character_menu(&mut open, &mut dirty, &mut state, &magic);
+    } else if map_btn && !cur_dlg && !cur_pause {
+        if cur_inv {
+            // Handoff: the inventory closes a frame later
+            // (the request system consumes it); this menu
+            // opens now. One transient frame shows both.
+            inventory_request.0 = Some(crate::inventory::InventoryAction::Close);
+        }
+        open_character_menu(&mut open, &mut dirty, &mut state, &magic);
+    }
+}
+
+/// The character menu's keys while it is OPEN: Tab/Esc/MAP
+/// closes; Q/E cycle tabs (skipping Items); per-tab keys
+/// navigate. Opening lives in `open_character_menu_keys`
+/// (InGame-gated — P6); this system runs in every state so a
+/// menu open across a door transition can still be closed.
+/// The close branch skips a menu opened this same frame
+/// (`open.is_changed()`) — the open system runs first
+/// (chained) and the opening Tab/MAP is still just_pressed.
 #[allow(clippy::too_many_arguments)]
 fn character_keys(
     mut commands: Commands,
@@ -1534,7 +1595,6 @@ fn character_keys(
     mut dirty: ResMut<CharacterDirty>,
     ui_roots: Query<Entity, With<CharacterUiRoot>>,
     magic: Res<MagicIndex>,
-    mut inventory_request: ResMut<crate::inventory::InventoryRequest>,
     mut open_pause: ResMut<crate::pause::OpenPauseRequest>,
     player: Query<&Transform, With<Player>>,
     terrain: Option<Res<TerrainHeights>>,
@@ -1548,7 +1608,7 @@ fn character_keys(
     let outdoors = terrain.is_some();
 
     if open.0 {
-        if tab || esc || map_btn {
+        if (tab || esc || map_btn) && !open.is_changed() {
             close_character_ui(&mut commands, &ui_roots, &mut open, &mut dirty);
         } else if keyboard.just_pressed(KeyCode::KeyQ) {
             state.tab = state.tab.prev();
@@ -1582,27 +1642,6 @@ fn character_keys(
                 }
                 CharacterTab::Items => {}
             }
-        }
-    } else if magic.built {
-        // The indexes build on InGame entry; before that the
-        // menu would open empty, so the open keys are ignored.
-        if tab
-            && !prev.inventory
-            && !prev.dialogue
-            && !prev.pause
-            && !cur_inv
-            && !cur_dlg
-            && !cur_pause
-        {
-            open_character_menu(&mut open, &mut dirty, &mut state, &magic);
-        } else if map_btn && !cur_dlg && !cur_pause {
-            if cur_inv {
-                // Handoff: the inventory closes a frame later
-                // (the request system consumes it); this menu
-                // opens now. One transient frame shows both.
-                inventory_request.0 = Some(crate::inventory::InventoryAction::Close);
-            }
-            open_character_menu(&mut open, &mut dirty, &mut state, &magic);
         }
     }
     prev.inventory = cur_inv;
@@ -2866,10 +2905,9 @@ pub struct CharacterPlugin;
 /// Press log for the MAP button: the character menu opened or
 /// closed this frame because of a MAP press. Runs after
 /// `character_keys` in the Update tuple, so it sees the
-/// transition in the frame it happens. (character_keys is at
-/// Bevy's 16-parameter limit, so the outcome is observed here
-/// instead of logged there — a keyboard Tab press finds no
-/// pending MAP press and logs nothing.)
+/// transition in the frame it happens. (The outcome is observed
+/// here instead of logged in `character_keys` — a keyboard Tab
+/// press finds no pending MAP press and logs nothing.)
 fn log_map_press_outcome(
     open: Res<CharacterMenuOpen>,
     mut press_log: Option<ResMut<crate::touch::PressLog>>,
@@ -2905,7 +2943,27 @@ impl Plugin for CharacterPlugin {
             .init_resource::<PrevCharacterMenus>()
             .add_systems(
                 Update,
-                (character_keys, log_map_press_outcome, refresh_character_ui),
+                (
+                    open_character_menu_keys.run_if(in_state(crate::AppState::InGame)),
+                    character_keys,
+                    log_map_press_outcome,
+                    refresh_character_ui,
+                )
+                    // CHAINED, not a plain tuple: a plain tuple
+                    // creates NO ordering edges (Bevy only orders
+                    // on explicit before/after or .chain(); access
+                    // conflicts merely prevent simultaneous
+                    // execution, and the Tarjan toposort orders
+                    // unconstrained systems by DFS traversal —
+                    // which put character_keys BEFORE the open
+                    // system, so the is_changed guard never
+                    // cleared and the frame-after Tab was
+                    // swallowed). The order is load-bearing: the
+                    // open system must run first (its mutation is
+                    // what the close guard sees), log_map must see
+                    // the transition in the frame it happens, and
+                    // refresh must rebuild after the state settles.
+                    .chain(),
             );
     }
 }
@@ -3108,6 +3166,88 @@ mod tests {
         assert!(!app.world().get_resource::<CharacterMenuOpen>().unwrap().0);
         assert!(app.world().get_resource::<MagicIndex>().is_some());
         assert!(app.world().get_resource::<MapIndex>().is_some());
+    }
+
+    #[test]
+    fn menu_opens_only_ingame_and_closes_on_second_tab() {
+        // P6: the open keys are InGame-gated — Tab during Loading
+        // (or Spawning) must not open the menu even with the
+        // magic index built (the one-way latch stays true across
+        // a door transition). And the open-then-close sequence
+        // must work: the frame the menu opens, character_keys
+        // must not immediately close it on the same just-pressed
+        // Tab (the is_changed guard).
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(bevy::input::InputPlugin)
+            .add_plugins(bevy::state::app::StatesPlugin)
+            .init_resource::<crate::inventory::InventoryRequest>()
+            .init_resource::<crate::inventory::UiScale>()
+            .init_resource::<crate::pause::OpenPauseRequest>()
+            .init_state::<crate::AppState>()
+            .add_plugins(CharacterPlugin);
+        // The magic index is built (as it is after the first
+        // InGame entry) — the latch alone must not open the menu.
+        app.world_mut().resource_mut::<MagicIndex>().built = true;
+
+        // A Tab keypress, delivered the way the real game sees
+        // it: a KeyboardInput message, read by InputPlugin's
+        // PreUpdate system (which clears just_pressed first —
+        // calling ButtonInput::press directly would be wiped
+        // before Update ever sees it). A release goes first:
+        // ButtonInput::press only sets just_pressed on a FRESH
+        // press, so without the release the second Tab would
+        // be a no-op (the key is still held from the first).
+        fn press_tab(app: &mut App) {
+            for state in [
+                bevy::input::ButtonState::Released,
+                bevy::input::ButtonState::Pressed,
+            ] {
+                app.world_mut()
+                    .write_message(bevy::input::keyboard::KeyboardInput {
+                        key_code: KeyCode::Tab,
+                        logical_key: bevy::input::keyboard::Key::Tab,
+                        state,
+                        text: None,
+                        repeat: false,
+                        window: Entity::PLACEHOLDER,
+                    });
+            }
+        }
+
+        // Loading: Tab does nothing.
+        press_tab(&mut app);
+        app.update();
+        assert!(!app.world().get_resource::<CharacterMenuOpen>().unwrap().0);
+
+        // InGame: Tab opens the menu (and does not instantly close it).
+        app.world_mut()
+            .resource_mut::<NextState<crate::AppState>>()
+            .set(crate::AppState::InGame);
+        press_tab(&mut app);
+        app.update();
+        assert_eq!(
+            *app.world()
+                .resource::<bevy::prelude::State<crate::AppState>>()
+                .get(),
+            crate::AppState::InGame,
+            "the transition must have applied before the open check"
+        );
+        assert!(app.world().get_resource::<CharacterMenuOpen>().unwrap().0);
+
+        // A second Tab the next frame closes it.
+        press_tab(&mut app);
+        app.update();
+        // Diagnostic (bisection): did the Tab press register
+        // this frame at all? just_pressed survives until the
+        // NEXT PreUpdate clear, so it must still be set here.
+        assert!(
+            app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::Tab),
+            "Tab just_pressed must survive into the close frame"
+        );
+        assert!(!app.world().get_resource::<CharacterMenuOpen>().unwrap().0);
     }
 
     /// A synthetic plugin for the baker tests: a Tamriel
