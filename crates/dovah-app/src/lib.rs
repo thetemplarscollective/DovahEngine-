@@ -169,7 +169,7 @@ use std::time::Duration;
 /// worker thread parses the ESM (~10 s on the phone); the scene
 /// spawns when the data arrives.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, States)]
-enum AppState {
+pub(crate) enum AppState {
     #[default]
     Loading,
     /// The chunked scene build (the ANR fix): the loading screen
@@ -385,6 +385,14 @@ struct Args {
     /// instruction; the flag renders the before/after case
     /// for the re-land). The phone never sets this.
     doll: Option<f32>,
+    /// Effect-shader emissive scale override
+    /// (`--emissive-scale`, implementation stage E1): the
+    /// multiplier applied to `BSEffectShaderProperty`
+    /// emissive colours (flames, glows). `None` = no override
+    /// (effect shaders resolve to black, the current
+    /// behaviour). The phone never sets this; P5 lands the
+    /// authored per-block scale for the no-override path.
+    emissive_scale: Option<f32>,
     /// Which pause tab / System category to open on in the
     /// screenshot (UI milestone 1 proof hook): `--pause-tab
     /// settings`. `None` = Quests (the default).
@@ -466,6 +474,7 @@ fn parse_args() -> Result<Args, String> {
         tonemapping: None,
         ambient_color: None,
         doll: None,
+        emissive_scale: None,
         screenshot_loading: false,
         save_test: false,
         load_test: None,
@@ -572,6 +581,15 @@ fn parse_args() -> Result<Args, String> {
                     value(&mut it, "--doll")?
                         .parse()
                         .map_err(|_| "--doll needs a number (e.g. 3000)".to_string())?,
+                );
+            }
+            "--emissive-scale" => {
+                args.emissive_scale = Some(
+                    value(&mut it, "--emissive-scale")?
+                        .parse()
+                        .map_err(|_| {
+                            "--emissive-scale needs a number (e.g. 1.5)".to_string()
+                        })?,
                 );
             }
             "--screenshot-ui" => args.screenshot_ui = true,
@@ -712,6 +730,14 @@ fn run() -> Result<(), String> {
     // unused-mut warning on desktop.
     #[allow(unused_mut)]
     let mut args = parse_args()?;
+    // E1 experiment: apply the effect-shader emissive scale
+    // override before any NIF is parsed (the parser reads the
+    // static at mesh-build time). Absent on Android (no CLI
+    // flags) — the default (no override) applies there.
+    if let Some(scale) = args.emissive_scale {
+        dovah_nif::set_effect_emissive_scale_override(Some(scale));
+        startup_log::log(&format!("effect emissive scale override: {scale}"));
+    }
     // M8: on Android there are no CLI flags and the compile-time
     // test-data path does not exist on the phone. Find Skyrim.esm on
     // the device instead; if it is not there (or cannot be read),

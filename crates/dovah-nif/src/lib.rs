@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// NIF version used by Skyrim LE and SE: 20.2.0.7.
 pub const NIF_VERSION_SKYRIM: u32 = 0x1402_0007;
@@ -32,6 +33,40 @@ pub const BS_VERSION_SKYRIM_LE: u32 = 83;
 pub const BS_VERSION_SKYRIM_SE: u32 = 100;
 /// User version for Skyrim (LE and SE).
 pub const USER_VERSION_SKYRIM: u32 = 12;
+
+/// Effect-shader emissive scale override (E1 experiment,
+/// implementation stage): `--emissive-scale X` sets this;
+/// `None` (the default) means no override — effect shaders
+/// resolve to black, the current behaviour. P5 replaces the
+/// no-override path with the authored per-block scale
+/// (`unknown_post_emissive[0]` = `base_color_scale`, proven
+/// from Mudcrab's + OpenMW's BSEffectShaderProperty field
+/// order). Stored as f32 bits in an `AtomicU32` so the CLI
+/// flag in dovah-app reaches the parser without threading a
+/// parameter through `meshes()`; `f32::NAN` bits encode
+/// `None`. Set once from dovah-app's `run()` before any NIF
+/// is parsed; never mutated during a run.
+static EFFECT_EMISSIVE_SCALE_OVERRIDE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+
+/// Set the effect-shader emissive scale override (`None`
+/// clears it).
+pub fn set_effect_emissive_scale_override(scale: Option<f32>) {
+    let bits = match scale {
+        Some(s) => s.to_bits(),
+        None => f32::NAN.to_bits(),
+    };
+    EFFECT_EMISSIVE_SCALE_OVERRIDE.store(bits, Ordering::Relaxed);
+}
+
+/// Read the effect-shader emissive scale override.
+pub fn effect_emissive_scale_override() -> Option<f32> {
+    let bits = EFFECT_EMISSIVE_SCALE_OVERRIDE.load(Ordering::Relaxed);
+    if bits == f32::NAN.to_bits() {
+        None
+    } else {
+        Some(f32::from_bits(bits))
+    }
+}
 
 /// A 2D vector (UV coordinate).
 pub type Vec2 = [f32; 2];
@@ -2695,21 +2730,44 @@ impl NifFile {
     /// the file, converted to linear — the same convention as
     /// VCLR) times the emissive multiple. [0,0,0] when the
     /// property is missing, not a lighting shader, or black.
-    /// Effect shaders are not resolved here (see `Mesh::unlit`).
+    /// Effect shaders resolve ONLY under the
+    /// `--emissive-scale` override (E1 experiment): with no
+    /// override they return [0,0,0], the current behaviour
+    /// (see `Mesh::unlit`). P5 lands the authored per-block
+    /// scale for the no-override path.
     fn shader_emissive(&self, shader_index: i32) -> [f32; 3] {
-        let Some(Block::LightingShaderProperty(prop)) = self.block(shader_index) else {
-            return [0.0, 0.0, 0.0];
-        };
-        let c = prop.emissive_color;
-        let m = prop.emissive_multiple;
-        if m <= 0.0 || (c[0] <= 0.0 && c[1] <= 0.0 && c[2] <= 0.0) {
-            return [0.0, 0.0, 0.0];
+        match self.block(shader_index) {
+            Some(Block::LightingShaderProperty(prop)) => {
+                let c = prop.emissive_color;
+                let m = prop.emissive_multiple;
+                if m <= 0.0 || (c[0] <= 0.0 && c[1] <= 0.0 && c[2] <= 0.0) {
+                    return [0.0, 0.0, 0.0];
+                }
+                [
+                    srgb_to_linear(c[0]) * m,
+                    srgb_to_linear(c[1]) * m,
+                    srgb_to_linear(c[2]) * m,
+                ]
+            }
+            Some(Block::EffectShaderProperty(prop)) => {
+                let Some(scale) = effect_emissive_scale_override() else {
+                    return [0.0, 0.0, 0.0];
+                };
+                if scale <= 0.0 {
+                    return [0.0, 0.0, 0.0];
+                }
+                let c = prop.emissive;
+                if c[0] <= 0.0 && c[1] <= 0.0 && c[2] <= 0.0 {
+                    return [0.0, 0.0, 0.0];
+                }
+                [
+                    srgb_to_linear(c[0]) * scale,
+                    srgb_to_linear(c[1]) * scale,
+                    srgb_to_linear(c[2]) * scale,
+                ]
+            }
+            _ => [0.0, 0.0, 0.0],
         }
-        [
-            srgb_to_linear(c[0]) * m,
-            srgb_to_linear(c[1]) * m,
-            srgb_to_linear(c[2]) * m,
-        ]
     }
 
     /// Resolve a shape's shader property to its lighting-shader
@@ -6092,6 +6150,78 @@ mod tests {
         assert!((mid - 0.2140).abs() < 0.001, "{mid}");
         assert_eq!(srgb_to_linear(0.0), 0.0);
         assert_eq!(srgb_to_linear(1.0), 1.0);
+    }
+
+    #[test]
+    fn shader_emissive_effect_shader_uses_override_scale() {
+        // E1 experiment: with no override, effect shaders
+        // resolve to black (current behaviour). With an
+        // override, the emissive colour resolves × the override
+        // scale. The guard resets the static on drop so a
+        // failing assert cannot poison later tests.
+        struct OverrideGuard;
+        impl OverrideGuard {
+            fn set(scale: Option<f32>) -> Self {
+                set_effect_emissive_scale_override(scale);
+                OverrideGuard
+            }
+        }
+        impl Drop for OverrideGuard {
+            fn drop(&mut self) {
+                set_effect_emissive_scale_override(None);
+            }
+        }
+        // The hearth flame block's values (EDI F13): warm
+        // orange (0.95, 0.73, 0.62), post-emissive floats
+        // (1.5, 10.0) — 1.5 is base_color_scale, 10.0 is the
+        // soft falloff depth.
+        let effect = Block::EffectShaderProperty(EffectShaderPropertyBlock {
+            net: ObjectNet {
+                name: String::new(),
+                extra_data: Vec::new(),
+                controller: -1,
+            },
+            shader_flags_1: 0,
+            shader_flags_2: 0,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            source_texture: String::new(),
+            texture_clamp_mode: 0,
+            unknown_pre_emissive: [0.0; 4],
+            emissive: [0.95, 0.73, 0.62, 1.0],
+            unknown_post_emissive: [1.5, 10.0],
+            gradient_texture: None,
+        });
+        let nif = NifFile {
+            version: 0x1402_0007,
+            user_version: 12,
+            bs_version: 100,
+            header_string: String::new(),
+            author: String::new(),
+            process_script: String::new(),
+            export_script: String::new(),
+            strings: Vec::new(),
+            blocks: vec![effect],
+            root_indices: vec![0],
+        };
+        assert_eq!(effect_emissive_scale_override(), None);
+        assert_eq!(nif.shader_emissive(0), [0.0, 0.0, 0.0]);
+        let _guard = OverrideGuard::set(Some(1.5));
+        assert_eq!(effect_emissive_scale_override(), Some(1.5));
+        let got = nif.shader_emissive(0);
+        let expected = [
+            srgb_to_linear(0.95) * 1.5,
+            srgb_to_linear(0.73) * 1.5,
+            srgb_to_linear(0.62) * 1.5,
+        ];
+        for i in 0..3 {
+            assert!(
+                (got[i] - expected[i]).abs() < 1e-6,
+                "channel {i}: got {}, expected {}",
+                got[i],
+                expected[i]
+            );
+        }
     }
 
     #[test]
