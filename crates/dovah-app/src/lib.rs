@@ -165,6 +165,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// D3 (2026-11-19, Dylan-approved): the GPU asset-upload
+/// budget per frame. Bevy's default is unlimited
+/// (`RenderAssetBytesPerFrame::default` is `None`), so a
+/// single 4096² RGBA8+mips texture (~85 MB) uploads in one
+/// frame and stalls it. 16 MiB/frame is Mudcrab's cap: that
+/// texture spreads over ~6 frames with no single-frame stall,
+/// and at 30 fps the peak upload rate is 480 MB/s, well within
+/// mobile SoC memory bandwidth. Bevy's limit is soft (whole
+/// assets only; uploading stops after the first asset
+/// exceeding it), and only assets implementing
+/// `RenderAsset::byte_len` participate — textures do
+/// (`GpuImage::byte_len` = the decoded byte length), as do
+/// meshes. Phone-log telemetry will show whether the budget
+/// is too tight (upload backlog) or too loose.
+pub const UPLOAD_BUDGET_BYTES_PER_FRAME: usize = 16 * 1024 * 1024;
+
 /// M8.1: the windowed app starts on a loading screen while a
 /// worker thread parses the ESM (~10 s on the phone); the scene
 /// spawns when the data arrives.
@@ -1196,6 +1212,14 @@ fn build_windowed_app(
     plugins: impl PluginGroup,
     rx: std::sync::mpsc::Receiver<Result<LoadResult, String>>,
 ) -> App {
+    // D3: the upload budget, visible in the phone log (the
+    // per-build decoded-byte totals ride D4's cache
+    // accounting at build-done — together they show how
+    // many frames the GPU upload spreads over).
+    crate::startup_log::log(&format!(
+        "GPU upload budget: {} MiB/frame (RenderAssetBytesPerFrame)",
+        UPLOAD_BUDGET_BYTES_PER_FRAME / (1024 * 1024)
+    ));
     app.insert_resource(LoadReceiver(std::sync::Mutex::new(rx)))
         // v0.4.17: MSAA OFF on the windowed path (the phone
         // test — round 3 measured −42% render avg for MSAA 0
@@ -1205,6 +1229,15 @@ fn build_windowed_app(
         .insert_resource(scene::MsaaOverride(Some(
             bevy::render::view::Msaa::Off,
         )))
+        // D3 (2026-11-19): cap GPU asset uploads per frame
+        // (see UPLOAD_BUDGET_BYTES_PER_FRAME). Windowed path
+        // only (the phone); the screenshot path is
+        // desktop-only and doesn't need it.
+        .insert_resource(
+            bevy::render::render_asset::RenderAssetBytesPerFrame::new(
+                UPLOAD_BUDGET_BYTES_PER_FRAME,
+            ),
+        )
         // Plugins FIRST: registers the StateTransition schedule
         // that init_state needs (see the doc comment).
         .add_plugins(plugins)
@@ -2115,6 +2148,15 @@ mod tests {
             .add(bevy::input::InputPlugin)
             .add(bevy::asset::AssetPlugin::default());
         let mut app = build_windowed_app(app, plugins, rx);
+        // D3: the upload budget is inserted by the windowed
+        // builder (the phone path) — Bevy's default is
+        // unlimited, so a missing resource is the regression.
+        assert_eq!(
+            app.world()
+                .resource::<bevy::render::render_asset::RenderAssetBytesPerFrame>()
+                .max_bytes,
+            Some(UPLOAD_BUDGET_BYTES_PER_FRAME)
+        );
         {
             use bevy::asset::AssetApp;
             app.init_asset::<bevy::mesh::Mesh>()
