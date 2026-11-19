@@ -149,9 +149,10 @@ pub struct SceneSummary {
     pub lights: usize,
     pub textures_loaded: usize,
     pub textures_missing: usize,
-    /// The missing diffuse paths (deduped, first 20) — the same
-    /// diagnostic idea as `largest`: a missing texture is usually
-    /// a garbage path in one NIF, and the list names it.
+    /// The missing texture paths — diffuse AND normal (P1) —
+    /// deduped, first 20. The same diagnostic idea as `largest`:
+    /// a missing texture is usually a garbage path in one NIF,
+    /// and the list names it.
     pub missing_textures: Vec<String>,
     pub meshes_not_found: usize,
     pub mesh_parse_failed: usize,
@@ -183,46 +184,53 @@ pub struct SceneSummary {
 }
 
 impl SceneSummary {
+    /// The build-done summary, via `startup_log` (P1):
+    /// `println!` is invisible on Android, so the summary —
+    /// including the missing-texture paths — never reached the
+    /// phone log. One log line per summary line, at build-done.
     pub fn print(&self, cell: &CellData) {
-        println!("--- scene summary: {} ---", cell.edid);
-        println!("placed objects in cell: {}", self.objects_total);
-        println!(
+        crate::startup_log::log(&format!("--- scene summary: {} ---", cell.edid));
+        crate::startup_log::log(&format!("placed objects in cell: {}", self.objects_total));
+        crate::startup_log::log(&format!(
             "  real meshes:   {} objects ({} sub-meshes)",
             self.real_mesh_objects, self.real_submeshes
-        );
-        println!("  placeholders:  {} objects", self.placeholder_objects);
-        println!(
+        ));
+        crate::startup_log::log(&format!(
+            "  placeholders:  {} objects",
+            self.placeholder_objects
+        ));
+        crate::startup_log::log(&format!(
             "  actors:        {} ({} model parts)",
             self.actors, self.actor_parts
-        );
-        println!("  lights:        {}", self.lights);
+        ));
+        crate::startup_log::log(&format!("  lights:        {}", self.lights));
         if self.terrain_cells > 0 {
-            println!("  terrain cells: {}", self.terrain_cells);
+            crate::startup_log::log(&format!("  terrain cells: {}", self.terrain_cells));
         }
         if self.water_cells > 0 {
-            println!("  water cells:   {}", self.water_cells);
+            crate::startup_log::log(&format!("  water cells:   {}", self.water_cells));
         }
-        println!(
+        crate::startup_log::log(&format!(
             "  textures:      {} loaded, {} missing",
             self.textures_loaded, self.textures_missing
-        );
+        ));
         for path in &self.missing_textures {
-            println!("    missing:     {path}");
+            crate::startup_log::log(&format!("    missing:     {path}"));
         }
-        println!(
+        crate::startup_log::log(&format!(
             "  mesh files:    {} not in data, {} failed to parse, {} no drawable geometry, {} garbage paths",
             self.meshes_not_found,
             self.mesh_parse_failed,
             self.mesh_no_drawable,
             self.mesh_garbage_path
-        );
+        ));
         if self.collision_nifs > 0 {
-            println!(
+            crate::startup_log::log(&format!(
                 "  collision:     {} NIFs with Havok shapes",
                 self.collision_nifs
-            );
+            ));
         }
-        println!(
+        crate::startup_log::log(&format!(
             "  skipped:       {} markers, {} disabled, {} no model, {} no data/base, {} other types, {} effects",
             cell.skipped_markers,
             cell.skipped_disabled,
@@ -230,19 +238,30 @@ impl SceneSummary {
             cell.skipped_no_data + cell.skipped_no_base,
             cell.skipped_other_types,
             cell.skipped_effects
-        );
-        println!(
+        ));
+        crate::startup_log::log(&format!(
             "  shells skipped (hollow pieces, OBND > {:.0} m^3): {}",
             SHELL_VOLUME_LIMIT, self.skipped_shells
-        );
+        ));
         if !self.largest.is_empty() {
-            println!("  largest placeholders:");
+            crate::startup_log::log("  largest placeholders:");
             for (volume, edid, size, pos) in &self.largest {
-                println!(
+                crate::startup_log::log(&format!(
                     "    {edid}: {:.1} m^3, size ({:.1}, {:.1}, {:.1}) m at ({:.1}, {:.1}, {:.1})",
                     volume, size.x, size.y, size.z, pos.x, pos.y, pos.z
-                );
+                ));
             }
+        }
+    }
+
+    /// Record a missing texture (P1): count it (per material
+    /// key, the existing convention) and keep the path in the
+    /// deduped first-20 list for the build-done summary.
+    /// Diffuse and normal misses share the record.
+    pub fn record_missing_texture(&mut self, path: &str) {
+        self.textures_missing += 1;
+        if self.missing_textures.len() < 20 && !self.missing_textures.iter().any(|p| p == path) {
+            self.missing_textures.push(path.to_string());
         }
     }
 }
@@ -1402,12 +1421,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     textured = true;
                 }
                 Some(TextureState::Missing) => {
-                    self.progress.summary.textures_missing += 1;
-                    if self.progress.summary.missing_textures.len() < 20
-                        && !self.progress.summary.missing_textures.contains(path)
-                    {
-                        self.progress.summary.missing_textures.push(path.clone());
-                    }
+                    self.progress
+                        .summary
+                        .record_missing_texture(path);
                 }
                 Some(TextureState::InFlight) => return None,
                 None => {
@@ -1421,12 +1437,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         // rather than stalling (the material
                         // proceeds without this texture).
                         self.tex_cache.as_mut().unwrap().mark_missing(tex_key);
-                        self.progress.summary.textures_missing += 1;
-                        if self.progress.summary.missing_textures.len() < 20
-                            && !self.progress.summary.missing_textures.contains(path)
-                        {
-                            self.progress.summary.missing_textures.push(path.clone());
-                        }
+                        self.progress
+                            .summary
+                            .record_missing_texture(path);
                     }
                     return None;
                 }
@@ -1434,8 +1447,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
         // Resolve the normal map the same way. Skipped entirely
         // with `--no-normal-maps`, as before. A missing /
-        // undecodable normal map is silent — the surface just
-        // reads flat, as before.
+        // undecodable normal map is recorded (P1 — it was
+        // silent and uncounted) but the surface just reads
+        // flat, as before.
         let mut normal_map_texture = None;
         if self.progress.load_normals {
             if let Some(path) = normal {
@@ -1452,7 +1466,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     Some(TextureState::Ready(handle, _)) => {
                         normal_map_texture = Some(handle);
                     }
-                    Some(TextureState::Missing) => {}
+                    Some(TextureState::Missing) => {
+                        self.progress
+                            .summary
+                            .record_missing_texture(path);
+                    }
                     Some(TextureState::InFlight) => return None,
                     None => {
                         if workers.submit(tex_key.clone()) {
@@ -1462,6 +1480,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                 .mark_in_flight(tex_key);
                         } else {
                             self.tex_cache.as_mut().unwrap().mark_missing(tex_key);
+                            self.progress
+                                .summary
+                                .record_missing_texture(path);
                         }
                         return None;
                     }
@@ -1697,12 +1718,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 missing = true;
             }
             if missing {
-                self.progress.summary.textures_missing += 1;
-                if self.progress.summary.missing_textures.len() < 20
-                    && !self.progress.summary.missing_textures.contains(path)
-                {
-                    self.progress.summary.missing_textures.push(path.clone());
-                }
+                self.progress.summary.record_missing_texture(path);
             }
         }
         // Normal map (slot 1 of the texture set): the surface
@@ -1713,16 +1729,25 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // correlates -0.55 with the diffuse's vertical gradient
         // at the mortar joints: green encodes -B, the DirectX
         // convention). A missing/undecodable normal map is
-        // silent — the surface just reads flat, as before.
-        // Skipped entirely with `--no-normal-maps`.
+        // recorded (P1 — it was silent and uncounted) but the
+        // surface just reads flat, as before. Skipped entirely
+        // with `--no-normal-maps`.
         let mut normal_map_texture = None;
         if self.progress.load_normals {
             if let Some(path) = normal {
+                let mut missing = false;
                 if let Some(bytes) = self.assets.read_file(path) {
                     if let Some(image) = convert::dds_normal_to_bevy_image(&bytes) {
                         normal_map_texture = Some(self.images.add(image));
                         self.progress.summary.textures_loaded += 1;
+                    } else {
+                        missing = true;
                     }
+                } else {
+                    missing = true;
+                }
+                if missing {
+                    self.progress.summary.record_missing_texture(path);
                 }
             }
         }
@@ -4357,6 +4382,26 @@ mod tests {
             Vec3::new(2.0, 0.0, 2.0),
             Vec3::new(2.0, 0.0, -2.0),
         );
+    }
+
+    /// P1: the missing-texture record counts every miss (per
+    /// material key) but keeps only the first 20 deduped paths.
+    #[test]
+    fn record_missing_texture_counts_and_caps() {
+        let mut summary = SceneSummary::default();
+        summary.record_missing_texture("textures\\a.dds");
+        summary.record_missing_texture("textures\\a.dds");
+        summary.record_missing_texture("textures\\b_n.dds");
+        assert_eq!(summary.textures_missing, 3);
+        assert_eq!(
+            summary.missing_textures,
+            vec!["textures\\a.dds", "textures\\b_n.dds"]
+        );
+        for i in 0..25 {
+            summary.record_missing_texture(&format!("textures\\m{i}.dds"));
+        }
+        assert_eq!(summary.textures_missing, 28);
+        assert_eq!(summary.missing_textures.len(), 20);
     }
 
     #[test]
