@@ -1,9 +1,6 @@
 # Dovahengine Baseline Record
 
-**Status: DRAFT — finalizes alongside the initial Git commit, after Ultron's
-and Cortana's investigation reports land and are independently checked.**
-Commit-hash and tree-diff sections are pending until then. Everything else
-below is verified v0.4.17 data.
+**Status: FINAL — established 2026-11-19 ~16:05 EST alongside the initial Git commit (2eab731).** All four investigation reports have landed and been independently checked by Jarvis (code spot-checks, render viewing, suite + probe re-runs).
 
 **Purpose (Dylan, 2026-11-19 ~15:12 EST):** a complete baseline record
 alongside the initial Git commit. Once the baseline is established, every
@@ -23,13 +20,13 @@ keeps the two apart: §1 is the code baseline, §2–§5 are the shipped baselin
 
 | Item | Value |
 |---|---|
-| Initial commit hash | PENDING — filled at git-init |
-| Tree state at commit | PENDING — post-investigation (Ultron + Cortana handoff diffs listed in §6) |
+| Initial commit hash | `2eab731c36641bfe54e697663a75aef22cdebde3` (short `2eab731`, branch `main`, LOCAL ONLY — no remote configured; GitHub sync is separate) |
+| Tree state at commit | Post-investigation (Ultron + Cortana handoff diffs listed in §6); 495 files, 201,946 insertions |
 | Cargo.toml version | 0.4.17 (`crates/dovah-app/Cargo.toml`, line 3 — the only version source) |
 | versionCode | 16778257 (cargo-apk derives it from the Cargo.toml version) |
 | Package | `com.dovahengine.inntest`, arm64-v8a only, min SDK 26 / target 34 |
 | Engine | Rust + Bevy 0.20, Ruffle 0.7.1 vendored (`vendor/ruffle/`, patches 0001–0007) |
-| Test baseline | dovah-app 324 passed / 0 failed / 1 ignored + dovah-nif 34/0, zero warnings — measured 2026-11-19 11:17 EST after the Law B + MSAA edits; **re-verify at git-init** (the tree has moved since) |
+| Test baseline | dovah-app 325 passed / 0 failed / 1 ignored + dovah-nif 34/0 + dovah-esm 36+1+7+1+11+0, zero warnings — RE-VERIFIED by Jarvis's own re-run 2026-11-19 ~16:00 EST (DEBUG=0, -j 1, box quiet); Cortana's find_cost_probe re-run independently reproduced (0.318 µs/call indexed lookup, indexed == linear for all 869,687 records) |
 
 **Build configuration (APK):** from `crates/dovah-app/`, `cargo apk build
 --lib`; `ANDROID_HOME=$HOME/Android`,
@@ -135,12 +132,21 @@ inside the `#[cfg(test)]` block — no production/light code), new probe
 pre-existing unused `GroupType` import in `xrds_dist_probe.rs`.
 `ruffle.rs`, `scene.rs`, `lib.rs` untouched by her.
 
-**Ultron (investigation round, still running):** PENDING — filled from his
-handoff diff when he lands. Known so far: edited `src/lib.rs` (~14:30 EST
-2026-11-19); added the 17th `spawn_chunk` parameter (broke the build on the
-Bevy 16-param limit, refactored same-hour — `SunShadows` via
-`begin_spawning` → `SpawnProgress`, scene.rs:748/922-924); +1 dovah-app
-test (suite 325/0/1 per Cortana's final run).
+**Ultron (investigation round, landed 2026-11-19 ~15:58 EST — from his
+handoff §10; Jarvis-verified in code + renders viewed + suite re-run):**
+`crates/dovah-app/src/perf.rs` (phase fix: `reset_phase_mailbox` clears
+`PhaseUpdateStart` to `None` on InGame entry + regression test
+`reset_on_ingame_entry_clears_a_stale_update_start`); `src/lib.rs`
+(`--sun-shadows` flag: Args field, parse, `SunShadows` resource insert,
+default off); `src/scene.rs` (`SunShadows` resource +
+`SpawnProgress.sun_shadows` routing + `spawn_sky_and_sun` param +
+`NotShadowCaster` on the sky dome — one line, inert while sun shadows
+are off); `src/character.rs` (TEST-HELPER repair only:
+`baker_test_plugin` updated for `Plugin::from_parts`, inside the
+`#[cfg(test)]` block); new handoff doc
+`docs/rendering-perf-round4-handoff-draft.md` (1,976 lines). No
+lighting-model changes (Law B + LGTM as-is). No APK. +1 dovah-app test
+(suite 325/0/1).
 
 ## 7. Investigation reports feeding the implementation plan
 
@@ -148,7 +154,7 @@ test (suite 325/0/1 per Cortana's final run).
 |---|---|
 | EDI — `docs/materials-ui-investigation-20261119.md` (2,186 lines) | APPROVED 2026-11-19 ~15:09 EST — **the implementation contract** for material/emissive/logging/map fixes |
 | Church — `docs/foliage-water-investigation-20261119.md` (396 lines) | APPROVED 2026-11-19 ~15:09 EST — tiling, foliage, water, parser gaps |
-| Ultron — `docs/rendering-perf-round4-handoff-draft.md` | PENDING — P1 exterior lighting/shadows, P5 render side, 45.5 s verification, OpenMW + Mudcrab rendering |
+| Ultron — `docs/rendering-perf-round4-handoff-draft.md` (1,976 lines) | LANDED 2026-11-19 ~15:58 EST — P1 exterior lighting/shadows (shadow mystery solved, Q2 LIGH filter root cause, sun shadows + dome fix), P5 render side (no no-change win), 45.5 s artifact verified, OpenMW + Mudcrab rendering research |
 | Cortana — `docs/framerate-update-handoff-draft.md` (559 lines) + `docs/research-openmw-mudcrab-perf.md` (1,130 lines) | LANDED 2026-11-19 ~15:52 EST — P5 update side (RC10 indexed `Plugin::find`, honest-negative A/B), OpenMW + Mudcrab loading/perf research |
 
 **Approved implementation scope (Dylan, 2026-11-19 ~15:09 EST):** EDI's
