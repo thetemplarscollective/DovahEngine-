@@ -677,6 +677,21 @@ type MaterialCacheKey = (
     (u32, u32, u32),
 );
 
+/// P2: is this a texture path worth resolving? Any path
+/// containing a control character (Bethesda authoring
+/// placeholders like `\x08ERR` / `\x08NOR`), or empty after
+/// normalisation, is treated as "this slot has no texture" —
+/// the runtime equivalent of Mudcrab's `canonical_asset_path`
+/// rejection, adapted: Mudcrab bails the conversion;
+/// DovahEngine skips the slot (no worker decode, no Missing
+/// count, no deferral cycle). The rendering is unchanged: the
+/// affected meshes already rendered flat grey; they simply
+/// stop being counted as errors.
+fn valid_texture_path(path: &str) -> bool {
+    let normalized = crate::assets::normalize(path);
+    !normalized.is_empty() && !normalized.chars().any(|c| c.is_control())
+}
+
 /// The material-cache key + converted M1b properties for one
 /// sub-mesh (material round): factored out of `real_material`
 /// so the synchronous path (`real_material_sync`) and the
@@ -1371,10 +1386,22 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         emissive: [f32; 3],
         shader_material: &Option<dovah_nif::ShaderMaterial>,
     ) -> Option<Handle<StandardMaterial>> {
+        // P2: control-character paths are "no texture" (see
+        // valid_texture_path) — filtered before the cache key
+        // so a garbage path and a missing path share one
+        // material, and no worker job is ever submitted for one.
+        let diffuse = diffuse
+            .as_ref()
+            .filter(|p| valid_texture_path(p))
+            .cloned();
+        let normal = normal
+            .as_ref()
+            .filter(|p| valid_texture_path(p))
+            .cloned();
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
-            diffuse,
+            &diffuse,
             gradient,
-            normal,
+            &normal,
             alpha_cutoff,
             alpha_blend,
             unlit,
@@ -1387,9 +1414,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // No workers/cache: synchronous decode (tests + fallback).
         if self.workers.is_none() || self.tex_cache.is_none() {
             return Some(self.real_material_sync(
-                diffuse,
+                &diffuse,
                 gradient,
-                normal,
+                &normal,
                 alpha_cutoff,
                 alpha_blend,
                 unlit,
@@ -1404,7 +1431,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // borrow `tex_cache` twice.)
         let mut base_color_texture = None;
         let mut textured = false;
-        if let Some(path) = diffuse {
+        if let Some(path) = &diffuse {
             let tex_key = TextureKey::Color {
                 diffuse: path.clone(),
                 gradient: gradient.clone(),
@@ -1452,7 +1479,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // flat, as before.
         let mut normal_map_texture = None;
         if self.progress.load_normals {
-            if let Some(path) = normal {
+            if let Some(path) = &normal {
                 let tex_key = TextureKey::Normal {
                     path: path.clone(),
                 };
@@ -1675,10 +1702,23 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         emissive: [f32; 3],
         shader_material: &Option<dovah_nif::ShaderMaterial>,
     ) -> Handle<StandardMaterial> {
+        // P2: control-character paths are "no texture" (see
+        // valid_texture_path) — same filter as try_material,
+        // so both paths compute identical keys from identical
+        // inputs (a divergence would send the mesh loop to the
+        // sync fallback).
+        let diffuse = diffuse
+            .as_ref()
+            .filter(|p| valid_texture_path(p))
+            .cloned();
+        let normal = normal
+            .as_ref()
+            .filter(|p| valid_texture_path(p))
+            .cloned();
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
-            diffuse,
+            &diffuse,
             gradient,
-            normal,
+            &normal,
             alpha_cutoff,
             alpha_blend,
             unlit,
@@ -1690,7 +1730,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
         let mut base_color_texture = None;
         let mut textured = false;
-        if let Some(path) = diffuse {
+        if let Some(path) = &diffuse {
             let mut missing = false;
             if let Some(bytes) = self.assets.read_file(path) {
                 let image = match gradient {
@@ -1734,7 +1774,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // with `--no-normal-maps`.
         let mut normal_map_texture = None;
         if self.progress.load_normals {
-            if let Some(path) = normal {
+            if let Some(path) = &normal {
                 let mut missing = false;
                 if let Some(bytes) = self.assets.read_file(path) {
                     if let Some(image) = convert::dds_normal_to_bevy_image(&bytes) {
@@ -4402,6 +4442,24 @@ mod tests {
         }
         assert_eq!(summary.textures_missing, 28);
         assert_eq!(summary.missing_textures.len(), 20);
+    }
+
+    /// P2: control-character paths (Bethesda placeholders) and
+    /// paths empty after normalisation are "no texture".
+    #[test]
+    fn valid_texture_path_rejects_control_chars_and_empties() {
+        assert!(valid_texture_path("textures\\armor\\iron\\cuirass.dds"));
+        assert!(valid_texture_path(
+            "textures\\architecture\\whiterun\\wrwoodplanks01.dds"
+        ));
+        // The Bethesda placeholders (EDI F3): \x08ERR / \x08NOR.
+        assert!(!valid_texture_path("\u{8}ERR"));
+        assert!(!valid_texture_path("\u{8}NOR"));
+        assert!(!valid_texture_path("textures\\bad\x07name.dds"));
+        assert!(!valid_texture_path(""));
+        // A path that is only a build-machine prefix normalises
+        // to empty (normalize strips up to the last /data/).
+        assert!(!valid_texture_path("skyrimhd\\build\\pc\\data\\"));
     }
 
     #[test]

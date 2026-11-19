@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 /// dirt, the grass, and the plants (13 textures). Game asset
 /// paths never contain a `data` segment, so the strip is a no-op
 /// for real paths and for every stored BSA path.
-fn normalize(path: &str) -> String {
+pub(crate) fn normalize(path: &str) -> String {
     let lowered = path.replace('\\', "/").to_lowercase();
     match lowered.rfind("/data/") {
         Some(i) => lowered[i + 6..].to_string(),
