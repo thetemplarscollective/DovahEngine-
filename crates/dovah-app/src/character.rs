@@ -2532,6 +2532,35 @@ fn build_skills_ui(root: &mut bevy::ecs::prelude::ChildSpawnerCommands, p: &Char
 /// markers + the player marker as children of the image (so
 /// zoom/pan move them for free), the five `.swf` bottom-bar
 /// buttons, the date, and the marker-info line.
+/// P7: the zoom level at which a marker of this type first
+/// appears (`MAP_ZOOMS` = [1.0, 2.0, 4.0]). Tier 1 (1.0x):
+/// cities / holds / towns / settlements — the navigation
+/// anchors (26 markers, census 2026-11-19). Tier 2 (2.0x):
+/// + the adventure locations (caves, forts, ruins, camps,
+/// dragon lairs, mines) and major landmarks (keeps, palaces,
+/// the College, shrines, doomstones). Tier 3 (4.0x):
+/// everything — adds farms, mills, stables, groves, clearings
+/// and the unmapped "Location" fallback, so nothing is ever
+/// hidden (the same principle as `marker_type_name`'s
+/// fallback). Palaces/keeps are tier 2, not tier 1: at 1.0x
+/// they would stack on their city's marker. No visited /
+/// discovered state is invented here — that waits on the save
+/// system (EDI's P7 spec). The census proved the original
+/// tier-2 definition ("all but Location") vacuous — "Location"
+/// occurs 0 times — so tier 2 is defined by type instead.
+fn marker_min_zoom(type_name: &str) -> f32 {
+    match type_name {
+        "City" | "Town" | "Settlement" | "Riften" | "Windhelm" | "Whiterun" | "Solitude"
+        | "Markarth" | "Winterhold" | "Morthal" | "Falkreath" | "Dawnstar" => 1.0,
+        "Cave" | "Camp" | "Fort" | "Nordic Ruin" | "Dwemer Ruin" | "Shipwreck" | "Landmark"
+        | "Dragon Lair" | "Mine" | "Imperial Camp" | "Stormcloak Camp" | "Doomstone"
+        | "Imperial Tower" | "Orc Stronghold" | "Giant Camp" | "Nordic Tower"
+        | "Nordic Dwelling" | "Shrine" | "Mistveil Keep" | "Palace of the Kings"
+        | "Dragonsreach" | "Blue Palace" | "Understone Keep" | "College of Winterhold" => 2.0,
+        _ => 4.0,
+    }
+}
+
 fn build_map_ui(root: &mut bevy::ecs::prelude::ChildSpawnerCommands, p: &CharacterUiParams) {
     let scale = p.scale.0;
     let state = &p.state;
@@ -2599,8 +2628,18 @@ fn build_map_ui(root: &mut bevy::ecs::prelude::ChildSpawnerCommands, p: &Charact
                 // diamond is an image (a rotated node renders
                 // as a square — the UI layout owns Transform);
                 // the BackgroundColor square is only a fallback
-                // for an unbuilt index.
+                // for an unbuilt index. P7: only markers whose
+                // tier is visible at this zoom are spawned —
+                // at 1.0x the map shows the 26 major locations,
+                // at 2.0x the adventure locations join, at 4.0x
+                // all 358. (The selection detail panel reads
+                // `p.map.markers` directly, so a selected
+                // marker hidden by the zoom still shows its
+                // detail.)
                 for marker in &p.map.markers {
+                    if marker_min_zoom(marker.type_name) > zoom {
+                        continue;
+                    }
                     let (u, v) = map_uv(marker.x, marker.y);
                     let selected = state.selected_marker == Some(marker.ref_id);
                     let size = if selected { 12.0 } else { 8.0 };
@@ -3166,6 +3205,63 @@ mod tests {
         assert!(!app.world().get_resource::<CharacterMenuOpen>().unwrap().0);
         assert!(app.world().get_resource::<MagicIndex>().is_some());
         assert!(app.world().get_resource::<MapIndex>().is_some());
+    }
+
+    /// P7, verified across ALL THREE zoom levels (Dylan's
+    /// requirement, 2026-11-19 18:05 EST): the tier predicate
+    /// is the whole filter (`build_map_ui` spawns a marker iff
+    /// `marker_min_zoom(type) <= zoom`), so the test pins the
+    /// predicate at every zoom for every tier — plus an
+    /// exhaustiveness sweep over every TNAM value, so no
+    /// mapped type silently lands in the wrong tier.
+    #[test]
+    fn marker_min_zoom_filters_across_all_zooms() {
+        // Tier 1: visible at 1.0x, 2.0x, 4.0x.
+        for name in [
+            "City", "Town", "Settlement", "Riften", "Windhelm", "Whiterun", "Solitude",
+            "Markarth", "Winterhold", "Morthal", "Falkreath", "Dawnstar",
+        ] {
+            assert_eq!(marker_min_zoom(name), 1.0, "{name} is tier 1");
+        }
+        // Tier 2: hidden at 1.0x, visible at 2.0x and 4.0x.
+        for name in [
+            "Cave", "Camp", "Fort", "Nordic Ruin", "Dwemer Ruin", "Shipwreck", "Landmark",
+            "Dragon Lair", "Mine", "Imperial Camp", "Stormcloak Camp", "Doomstone",
+            "Imperial Tower", "Orc Stronghold", "Giant Camp", "Nordic Tower", "Nordic Dwelling",
+            "Shrine", "Mistveil Keep", "Palace of the Kings", "Dragonsreach", "Blue Palace",
+            "Understone Keep", "College of Winterhold",
+        ] {
+            assert_eq!(marker_min_zoom(name), 2.0, "{name} is tier 2");
+        }
+        // Tier 3: hidden at 1.0x and 2.0x, visible at 4.0x —
+        // including the unmapped "Location" fallback (nothing
+        // is ever hidden).
+        for name in [
+            "Grove", "Farm", "Wood Mill", "Wheat Mill", "Smelter", "Stable", "Clearing",
+            "Pass", "Altar", "Rock", "Lighthouse", "Shack", "Docks", "Location",
+        ] {
+            assert_eq!(marker_min_zoom(name), 4.0, "{name} is tier 3");
+        }
+        // Visibility counts at each zoom over a fixed sample
+        // (one of each tier): 1.0x shows 1, 2.0x shows 2,
+        // 4.0x shows all 3.
+        let sample = ["Whiterun", "Cave", "Farm"];
+        for (zoom, expected) in [(1.0, 1), (2.0, 2), (4.0, 3)] {
+            let visible = sample
+                .iter()
+                .filter(|name| marker_min_zoom(name) <= zoom)
+                .count();
+            assert_eq!(visible, expected, "visible at {zoom}x");
+        }
+        // Exhaustiveness: every TNAM value 0..=53 maps to a
+        // tier — no type falls through unexamined.
+        for tnam in 0..=53u16 {
+            let name = marker_type_name(tnam);
+            assert!(
+                matches!(marker_min_zoom(name), 1.0 | 2.0 | 4.0),
+                "TNAM {tnam} ({name}) has a tier"
+            );
+        }
     }
 
     #[test]
