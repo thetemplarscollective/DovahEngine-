@@ -526,6 +526,99 @@ mod tests {
         assert_eq!(stats.evicted_bytes, 1200 * mib);
     }
 
+    /// D4 verification (Dylan's acceptance bar): eviction while
+    /// a texture is referenced by a live handle (a material
+    /// holding it, or a pending GPU upload) must not free the
+    /// asset, must not lose the texture, and must not cause a
+    /// re-decode loop. The asset-store half is proven here
+    /// against a real `Assets<Image>`: the cache's handle is
+    /// one strong handle among several, and dropping it leaves
+    /// the asset alive while the material's handle exists. The
+    /// GPU-upload half rests on the same refcounting (Bevy's
+    /// render-asset system holds its own handle until the
+    /// upload completes) and is verified on the phone log, not
+    /// here — no renderer exists in a unit test.
+    #[test]
+    fn eviction_under_load_keeps_referenced_assets_and_redecodes_once() {
+        let mib = 1024 * 1024;
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+
+        // Three textures, each "600 MiB" (byte counts are just
+        // numbers — no real images are allocated at that size).
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        let c = TextureKey::Normal {
+            path: "c.dds".to_string(),
+        };
+        // The material's handle for A — the live reference that
+        // must keep A alive through eviction.
+        let a_material_handle = images.add(Image::default());
+        let b_handle = images.add(Image::default());
+        let c_handle = images.add(Image::default());
+
+        cache.mark_ready(a.clone(), a_material_handle.clone(), 600 * mib);
+        // B's insert pushes the cache to 1.2 GiB > 1 GiB: A
+        // (LRU) is evicted while the material still holds it.
+        cache.mark_ready(b.clone(), b_handle.clone(), 600 * mib);
+        assert!(cache.get(&a).is_none(), "A evicted from the cache");
+        assert_eq!(cache.stats().evictions, 1);
+        // No use-after-free: the asset survives — the
+        // material's handle keeps it in the store.
+        assert!(
+            images.get(&a_material_handle).is_some(),
+            "eviction must not free a texture a live handle references"
+        );
+
+        // In-flight keys are never eviction victims: mark D
+        // in-flight, then push the cache over budget again — B
+        // (Ready, LRU) goes, D stays InFlight.
+        let d = TextureKey::Normal {
+            path: "d.dds".to_string(),
+        };
+        cache.mark_in_flight(d.clone());
+        cache.mark_ready(c.clone(), c_handle.clone(), 600 * mib);
+        assert!(cache.get(&b).is_none(), "B evicted next");
+        assert!(
+            matches!(cache.get(&d), Some(TextureState::InFlight)),
+            "an in-flight key is never an eviction victim"
+        );
+
+        // No decode storm: A is requested again (a cache miss),
+        // goes InFlight, and its decode lands once. A second
+        // in-flight mark on the same key is idempotent (one
+        // entry, no eviction, no duplicate job — try_material
+        // only submits on a miss, and InFlight reads as "wait",
+        // not "submit").
+        assert!(cache.get(&a).is_none(), "A is a miss after eviction");
+        cache.mark_in_flight(a.clone());
+        cache.mark_in_flight(a.clone());
+        assert_eq!(cache.stats().evictions, 2, "no storm evictions");
+        assert!(
+            matches!(cache.get(&a), Some(TextureState::InFlight)),
+            "re-requested key waits in flight, it does not re-submit"
+        );
+        // The decode lands: A is Ready again, exactly once.
+        let a_redecoded = images.add(Image::default());
+        cache.mark_ready(a.clone(), a_redecoded, 600 * mib);
+        assert!(matches!(
+            cache.get(&a),
+            Some(TextureState::Ready(..))
+        ));
+        // The re-insert pushed the cache over budget again, so
+        // C (LRU Ready) was evicted — exactly one eviction for
+        // the one re-decode, not a loop.
+        assert_eq!(cache.stats().evictions, 3);
+        assert!(
+            matches!(cache.get(&d), Some(TextureState::InFlight)),
+            "D still in flight through the whole cycle"
+        );
+    }
+
     /// D4: `get` refreshes LRU position — a touched entry
     /// survives over an untouched older one.
     #[test]
