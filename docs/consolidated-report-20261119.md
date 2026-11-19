@@ -560,3 +560,48 @@ validate on the actual Adreno 830 device.
 | D6 | Occlusion-culling opt-in + measure | Bevy `OcclusionCulling` + `DepthPrepass` + Hi-Z | TBDR caveat: Adreno already does hidden-surface removal; phone benefit uncertain until measured | **APPROVED FOR OPT-IN TESTING** |
 | D7 | Exterior lighting data path | WRLD LTMP → LGTM + weather (the real Q5 fix) | Staged; replaces the invented 2400/sky-blue constants with Skyrim data | **APPROVED** |
 | D8 | Static shadow maps + room/portal culling | 60-fps horizon; room/portal is the biggest inn capability gap, needs XLRM data | Bevy-level projects, not round-sized tasks | **DEFERRED** (research + design only) |
+
+## 7. Round completion + outstanding work (Dylan, 2026-11-19 18:05 EST)
+
+**E1 redirect — VISIBILITY investigation, not scale.** The byte-identical
+renders at base/1.0/1.5/10.0 (sha256 `6d2fad27…`, 0 px changed) mean
+emissive-scale tuning stops until flame geometry is demonstrably visible.
+Trace chain, in order: mesh instantiation → visibility/culling → draw
+submission → shader inputs → fragment output. Also verify the capture is
+not returning a stale or identical frame (control test with a
+known-visible change). **Preserve the distinction: 1.5 is the flame
+emissive scale; 10.0 is a 10-unit (0.14 m) soft falloff depth, NOT a
+brightness scale.**
+
+**Cortana verification requirements (on authorized work):**
+- D3: verify the 16 MiB/frame cap against actual upload time and frame
+  pacing — the constant alone is not verification.
+- D4: explicitly test eviction while resources are referenced by active or
+  pending GPU work. Bar: no use-after-free, no missing textures, no
+  repeated decode storms.
+- P7: complete the marker census and verify filtering across zoom levels.
+- P8: recorded as BUNDLED INTO P6 (commit `c093cfd`), not an independent
+  commit.
+
+**Outstanding work (authorized, not yet landed):**
+- Ground-tiling correction (Church F4.1): `TILE_QUADS` 4.0 → 32.0/24.0
+  (Cortana, Stage 1). Still authorized; NOT landed as of 18:05 EST.
+- E1 flame visibility (Ultron — the redirect above).
+- E2 anisotropy A/B renders (knob committed `6387504`; renders queued).
+- E3 roughness A/B renders (knob committed `47e2ad4`; renders pending).
+- P4 glow-map implementation (gate probe done; implementation pending).
+- P5 effect emissive (pending E1 visibility).
+- P2 control-char paths, P9 alpha test-function table, P15 BC5S, P3
+  terrain-bake misses, P10 hidden flag, P11 double-sided/UV/clamp,
+  BSOrderedNode docs/tests, NiBillboardNode + BSValueNode parser arms.
+- D1 exterior LIGH filter, D2 cap-to-1 shadows, D7 exterior lighting data
+  path (Ultron, after emissive work).
+- D5 cascade test (TEST ONLY, after D1), D6 occlusion opt-in (runtime
+  toggle), D8 design-only (no implementation).
+
+**Round completion gate.** Before this round is called complete, ONE
+consolidated report containing: commit hashes, regression results,
+before/after renders, performance measurements, memory telemetry, and
+outstanding defects. Lavapipe validation is useful, but mobile
+performance approval requires Adreno 830 measurements. **No additional
+scope until the verification pass is complete.**
