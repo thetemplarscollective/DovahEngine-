@@ -1042,6 +1042,11 @@ pub struct SpawnProgress {
     /// slowest single object (the ANR metric).
     deferred_objects: usize,
     worker_decodes: usize,
+    /// Decoded texture bytes landed by the workers this build
+    /// (D3/D4: at 16 MiB/frame the GPU upload spreads over
+    /// >= bytes/16MiB frames; the terrain bake decodes
+    /// synchronously and is NOT counted here).
+    worker_decode_bytes: u64,
     sync_fallbacks: usize,
     max_object_ms: f64,
 }
@@ -1130,6 +1135,7 @@ impl SpawnProgress {
             last_spawn_log: None,
             deferred_objects: 0,
             worker_decodes: 0,
+            worker_decode_bytes: 0,
             sync_fallbacks: 0,
             max_object_ms: 0.0,
         }
@@ -1386,12 +1392,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             };
             let state = self
                 .tex_cache
-                .as_ref()
+                .as_mut()
                 .unwrap()
                 .get(&tex_key)
                 .cloned();
             match state {
-                Some(TextureState::Ready(handle)) => {
+                Some(TextureState::Ready(handle, _)) => {
                     base_color_texture = Some(handle);
                     textured = true;
                 }
@@ -1438,12 +1444,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 };
                 let state = self
                     .tex_cache
-                    .as_ref()
+                    .as_mut()
                     .unwrap()
                     .get(&tex_key)
                     .cloned();
                 match state {
-                    Some(TextureState::Ready(handle)) => {
+                    Some(TextureState::Ready(handle, _)) => {
                         normal_map_texture = Some(handle);
                     }
                     Some(TextureState::Missing) => {}
@@ -1878,7 +1884,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 PrefetchState::Pending(keys) => {
                     // Fast path: re-check the awaited keys
                     // without re-parsing the NIF.
-                    let cache = self.tex_cache.as_ref().unwrap();
+                    let cache = self.tex_cache.as_mut().unwrap();
                     let still_waiting = keys
                         .iter()
                         .any(|k| matches!(cache.get(k), Some(TextureState::InFlight)));
@@ -1951,7 +1957,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // Collect the in-flight keys (for the fast retry path):
         // re-scan the sub-meshes' texture states.
         let mut keys = Vec::new();
-        let cache = self.tex_cache.as_ref().unwrap();
+        let cache = self.tex_cache.as_mut().unwrap();
         for sub in &sub_meshes {
             if sub.vertices.is_empty() || sub.indices.is_empty() {
                 continue;
@@ -3535,9 +3541,15 @@ pub(crate) fn spawn_chunk(
         {
             pool.drain(|result| match result.image {
                 Some(image) => {
+                    // D4: capture the decoded byte length before
+                    // the move (the cache budget accounts decoded
+                    // bytes; the per-build total rides the
+                    // objects-done log line).
+                    let bytes = image.data.as_ref().map(Vec::len).unwrap_or(0) as u64;
                     let handle = images.add(image);
-                    cache.mark_ready(result.key, handle);
+                    cache.mark_ready(result.key, handle, bytes);
                     progress.worker_decodes += 1;
+                    progress.worker_decode_bytes += bytes;
                     progress.summary.textures_loaded += 1;
                 }
                 None => {
@@ -3671,9 +3683,10 @@ pub(crate) fn spawn_chunk(
             (wall_ms - stages_sum).max(0.0),
         ));
         crate::startup_log::log(&format!(
-            "scene build: materials deferred {} objects, {} worker decodes, {} sync fallbacks, max stall {:.0}ms",
+            "scene build: materials deferred {} objects, {} worker decodes ({} MB), {} sync fallbacks, max stall {:.0}ms",
             progress.deferred_objects,
             progress.worker_decodes,
+            progress.worker_decode_bytes / (1024 * 1024),
             progress.sync_fallbacks,
             progress.max_object_ms,
         ));
@@ -3918,6 +3931,19 @@ pub(crate) fn spawn_chunk(
             materials,
             shadow_views
         ));
+        // D4: cache telemetry — the v0.4.17 figure to beat is
+        // inn build-done RSS 1594 MB (v0.4.16: 553 MB); the
+        // cache line names how much of it is decoded textures.
+        if let Some(cache) = tex_cache.as_ref() {
+            let stats = cache.stats();
+            crate::startup_log::log(&format!(
+                "texture cache: {} ready textures, {} MB held, {} evictions ({} MB freed)",
+                stats.ready,
+                stats.bytes / (1024 * 1024),
+                stats.evictions,
+                stats.evicted_bytes / (1024 * 1024)
+            ));
+        }
         summary.print(&cell);
         progress.phase = SpawnPhase::Done;
         next_state.set(crate::AppState::InGame);

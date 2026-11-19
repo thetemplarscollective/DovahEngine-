@@ -265,8 +265,10 @@ fn worker_loop(
 /// The state of one texture in the cache.
 #[derive(Debug, Clone)]
 pub enum TextureState {
-    /// Decoded; the handle is in `Assets<Image>`.
-    Ready(Handle<Image>),
+    /// Decoded; the handle is in `Assets<Image>`, plus the
+    /// decoded byte length (D4: the eviction budget accounts
+    /// decoded bytes, not handles).
+    Ready(Handle<Image>, u64),
     /// A decode job is in flight (do not submit another).
     InFlight,
     /// Missing or undecodable — do not retry; the material
@@ -274,35 +276,111 @@ pub enum TextureState {
     Missing,
 }
 
+/// D4 (2026-11-19, Dylan-approved): the texture cache's byte
+/// budget. The cache never evicted within a run — the v0.4.17
+/// phone log showed the cost (inn build-done RSS 1594 MB vs
+/// v0.4.16's 553 MB). 1 GiB covers ~2 scenes' working sets
+/// (inn 255 textures + exterior 201, heavy overlap, mostly
+/// ≤1024²) and bounds the leak across transitions (~8% of the
+/// phone's 12 GB). Eviction is safe (dropping the cache's
+/// handle frees the asset only if no live material holds one;
+/// otherwise the asset stays alive and the next request
+/// re-decodes via the workers) and re-decode is
+/// worker-overlapped. Err toward too-large on first
+/// implementation (no churn); tune down from telemetry. The
+/// budget bounds GROWTH across transitions — it does not shrink
+/// a single scene's peak (live materials hold their textures
+/// regardless of the cache).
+pub const TEXTURE_CACHE_BUDGET_BYTES: u64 = 1 << 30;
+
+/// Cache telemetry for the phone log (D4).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CacheStats {
+    /// Ready entries (decoded textures held).
+    pub ready: usize,
+    /// Decoded bytes held by Ready entries.
+    pub bytes: u64,
+    /// Entries evicted so far this run.
+    pub evictions: u64,
+    /// Bytes freed by evictions so far this run.
+    pub evicted_bytes: u64,
+}
+
 /// The persistent texture cache: texture path -> decoded image
 /// handle. A Bevy Resource, NOT per-scene: it lives across the
 /// inn -> exterior transition, so shared textures (WoodPost02,
 /// StoneFloor01, ...) decode once per RUN, not once per scene.
+/// D4: bounded by [`TEXTURE_CACHE_BUDGET_BYTES`], LRU eviction
+/// (a monotonic sequence counter; touched on `get` and
+/// `mark_ready`). Eviction drops the cache's handle only —
+/// Bevy's handle refcounting keeps any asset a live material
+/// holds, so eviction can never free a texture in use.
 #[derive(Resource, Default)]
 pub struct TextureCache {
     map: HashMap<TextureKey, TextureState>,
+    /// Decoded bytes held by Ready entries.
+    bytes: u64,
+    /// Last-use sequence per key (LRU order).
+    last_used: HashMap<TextureKey, u64>,
+    /// Monotonic sequence counter.
+    seq: u64,
+    /// Entries evicted so far this run.
+    evictions: u64,
+    /// Bytes freed by evictions so far this run.
+    evicted_bytes: u64,
 }
 
 impl TextureCache {
     /// Look up a texture's state (`None` = never requested).
-    pub fn get(&self, key: &TextureKey) -> Option<&TextureState> {
+    /// Touches Ready entries (refreshes their LRU position).
+    pub fn get(&mut self, key: &TextureKey) -> Option<&TextureState> {
+        if matches!(self.map.get(key), Some(TextureState::Ready(..))) {
+            self.seq += 1;
+            self.last_used.insert(key.clone(), self.seq);
+        }
         self.map.get(key)
     }
 
     /// Mark a texture in flight (after submitting its job).
     pub fn mark_in_flight(&mut self, key: TextureKey) {
+        self.remove_ready_accounting(&key);
         self.map.insert(key, TextureState::InFlight);
     }
 
-    /// Mark a texture ready with its image handle.
-    pub fn mark_ready(&mut self, key: TextureKey, handle: Handle<Image>) {
-        self.map.insert(key, TextureState::Ready(handle));
+    /// Mark a texture ready with its image handle and decoded
+    /// byte length. Evicts LRU Ready entries while over budget
+    /// (never the entry just inserted — it was just decoded and
+    /// is about to be used; if it is the only Ready entry, the
+    /// cache temporarily runs over budget).
+    pub fn mark_ready(&mut self, key: TextureKey, handle: Handle<Image>, bytes: u64) {
+        self.remove_ready_accounting(&key);
+        self.bytes += bytes;
+        self.seq += 1;
+        self.last_used.insert(key.clone(), self.seq);
+        self.map
+            .insert(key.clone(), TextureState::Ready(handle, bytes));
+        self.evict_until_under_budget(&key);
     }
 
     /// Mark a texture missing (no retry — the material proceeds
     /// without it, as the synchronous path did).
     pub fn mark_missing(&mut self, key: TextureKey) {
+        self.remove_ready_accounting(&key);
         self.map.insert(key, TextureState::Missing);
+    }
+
+    /// Telemetry for the phone log (D4).
+    pub fn stats(&self) -> CacheStats {
+        CacheStats {
+            ready: self
+                .map
+                .values()
+                .filter(|s| matches!(s, TextureState::Ready(..)))
+                .count(),
+            bytes: self.bytes,
+            evictions: self.evictions,
+            evicted_bytes: self.evicted_bytes,
+        }
     }
 
     /// Keys currently `InFlight` (the heartbeat diagnostic: when
@@ -316,6 +394,40 @@ impl TextureCache {
             .filter(|(_, state)| matches!(state, TextureState::InFlight))
             .map(|(key, _)| key.clone())
             .collect()
+    }
+
+    /// Drop a key's Ready accounting (bytes + LRU slot) when its
+    /// state is replaced — a re-decode after eviction, or a
+    /// Ready entry moving to InFlight/Missing. No-op when the
+    /// key is not Ready.
+    fn remove_ready_accounting(&mut self, key: &TextureKey) {
+        if let Some(TextureState::Ready(_, old_bytes)) = self.map.get(key) {
+            self.bytes -= *old_bytes;
+            self.last_used.remove(key);
+        }
+    }
+
+    /// Evict LRU Ready entries until under budget (or none are
+    /// evictable — `keep` is never a victim). Only Ready entries
+    /// hold bytes, so InFlight/Missing entries are untouched.
+    fn evict_until_under_budget(&mut self, keep: &TextureKey) {
+        while self.bytes > TEXTURE_CACHE_BUDGET_BYTES {
+            let victim = self
+                .map
+                .iter()
+                .filter(|(k, s)| *k != keep && matches!(s, TextureState::Ready(..)))
+                .min_by_key(|(k, _)| self.last_used.get(*k).copied().unwrap_or(0))
+                .map(|(k, _)| k.clone());
+            let Some(victim) = victim else {
+                break;
+            };
+            if let Some(TextureState::Ready(_, freed)) = self.map.remove(&victim) {
+                self.bytes -= freed;
+                self.evictions += 1;
+                self.evicted_bytes += freed;
+            }
+            self.last_used.remove(&victim);
+        }
     }
 }
 
@@ -374,9 +486,111 @@ mod tests {
         let missing = TextureKey::Normal {
             path: "c.dds".to_string(),
         };
-        cache.mark_ready(ready, Handle::default());
+        cache.mark_ready(ready, Handle::default(), 1024);
         cache.mark_in_flight(in_flight.clone());
         cache.mark_missing(missing);
         assert_eq!(cache.in_flight_keys(), vec![in_flight]);
+    }
+
+    /// D4: inserting past the 1 GiB budget evicts the LRU Ready
+    /// entry (byte counts are just numbers here — no real
+    /// images are allocated).
+    #[test]
+    fn cache_evicts_lru_when_over_budget() {
+        let mut cache = TextureCache::default();
+        let mib = 1024 * 1024;
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        let c = TextureKey::Normal {
+            path: "c.dds".to_string(),
+        };
+        cache.mark_ready(a.clone(), Handle::default(), 600 * mib);
+        cache.mark_ready(b.clone(), Handle::default(), 600 * mib);
+        // 1.2 GiB > 1 GiB: A (the LRU entry) is evicted on B's
+        // insert; C's insert then evicts B.
+        cache.mark_ready(c.clone(), Handle::default(), 600 * mib);
+        assert!(cache.get(&a).is_none(), "A evicted first");
+        assert!(cache.get(&b).is_none(), "B evicted next");
+        assert!(matches!(
+            cache.get(&c),
+            Some(TextureState::Ready(..))
+        ));
+        let stats = cache.stats();
+        assert_eq!(stats.ready, 1);
+        assert_eq!(stats.bytes, 600 * mib);
+        assert_eq!(stats.evictions, 2);
+        assert_eq!(stats.evicted_bytes, 1200 * mib);
+    }
+
+    /// D4: `get` refreshes LRU position — a touched entry
+    /// survives over an untouched older one.
+    #[test]
+    fn cache_touch_refreshes_lru() {
+        let mut cache = TextureCache::default();
+        let mib = 1024 * 1024;
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        let c = TextureKey::Normal {
+            path: "c.dds".to_string(),
+        };
+        cache.mark_ready(a.clone(), Handle::default(), 400 * mib);
+        cache.mark_ready(b.clone(), Handle::default(), 400 * mib);
+        // Touch A: it is now newer than B.
+        assert!(cache.get(&a).is_some());
+        cache.mark_ready(c.clone(), Handle::default(), 400 * mib);
+        // 1.2 GiB > 1 GiB: B (untouched, LRU) is evicted, A survives.
+        assert!(matches!(
+            cache.get(&a),
+            Some(TextureState::Ready(..))
+        ));
+        assert!(cache.get(&b).is_none(), "B evicted, not A");
+        assert!(matches!(
+            cache.get(&c),
+            Some(TextureState::Ready(..))
+        ));
+        assert_eq!(cache.stats().evictions, 1);
+    }
+
+    /// D4: a single entry larger than the budget is kept (the
+    /// just-inserted entry is never the eviction victim) —
+    /// the cache temporarily runs over budget rather than
+    /// dropping a texture that is about to be used.
+    #[test]
+    fn cache_keeps_single_oversize_entry() {
+        let mut cache = TextureCache::default();
+        let big = TextureKey::Normal {
+            path: "big.dds".to_string(),
+        };
+        cache.mark_ready(big.clone(), Handle::default(), 2 * TEXTURE_CACHE_BUDGET_BYTES);
+        assert!(matches!(
+            cache.get(&big),
+            Some(TextureState::Ready(..))
+        ));
+        assert_eq!(cache.stats().evictions, 0);
+        assert_eq!(cache.stats().bytes, 2 * TEXTURE_CACHE_BUDGET_BYTES);
+    }
+
+    /// D4: re-marking a Ready key replaces its byte accounting
+    /// (a re-decode after eviction must not double-count).
+    #[test]
+    fn cache_mark_ready_replaces_byte_accounting() {
+        let mut cache = TextureCache::default();
+        let mib = 1024 * 1024;
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        cache.mark_ready(a.clone(), Handle::default(), 400 * mib);
+        cache.mark_ready(a.clone(), Handle::default(), 500 * mib);
+        assert_eq!(cache.stats().ready, 1);
+        assert_eq!(cache.stats().bytes, 500 * mib);
+        assert_eq!(cache.stats().evictions, 0);
     }
 }
