@@ -393,6 +393,13 @@ struct Args {
     /// behaviour). The phone never sets this; P5 lands the
     /// authored per-block scale for the no-override path.
     emissive_scale: Option<f32>,
+    /// Sampler anisotropy level (`--anisotropy`,
+    /// implementation stage E2): the `anisotropy_clamp`
+    /// applied to every DDS world texture's sampler (1, 2, 4,
+    /// 8 or 16). `None` = 1 (no anisotropy, the current
+    /// behaviour). The phone never sets this; the A/B decides
+    /// the shipped value.
+    anisotropy: Option<u32>,
     /// Which pause tab / System category to open on in the
     /// screenshot (UI milestone 1 proof hook): `--pause-tab
     /// settings`. `None` = Quests (the default).
@@ -475,6 +482,7 @@ fn parse_args() -> Result<Args, String> {
         ambient_color: None,
         doll: None,
         emissive_scale: None,
+        anisotropy: None,
         screenshot_loading: false,
         save_test: false,
         load_test: None,
@@ -591,6 +599,15 @@ fn parse_args() -> Result<Args, String> {
                             "--emissive-scale needs a number (e.g. 1.5)".to_string()
                         })?,
                 );
+            }
+            "--anisotropy" => {
+                let level: u32 = value(&mut it, "--anisotropy")?
+                    .parse()
+                    .map_err(|_| "--anisotropy needs 1, 2, 4, 8 or 16".to_string())?;
+                if !matches!(level, 1 | 2 | 4 | 8 | 16) {
+                    return Err("--anisotropy needs 1, 2, 4, 8 or 16".to_string());
+                }
+                args.anisotropy = Some(level);
             }
             "--screenshot-ui" => args.screenshot_ui = true,
             "--ruffle-hud" => args.ruffle_hud = true,
@@ -737,6 +754,14 @@ fn run() -> Result<(), String> {
     if let Some(scale) = args.emissive_scale {
         dovah_nif::set_effect_emissive_scale_override(Some(scale));
         startup_log::log(&format!("effect emissive scale override: {scale}"));
+    }
+    // E2 experiment: apply the sampler anisotropy override
+    // before any texture is decoded (the decoders read the
+    // static at image-build time, on worker threads). Absent
+    // on Android (no CLI flags) — the default (1) applies.
+    if let Some(level) = args.anisotropy {
+        convert::set_anisotropy_override(level);
+        startup_log::log(&format!("sampler anisotropy override: {level}x"));
     }
     // M8: on Android there are no CLI flags and the compile-time
     // test-data path does not exist on the phone. Find Skyrim.esm on

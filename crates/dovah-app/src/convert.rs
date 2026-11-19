@@ -18,6 +18,27 @@ use bevy::image::{Image, ImageAddressMode, ImageSampler, ImageSamplerDescriptor}
 use bevy::math::{Vec3, Vec4};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Sampler anisotropy override (implementation stage E2): the
+/// `anisotropy_clamp` applied to every DDS world texture's sampler
+/// in `image_from_rgba_mips`. A process-wide static because the
+/// texture decoders run on worker threads with no resource access
+/// (same pattern as the E1 emissive-scale override in dovah-nif).
+/// Default 1 (no anisotropy — the current behaviour). Set from
+/// `--anisotropy` before any texture is decoded; clamped to [1, 16].
+static ANISOTROPY_OVERRIDE: AtomicU32 = AtomicU32::new(1);
+
+/// Set the sampler anisotropy level (1 = none, up to 16).
+/// Values outside [1, 16] are clamped.
+pub fn set_anisotropy_override(level: u32) {
+    ANISOTROPY_OVERRIDE.store(level.clamp(1, 16), Ordering::SeqCst);
+}
+
+/// The current sampler anisotropy level (1 when unset).
+pub fn anisotropy_override() -> u32 {
+    ANISOTROPY_OVERRIDE.load(Ordering::SeqCst)
+}
 
 /// v0.2.2: sanity cap on a single mesh's size. Real Skyrim meshes
 /// top out far below this (the largest are ~100k vertices); an
@@ -575,10 +596,15 @@ fn image_from_rgba_mips(
     // tile. Every DDS world texture passes through this one
     // site; UI PNGs load through Bevy's own loader, not here,
     // so they are untouched.
+    // E2 experiment: anisotropy from the process-wide override
+    // (default 1 = none, the current behaviour). Vanilla
+    // Skyrim uses 8–16×; thin foliage needles thin 4–10× at
+    // glancing angles without it (Church F2.2).
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         address_mode_w: ImageAddressMode::Repeat,
+        anisotropy_clamp: anisotropy_override() as u16,
         ..Default::default()
     });
     image
@@ -1025,5 +1051,35 @@ mod tests {
         // Tiny strength: the 0.15 floor. Huge strength: the cap.
         assert_eq!(skyrim_reflectance(0.01), 0.15);
         assert_eq!(skyrim_reflectance(100.0), 1.0);
+    }
+
+    #[test]
+    fn anisotropy_override_sets_sampler_clamp() {
+        // E2: the override reaches the sampler built by
+        // image_from_rgba_mips. Guard resets the static so the
+        // next test sees the default 1.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_anisotropy_override(1);
+            }
+        }
+        let _guard = Reset;
+        let clamp_of = |img: &Image| match &img.sampler {
+            ImageSampler::Descriptor(d) => d.anisotropy_clamp,
+            _ => 0,
+        };
+        let tiny = vec![0u8; 4 * 4 * 4];
+        set_anisotropy_override(8);
+        let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(clamp_of(&img), 8);
+        set_anisotropy_override(16);
+        let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(clamp_of(&img), 16);
+        // Out-of-range clamps to [1, 16], never 0.
+        set_anisotropy_override(0);
+        assert_eq!(anisotropy_override(), 1);
+        set_anisotropy_override(64);
+        assert_eq!(anisotropy_override(), 16);
     }
 }
