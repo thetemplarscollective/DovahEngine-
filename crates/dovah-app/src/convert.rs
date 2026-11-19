@@ -40,6 +40,24 @@ pub fn anisotropy_override() -> u32 {
     ANISOTROPY_OVERRIDE.load(Ordering::SeqCst)
 }
 
+/// Roughness-curve override (implementation stage E3): when true,
+/// `skyrim_roughness` uses Mudcrab's curve instead of ours (see
+/// `mudcrab_roughness`). A process-wide static set from
+/// `--roughness-curve` before any material is built. Default false
+/// (our curve — the current behaviour).
+static ROUGHNESS_CURVE_MUDCRAB: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Select Mudcrab's roughness curve (`true`) or ours (`false`).
+pub fn set_roughness_curve_mudcrab(mudcrab: bool) {
+    ROUGHNESS_CURVE_MUDCRAB.store(mudcrab, Ordering::SeqCst);
+}
+
+/// True when Mudcrab's roughness curve is selected.
+pub fn roughness_curve_is_mudcrab() -> bool {
+    ROUGHNESS_CURVE_MUDCRAB.load(Ordering::SeqCst)
+}
+
 /// v0.2.2: sanity cap on a single mesh's size. Real Skyrim meshes
 /// top out far below this (the largest are ~100k vertices); an
 /// absurd count means a corrupt or misread NIF, and allocating
@@ -317,13 +335,35 @@ pub const DEFAULT_REFLECTANCE: f32 = 0.5;
 /// specular term small (F_AB ≈ 0.03 at 0.75 vs 0.081 at 0.5);
 /// the 0.95 ceiling keeps even the glossiest hair from reading
 /// dead. Out-of-range inputs clamp (glossiness ≤ 1 → 0.95).
+///
+/// E3 experiment: when the `--roughness-curve mudcrab` override
+/// is set, this dispatches to `mudcrab_roughness` instead.
+/// Default (no override) is this curve — the current behaviour.
 pub fn skyrim_roughness(glossiness: f32) -> f32 {
+    if roughness_curve_is_mudcrab() {
+        return mudcrab_roughness(glossiness);
+    }
     if !glossiness.is_finite() || glossiness <= 1.0 {
         return 0.95;
     }
     // ln over [1, 500] → [0, 1]; 0.95 at gloss 1, 0.75 at gloss 500.
     let t = (glossiness.ln() / 500.0f32.ln()).clamp(0.0, 1.0);
     (0.95 - 0.20 * t).clamp(0.75, 0.95)
+}
+
+/// Mudcrab's glossiness → roughness curve (E3 experiment, EDI
+/// P14): `(2 / (g + 2))^0.25`, spanning [0.25, 1.0] over the
+/// observed gloss range — far wider than ours ([0.75, 0.95]).
+/// Gloss 80 (the tankard) → 0.394 under this curve vs 0.809
+/// under ours: the tankard would read as polished metal instead
+/// of matte. Pure (no static) so the A/B comparison is testable
+/// without touching process state. Non-finite / negative input
+/// → 1.0 (dullest, safe).
+pub fn mudcrab_roughness(glossiness: f32) -> f32 {
+    if !glossiness.is_finite() || glossiness < 0.0 {
+        return 1.0;
+    }
+    (2.0 / (glossiness + 2.0)).powf(0.25).clamp(0.25, 1.0)
 }
 
 /// Skyrim specular strength → Bevy reflectance (M1b / Phase A).
@@ -1029,6 +1069,30 @@ mod tests {
         assert_eq!(skyrim_roughness(500.0), 0.75);
         assert_eq!(skyrim_roughness(10_000.0), 0.75);
     }
+
+    #[test]
+    fn mudcrab_roughness_maps_the_observed_range() {
+        // E3: Mudcrab's (2/(g+2))^0.25 curve, spanning [0.25, 1.0]
+        // — far wider than ours ([0.75, 0.95]). The tankard
+        // (gloss 80) reads 0.394 here vs 0.809 under ours.
+        assert!((mudcrab_roughness(80.0) - 0.394).abs() < 0.005);
+        assert!((mudcrab_roughness(500.0) - 0.251).abs() < 0.005);
+        assert!((mudcrab_roughness(1.0) - 0.904).abs() < 0.005);
+        assert_eq!(mudcrab_roughness(0.0), 1.0);
+        // Huge glossiness: the 0.25 floor.
+        assert_eq!(mudcrab_roughness(10_000.0), 0.25);
+        // Non-finite / negative: dullest, never NaN.
+        for g in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0] {
+            assert_eq!(mudcrab_roughness(g), 1.0, "gloss {g}");
+        }
+    }
+
+    // NOTE (E3): there is deliberately NO test that flips the
+    // ROUGHNESS_CURVE_MUDCRAB static and calls skyrim_roughness —
+    // the existing skyrim_roughness tests run in parallel in the
+    // same process, and a flipped static would make them flaky.
+    // The dispatch wiring is verified by the A/B renders (the
+    // --roughness-curve mudcrab render must differ from ours).
 
     #[test]
     fn skyrim_reflectance_maps_strength() {

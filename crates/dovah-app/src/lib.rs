@@ -416,6 +416,12 @@ struct Args {
     /// behaviour). The phone never sets this; the A/B decides
     /// the shipped value.
     anisotropy: Option<u32>,
+    /// Roughness curve (`--roughness-curve`,
+    /// implementation stage E3): `true` = Mudcrab's curve
+    /// `(2/(g+2))^0.25`, `false` = ours (the ln map). The
+    /// phone never sets this; the A/B decides whether the
+    /// Mudcrab curve lands (EDI P14, A/B-gated).
+    roughness_curve_mudcrab: bool,
     /// Which pause tab / System category to open on in the
     /// screenshot (UI milestone 1 proof hook): `--pause-tab
     /// settings`. `None` = Quests (the default).
@@ -499,6 +505,7 @@ fn parse_args() -> Result<Args, String> {
         doll: None,
         emissive_scale: None,
         anisotropy: None,
+        roughness_curve_mudcrab: false,
         screenshot_loading: false,
         save_test: false,
         load_test: None,
@@ -624,6 +631,17 @@ fn parse_args() -> Result<Args, String> {
                     return Err("--anisotropy needs 1, 2, 4, 8 or 16".to_string());
                 }
                 args.anisotropy = Some(level);
+            }
+            "--roughness-curve" => {
+                match value(&mut it, "--roughness-curve")?.as_str() {
+                    "mudcrab" => args.roughness_curve_mudcrab = true,
+                    "ours" => args.roughness_curve_mudcrab = false,
+                    _ => {
+                        return Err(
+                            "--roughness-curve needs mudcrab or ours".to_string()
+                        );
+                    }
+                }
             }
             "--screenshot-ui" => args.screenshot_ui = true,
             "--ruffle-hud" => args.ruffle_hud = true,
@@ -778,6 +796,14 @@ fn run() -> Result<(), String> {
     if let Some(level) = args.anisotropy {
         convert::set_anisotropy_override(level);
         startup_log::log(&format!("sampler anisotropy override: {level}x"));
+    }
+    // E3 experiment: apply the roughness-curve override before
+    // any material is built (material_cache_key reads the
+    // static via skyrim_roughness). Absent on Android (no CLI
+    // flags) — the default (ours) applies.
+    if args.roughness_curve_mudcrab {
+        convert::set_roughness_curve_mudcrab(true);
+        startup_log::log("roughness curve override: mudcrab");
     }
     // M8: on Android there are no CLI flags and the compile-time
     // test-data path does not exist on the phone. Find Skyrim.esm on
