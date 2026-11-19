@@ -107,13 +107,19 @@ const SKILLS_HEADER_Y: f32 = 140.0;
 const SKILLS_ROWS_Y: f32 = 180.0;
 const SKILLS_ROW_H: f32 = 40.0;
 
-/// Map: the five bottom-bar buttons (map.swf Bottom sprite) +
-/// the date text. X positions are the `.swf`'s.
+/// Map: the five bottom-bar buttons (map.swf Bottom sprite).
+/// X positions are the `.swf`'s.
 const MAP_BUTTON_Y: f32 = 668.6;
 const MAP_BUTTON_X: [f32; 5] = [85.0, 264.0, 443.0, 622.0, 801.0];
 const MAP_BUTTON_W: f32 = 160.0;
-const MAP_DATE_X: f32 = 927.0;
-const MAP_DATE_Y: f32 = 670.6;
+/// Map: the date text. NOT the `.swf`'s position: the `.swf`
+/// puts the date at x=927, which falls inside the Zoom+ span
+/// (801–961) at Bevy's font width (P8 — the date overlapped the
+/// button in the v0.4.17 phone screenshot). Top-right instead:
+/// the tab bar spans x 320–960, so x 970+ is clear on every tab,
+/// and the viewport starts at y=60, so y 10 is clear.
+const MAP_DATE_X: f32 = 970.0;
+const MAP_DATE_Y: f32 = 10.0;
 /// Map: the marker-info line above the bottom bar.
 const MAP_INFO_Y: f32 = 615.0;
 /// Map: the viewport's bounding box (the fitted image is
@@ -2654,10 +2660,9 @@ fn build_map_ui(root: &mut bevy::ecs::prelude::ChildSpawnerCommands, p: &Charact
             },
         ),
         (MapButtonKind::Journal, "Journal"),
-        // Short zoom labels: the .swf's fifth button sits at
-        // x=801 and the date at x=927 — "Zoom In" at Bevy's
-        // font width crowds the date (proven by the first map
-        // render). The game's buttons are icons, not text.
+        // Short zoom labels: the game's buttons are icons, not
+        // text, and Bevy's font is ~30% wider than the game's
+        // condensed font — full labels crowd the 160px buttons.
         (MapButtonKind::ZoomOut, "Zoom -"),
         (MapButtonKind::PlayerLoc, "Player"),
         (MapButtonKind::ZoomIn, "Zoom +"),
