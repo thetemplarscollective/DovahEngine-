@@ -1157,3 +1157,110 @@ pressure → swap thrashing → degrading frame times
 investigation has been pivoted accordingly (swap must be
 captured in the memory instrumentation — RSS alone hides
 the pressure).
+
+## 14. Next round COMPLETE + JARVIS-VERIFIED (2026-11-20 ~15:08 EST, HEAD `0b69118`)
+
+Both agents delivered and Jarvis verified every claim
+(suite re-run at HEAD, probe logs re-read, code grepped).
+
+### Cortana — door fix + crash instrumentation (3 commits)
+
+- `d42951f` — **USE load-door transition.** `swinging_door_fires`
+  (XTEL + open_enough + doorway-plane crossing) replaced by
+  `use_door_fires` (XTEL + open_enough + `transition_requested`,
+  consumed on firing). USE on a valid XTEL door now
+  transitions without walking through; open_enough
+  preserved; duplicate guard = consume-on-fire + the
+  InGame-only state flip. An already-open XTEL door takes
+  the request at once instead of toggling shut (Skyrim:
+  USE on an open load door transitions, never closes it).
+  The fire body in `door_transition` (autosave, despawn,
+  worker load, state flip) is UNCHANGED — verified by
+  code-read. Door probes all pass, incl. the Trader exit
+  `0x00070e68` (USE transition FIRES).
+- `4e0bb92` — pickup/loot instrumentation. `pickup detail:`
+  line after the byte-identical `picked up` line (item/ref/
+  base, adds, inventory before/after, `0 spawned, N
+  despawned`, `save: picked_up recorded=`); parallel
+  `loot detail:` for containers. Write-through only.
+- `0b69118` — periodic texture-cache snapshots.
+  `CacheStats::summary()` (same format as the build-done
+  line), `CacheSnapshotTimer` (5 s cadence), `log_cache_snapshot`
+  system (`texture cache snapshot: window N: ...`, InGame-only,
+  write-through, windowed path only). First line lands 5 s
+  into play, not on the first frame.
+
+### Ultron — crash investigation + memory instrumentation (3 commits)
+
+- `8cbd0b3` — `/proc` readers: meminfo, peak RSS (VmHWM),
+  process swap (VmSwap), PSI, page faults + 6 tests.
+- `68a1217` — 5 s `mem:` heartbeat + entry sample,
+  registered in `RuffleHudPlugin` only (no lib.rs changes)
+  + 5 tests.
+- `86b94b2` — system swap (SwapTotal/SwapFree) in the
+  `mem:` line — the direct signal for lmkd's "swap is low"
+  reason. (Probe binary predates this commit, so the `sys
+  swap` segment is unit-test-verified only; it first
+  appears on the phone, where zram exists.)
+- **Falling-fps investigation: no per-frame growth
+  (CONFIRMED).** Desktop Trader probe (300 frames, 64
+  `mem:` lines, ~380 s): RSS flat 2,795–2,840 MB after
+  settle; assets constant (109/190/107); cache constant
+  (93 ready / 866 MB / 0 evictions); swap 0; major faults
+  ~0.3/s. Door-state accumulation, pickup-as-onset,
+  light-cluster work, message-queue growth, per-frame
+  system growth, Ruffle step-count spiral — ALL RULED OUT
+  (CONFIRMED negatives). The phone's falling fps is NOT a
+  per-frame leak in the Trader scene — consistent with
+  pressure-driven swap thrashing. Desktop cannot test
+  thrashing itself (no zram/lmkd); the phone A/B remains
+  the deciding experiment.
+- **Frame-time recording: CONFIRMED, no fix.** All three
+  perf streams are write-through; the crash logs prove
+  final windows survive. Bounded gap: the in-progress 5 s
+  window is lost on a native death (no in-process fix).
+- **Fix direction — evaluated (§6 of his handoff), NOT
+  implemented.** Key mechanism fact (CONFIRMED from code):
+  the cache holds strong `Handle<Image>`s, not pixel
+  copies — evicting mid-scene frees ~nothing while
+  materials hold handles. (a) Lower default budget to
+  1 GiB = the proven lever (known cost: 307–366 re-decodes,
+  exterior 25 s → 59 s); (b) onTrimMemory = weak mid-scene
+  by the mechanism fact (cheap variant frees only dead
+  textures; strong variant = dropping live textures, a
+  large new feature + JNI plumbing); (c) adaptive budget
+  from MemAvailable = cheap complement. Recommendation:
+  run the 1 GiB vs 4 GiB A/B first; set the default from
+  the result.
+- **Open question (not a finding):** cache accounting
+  (3,726 MB) vs kernel footprint (~2.2 GB) don't reconcile
+  by ~1.5 GB from the data in hand. The next run's `mem:`
+  lines (RSS + swap + cache held, sampled together) will
+  show the relationship directly.
+- **Honest accounting:** GPU counters NOT available via
+  wgpu; no JNI `getMemoryInfo` (MemAvailable is the same
+  number); no thermal data (recommended follow-up).
+
+### Verification (Jarvis, own re-run at HEAD `0b69118`)
+
+Full suite green, zero warnings: dovah-app lib **378/0/1**
+(baseline 361 at 4d36a7a; +12 Ultron, +5 Cortana), dovah-nif
+45+19, dovah-esm 36+1+7+1+11, dovah-dds 2+18. Log:
+`~/workspace/jarvis-suite-round3-20261120.log`. Probe log
+re-read: 64 `mem:` lines, RSS flat after settle, assets/
+cache constant. Walkprobe re-read: all three doors FIRE,
+incl. Trader exit `0x00070e68`. Code grepped:
+`use_door_fires` triple check + consume, `VmSwap` /
+`swapinfo_mb` / `sys_swap_mb`, `pickup detail:` /
+`loot detail:` format strings, `CacheSnapshotTimer` /
+`log_cache_snapshot` — all present as claimed.
+
+### What the next build carries (v0.4.20)
+
+The door fix (Trader exit testable), the pickup detail
+lines, the 5 s cache snapshots, and the `mem:` heartbeat
+with process + system swap — the telemetry the 1 GiB vs
+4 GiB A/B reads. **The build does NOT change the 4 GiB
+default** — the A/B decides that. Acceptance gate
+unchanged: sustained session + both door directions +
+crash reproduced or eliminated.
