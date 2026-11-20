@@ -2572,6 +2572,136 @@ mod tests {
         assert_eq!(cam_query.iter(app.world()).count(), 1);
     }
 
+    /// Phase 2: the scene-boundary eviction hook is WIRED —
+    /// `begin_spawning` evicts the pre-populated cache down to
+    /// budget when the build starts, and never evicts an
+    /// in-flight key. The fake cell has one object with a
+    /// missing NIF, so the build loads no textures of its own:
+    /// the only cache activity is the hook.
+    #[test]
+    fn boundary_hook_evicts_at_spawning_start() {
+        let (_tx, rx) = std::sync::mpsc::channel::<Result<LoadResult, String>>();
+        let mut app = App::new();
+        insert_shared_resources(&mut app);
+        let plugins = bevy::MinimalPlugins
+            .build()
+            .add(bevy::state::app::StatesPlugin)
+            .add(bevy::input::InputPlugin)
+            .add(bevy::asset::AssetPlugin::default());
+        let mut app = build_windowed_app(app, plugins, rx);
+        {
+            use bevy::asset::AssetApp;
+            app.init_asset::<bevy::mesh::Mesh>()
+                .init_asset::<bevy::pbr::StandardMaterial>()
+                .init_asset::<bevy::image::Image>();
+        }
+        // Pre-populate the cache OVER budget before the build:
+        // two Ready entries (100 MiB each) against a 150 MiB
+        // budget, plus one InFlight key. The hook (OnEnter
+        // Spawning) must evict A (LRU) and keep B + D.
+        let mib = 1024 * 1024;
+        let mut cache = texdecode::TextureCache::new(150 * mib);
+        let a = texdecode::TextureKey::normal("textures\\bogus\\a.dds");
+        let b = texdecode::TextureKey::normal("textures\\bogus\\b.dds");
+        let d = texdecode::TextureKey::normal("textures\\bogus\\d.dds");
+        cache.mark_ready(
+            a.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.mark_ready(
+            b.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.mark_in_flight(d.clone());
+        app.insert_resource(cache);
+        // Minimal fake cell: one object with a missing NIF.
+        let objects = vec![cell::PlacedObject {
+            ref_form_id: 0x1000,
+            base_form_id: 0x2000,
+            base_type: "STAT".to_string(),
+            base_edid: "FakeStat00".to_string(),
+            model_path: Some("Missing\\NoSuchModel.nif".to_string()),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            bounds: None,
+            light: None,
+            is_actor: false,
+            is_creature: false,
+            actor_models: Vec::new(),
+            xtel: None,
+        }];
+        app.insert_resource(cell::CellData {
+            edid: "FakeCell".to_string(),
+            form_id: 0x1234,
+            interior: true,
+            objects,
+            lands: Vec::new(),
+            waters: Vec::new(),
+            spawn: None,
+            doors: Vec::new(),
+            skipped_markers: 0,
+            skipped_disabled: 0,
+            skipped_no_data: 0,
+            skipped_no_base: 0,
+            skipped_no_model: 0,
+            skipped_other_types: 0,
+            skipped_effects: 0,
+            lighting: None,
+        });
+        app.insert_resource(scene::RoomBounds {
+            min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
+            max: bevy::math::Vec3::new(10.0, 10.0, 10.0),
+            floor_y: 0.0,
+        });
+        app.insert_resource(assets::AssetProvider::new(std::path::Path::new(
+            "/nonexistent/dovah-boundary-test",
+        )));
+        app.insert_resource(scene::SpawnBudget(std::time::Duration::ZERO));
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Spawning);
+        for _ in 0..30 {
+            app.update();
+            if *app
+                .world()
+                .resource::<bevy::prelude::State<AppState>>()
+                .get()
+                == AppState::InGame
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            *app.world()
+                .resource::<bevy::prelude::State<AppState>>()
+                .get(),
+            AppState::InGame,
+            "the build did not finish within 30 frames"
+        );
+        // The hook fired at begin_spawning: A evicted (LRU),
+        // B kept, D still in flight.
+        let mut cache = app.world_mut().resource_mut::<texdecode::TextureCache>();
+        assert_eq!(cache.stats().evictions, 1, "the hook evicted once");
+        assert!(cache.get(&a).is_none(), "A evicted at the boundary");
+        assert!(
+            matches!(
+                cache.get(&b),
+                Some(texdecode::TextureState::Ready(..))
+            ),
+            "B survives under budget"
+        );
+        assert!(
+            matches!(
+                cache.get(&d),
+                Some(texdecode::TextureState::InFlight)
+            ),
+            "an in-flight key is never an eviction victim"
+        );
+    }
+
     #[test]
     fn door_trigger_radius_and_height() {
         let trigger = bevy::math::Vec3::new(10.0, 0.0, 5.0);

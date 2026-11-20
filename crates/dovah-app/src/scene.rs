@@ -783,12 +783,10 @@ fn texture_color_key(
     palette_color: bool,
     palette_alpha: bool,
 ) -> TextureKey {
-    TextureKey::Color {
-        diffuse: diffuse.to_string(),
-        gradient: gradient.clone(),
-        palette_color,
-        palette_alpha,
-    }
+    // Fix 2: the canonical constructor normalizes both paths,
+    // so the game and build-machine spellings of one file share
+    // a key (and a decode).
+    TextureKey::color(diffuse, gradient.as_deref(), palette_color, palette_alpha)
 }
 
 /// The material-cache key + converted M1b properties for one
@@ -1690,9 +1688,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let mut normal_map_texture = None;
         if self.progress.load_normals {
             if let Some(path) = &normal {
-                let tex_key = TextureKey::Normal {
-                    path: path.clone(),
-                };
+                // Fix 2: the canonical constructor normalizes
+                // the path (game vs build-machine spelling).
+                let tex_key = TextureKey::normal(path);
                 let state = self
                     .tex_cache
                     .as_mut()
@@ -2316,7 +2314,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // accumulators (honest: the work IS done twice for a
         // deferred NIF — once here, once in `spawn_nif` — but
         // it is milliseconds per NIF, and the memo bounds it to
-        // two runs per NIF per scene).
+        // two runs per NIF per scene). That bound holds ONLY
+        // because Fix 1 never evicts mid-build: under D4's
+        // mid-build eviction, an evicted key re-flighted and
+        // the same NIF ran more than twice (the v0.4.18
+        // extract/parse/enumerate stage growth).
         let t_extract = Instant::now();
         let bytes = self.assets.read_file(nif_path);
         self.progress.extract_ms += t_extract.elapsed().as_secs_f64() * 1000.0;
@@ -2393,7 +2395,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             }
             if self.progress.load_normals {
                 if let Some(n) = &sub.textures.normal {
-                    let key = TextureKey::Normal { path: n.clone() };
+                    let key = TextureKey::normal(n);
                     if matches!(cache.get(&key), Some(TextureState::InFlight)) {
                         keys.push(key);
                     }
@@ -3755,6 +3757,11 @@ pub fn begin_spawning(
     // phase skips itself if the plugin or strings are
     // missing too).
     map: Option<Res<crate::character::MapIndex>>,
+    // Fix 1 (Phase 2): the texture cache, for the scene-boundary
+    // eviction hook. Optional — a test app may lack it. This is
+    // the 16th parameter — Bevy's cap; NO further parameters can
+    // be added to begin_spawning after this.
+    tex_cache: Option<ResMut<TextureCache>>,
 ) {
     // v0.2.2: scene build is the heaviest main-thread step after
     // the load — log its boundaries and its counts.
@@ -3762,6 +3769,29 @@ pub fn begin_spawning(
         "scene build start ({} objects)",
         cell.objects.len()
     ));
+    // Fix 1 (Phase 2): evict at the scene boundary — the old
+    // scene's entities were despawned at the door transition
+    // (lib.rs), so eviction actually reclaims memory here, and
+    // the new build has not started, so no deferred object
+    // waits on any key. First scene: the cache is empty, this
+    // is a no-op. (Lifetime safety: see
+    // `TextureCache::evict_at_boundary` — Bevy refcounting is
+    // the floor, the boundary timing is the rest.)
+    if let Some(mut cache) = tex_cache {
+        let before = cache.stats();
+        cache.evict_at_boundary();
+        let after = cache.stats();
+        if after.evictions != before.evictions {
+            crate::startup_log::log(&format!(
+                "texture cache: boundary eviction freed {} MB ({} entries); {} ready, {} MB held (budget {} MB)",
+                (after.evicted_bytes - before.evicted_bytes) / (1024 * 1024),
+                after.evictions - before.evictions,
+                after.ready,
+                after.bytes / (1024 * 1024),
+                cache.budget_bytes() / (1024 * 1024)
+            ));
+        }
+    }
     let exterior = cell.is_exterior();
     // Daylight vs interior gloom: the ambient fill and the clear
     // color follow the scene, not the app (a door transition

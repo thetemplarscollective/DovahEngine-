@@ -365,6 +365,14 @@ pub enum TextureState {
 /// permanent (Dylan 03:27 EST) — the phone log decides
 /// between the measurement default and the baseline.
 pub const TEXTURE_CACHE_BUDGET_MB_DEFAULT: u64 = 4096;
+/// The 1 GiB selectable baseline (Dylan 04:06 EST). Live code
+/// reads the budget from dovahengine.cfg, so this const is the
+/// NAMED baseline value, not a live default — its only
+/// reference is the `budget_is_configurable` test, which pins
+/// the value. (Without the allow, the non-test lib build warns
+/// it is never used; the test build does not, because the test
+/// reads it.)
+#[allow(dead_code)]
 pub const TEXTURE_CACHE_BUDGET_MB_BASELINE: u64 = 1024;
 
 /// Cache telemetry for the phone log (D4, extended Fix 6).
