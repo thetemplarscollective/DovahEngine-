@@ -409,6 +409,19 @@ impl Plugin for RuffleHudPlugin {
                 OnEnter(AppState::InGame),
                 crate::perf::reset_phase_mailbox,
             )
+            // Crash investigation (v0.4.19+): continuous memory
+            // telemetry — RSS + pressure + asset counts every
+            // 5 s InGame, plus one line on entry (right after a
+            // scene build). See `perf::log_memory`.
+            .init_resource::<crate::perf::MemoryStats>()
+            .add_systems(
+                Update,
+                crate::perf::log_memory.run_if(in_state(AppState::InGame)),
+            )
+            .add_systems(
+                OnEnter(AppState::InGame),
+                crate::perf::log_memory_on_enter,
+            )
             // v0.4.9: exit on a forwarded wgpu device error — this
             // preserves Bevy's exit-on-render-error behaviour after
             // `install_wgpu_error_handlers` replaces its handlers

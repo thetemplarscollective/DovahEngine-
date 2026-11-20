@@ -27,6 +27,7 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
 /// Seconds per telemetry window.
@@ -463,6 +464,246 @@ pub fn phase_mark_render_end(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Continuous memory telemetry (crash investigation, v0.4.19+).
+// The Trader crashes left no panic and no error, so memory is the
+// missing axis: RSS growth, system-wide pressure, and page faults
+// distinguish a memory-pressure death from a driver/thermal one.
+// One `mem:` line every 5 s while InGame (the final 30 s before a
+// crash is ~6 lines) plus one line on entering InGame — right
+// after a scene build — so every build boundary is sampled too.
+//
+// The line carries what is actually available, and omits what is
+// not — nothing is faked:
+//   - process: RSS + peak RSS (VmHWM) + swapped (VmSwap) +
+//     page faults (min/maj), all from /proc.
+//   - system: MemAvailable / MemTotal + PSI (some/full avg10).
+//   - engine: asset-store counts (Images/Meshes/Materials — the
+//     GPU-side proxy: every Image is one GPU texture) + the
+//     texture cache's own accounting (ready/held/evictions).
+// GPU memory itself is NOT available: wgpu 30.0.2 exposes no
+// memory-usage query (VK_EXT_memory_budget is not surfaced by
+// wgpu), so no GPU counter is printed. See the handoff doc.
+
+/// One memory sample: every field is `Option` — a missing /proc
+/// file or resource omits its segment from the line instead of
+/// faking a 0.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct MemorySample {
+    pub rss_mb: Option<u64>,
+    pub peak_rss_mb: Option<u64>,
+    pub swap_mb: Option<u64>,
+    pub sys_total_mb: Option<u64>,
+    pub sys_avail_mb: Option<u64>,
+    pub psi_some_avg10: Option<f32>,
+    pub psi_full_avg10: Option<f32>,
+    pub min_faults: Option<u64>,
+    pub maj_faults: Option<u64>,
+    pub images: Option<usize>,
+    pub meshes: Option<usize>,
+    pub materials: Option<usize>,
+    pub cache_ready: Option<usize>,
+    pub cache_held_mb: Option<u64>,
+    pub cache_evictions: Option<u64>,
+}
+
+/// Format one `mem:` line body from a sample. Pure —
+/// unit-tested. Segments with no data are omitted; a sample
+/// with nothing at all formats as `(no memory data)`.
+pub fn format_memory_line(sample: &MemorySample) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(rss) = sample.rss_mb {
+        let peak = sample
+            .peak_rss_mb
+            .map(|p| format!(" (peak {p} MB)"))
+            .unwrap_or_default();
+        parts.push(format!("RSS {rss} MB{peak}"));
+    }
+    if let Some(swap) = sample.swap_mb {
+        parts.push(format!("swap {swap} MB"));
+    }
+    if let (Some(total), Some(avail)) = (sample.sys_total_mb, sample.sys_avail_mb) {
+        parts.push(format!("sys avail {avail}/{total} MB"));
+    }
+    if let (Some(some), Some(full)) = (sample.psi_some_avg10, sample.psi_full_avg10) {
+        parts.push(format!("psi some {some:.2} full {full:.2}"));
+    }
+    if let (Some(min), Some(maj)) = (sample.min_faults, sample.maj_faults) {
+        parts.push(format!("faults {min}/{maj}"));
+    }
+    let mut assets: Vec<String> = Vec::new();
+    if let Some(n) = sample.images {
+        assets.push(format!("img {n}"));
+    }
+    if let Some(n) = sample.meshes {
+        assets.push(format!("mesh {n}"));
+    }
+    if let Some(n) = sample.materials {
+        assets.push(format!("mat {n}"));
+    }
+    if !assets.is_empty() {
+        parts.push(format!("assets {}", assets.join(" ")));
+    }
+    if let Some(ready) = sample.cache_ready {
+        let held = sample
+            .cache_held_mb
+            .map(|m| format!(" {m} MB held"))
+            .unwrap_or_default();
+        let evict = sample
+            .cache_evictions
+            .map(|e| format!(" {e} evict"))
+            .unwrap_or_default();
+        parts.push(format!("cache {ready} ready{held}{evict}"));
+    }
+    if parts.is_empty() {
+        "(no memory data)".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// Capture a sample from /proc + the asset stores + the texture
+/// cache. Best-effort everywhere: a missing file or resource
+/// leaves its field `None`.
+pub fn capture_memory_sample(
+    images: Option<&Assets<Image>>,
+    meshes: Option<&Assets<Mesh>>,
+    materials: Option<&Assets<StandardMaterial>>,
+    cache: Option<&crate::texdecode::TextureCache>,
+) -> MemorySample {
+    let (sys_total_mb, sys_avail_mb) = match crate::startup_log::meminfo_mb() {
+        Some((total, avail)) => (Some(total), Some(avail)),
+        None => (None, None),
+    };
+    let (psi_some_avg10, psi_full_avg10) = match crate::startup_log::memory_pressure() {
+        Some((some, full)) => (Some(some), Some(full)),
+        None => (None, None),
+    };
+    let (min_faults, maj_faults) = match crate::startup_log::page_faults() {
+        Some((min, maj)) => (Some(min), Some(maj)),
+        None => (None, None),
+    };
+    let (cache_ready, cache_held_mb, cache_evictions) = match cache {
+        Some(c) => {
+            let s = c.stats();
+            (
+                Some(s.ready),
+                Some(s.bytes / (1024 * 1024)),
+                Some(s.evictions),
+            )
+        }
+        None => (None, None, None),
+    };
+    MemorySample {
+        rss_mb: crate::startup_log::rss_mb(),
+        peak_rss_mb: crate::startup_log::peak_rss_mb(),
+        swap_mb: crate::startup_log::swap_mb(),
+        sys_total_mb,
+        sys_avail_mb,
+        psi_some_avg10,
+        psi_full_avg10,
+        min_faults,
+        maj_faults,
+        images: images.map(|a| a.len()),
+        meshes: meshes.map(|a| a.len()),
+        materials: materials.map(|a| a.len()),
+        cache_ready,
+        cache_held_mb,
+        cache_evictions,
+    }
+}
+
+/// Window timer for the memory heartbeat (same 5 s cadence as
+/// the perf windows).
+#[derive(Debug, Resource)]
+pub struct MemoryStats {
+    window_start: Instant,
+    window_index: u32,
+}
+
+impl Default for MemoryStats {
+    fn default() -> Self {
+        Self {
+            window_start: Instant::now(),
+            window_index: 0,
+        }
+    }
+}
+
+impl MemoryStats {
+    /// Whether the current window is due (same cadence as
+    /// [`FrameStats`]).
+    pub fn window_due(&self, now: Instant) -> bool {
+        now.duration_since(self.window_start).as_secs_f64() >= PERF_WINDOW_SECS
+    }
+
+    /// Advance to the next window; returns the index of the
+    /// window just ended (for the log line's label).
+    pub fn next_window(&mut self, now: Instant) -> u32 {
+        let index = self.window_index;
+        self.window_index += 1;
+        self.window_start = now;
+        index
+    }
+
+    /// Restart the cadence (called on entering InGame, so the
+    /// first periodic line lands 5 s into play).
+    pub fn reset(&mut self, now: Instant) {
+        self.window_start = now;
+    }
+}
+
+/// Log one `mem:` line every 5 s while InGame (registered in
+/// `RuffleHudPlugin`, alongside `log_frame_time`).
+/// Write-through via `startup_log::log` — the line is on disk
+/// before the system returns, so a crash loses at most the
+/// current window.
+pub fn log_memory(
+    mut stats: ResMut<MemoryStats>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+    cache: Option<Res<crate::texdecode::TextureCache>>,
+) {
+    let now = Instant::now();
+    if !stats.window_due(now) {
+        return;
+    }
+    let index = stats.next_window(now);
+    let sample = capture_memory_sample(
+        images.as_deref(),
+        meshes.as_deref(),
+        materials.as_deref(),
+        cache.as_deref(),
+    );
+    crate::startup_log::log(&format!(
+        "mem: window {}: {}",
+        index,
+        format_memory_line(&sample)
+    ));
+}
+
+/// Log one `mem:` line immediately on entering InGame — the
+/// "at every scene build" sample (the build completes right
+/// before this transition) — and restart the 5 s cadence.
+pub fn log_memory_on_enter(
+    mut stats: ResMut<MemoryStats>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+    cache: Option<Res<crate::texdecode::TextureCache>>,
+) {
+    let now = Instant::now();
+    stats.reset(now);
+    let sample = capture_memory_sample(
+        images.as_deref(),
+        meshes.as_deref(),
+        materials.as_deref(),
+        cache.as_deref(),
+    );
+    crate::startup_log::log(&format!("mem: entry: {}", format_memory_line(&sample)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +852,112 @@ mod tests {
             start.0.is_none(),
             "stale update start survives the OnEnter reset"
         );
+    }
+
+    #[test]
+    fn memory_line_formats_a_full_sample() {
+        let sample = MemorySample {
+            rss_mb: Some(642),
+            peak_rss_mb: Some(1519),
+            swap_mb: Some(0),
+            sys_total_mb: Some(12000),
+            sys_avail_mb: Some(4200),
+            psi_some_avg10: Some(0.18),
+            psi_full_avg10: Some(0.00),
+            min_faults: Some(123456),
+            maj_faults: Some(789),
+            images: Some(480),
+            meshes: Some(812),
+            materials: Some(166),
+            cache_ready: Some(480),
+            cache_held_mb: Some(3934),
+            cache_evictions: Some(0),
+        };
+        let line = format_memory_line(&sample);
+        assert!(line.contains("RSS 642 MB (peak 1519 MB)"), "line was: {line}");
+        assert!(line.contains("swap 0 MB"), "line was: {line}");
+        assert!(line.contains("sys avail 4200/12000 MB"), "line was: {line}");
+        assert!(line.contains("psi some 0.18 full 0.00"), "line was: {line}");
+        assert!(line.contains("faults 123456/789"), "line was: {line}");
+        assert!(line.contains("assets img 480 mesh 812 mat 166"), "line was: {line}");
+        assert!(
+            line.contains("cache 480 ready 3934 MB held 0 evict"),
+            "line was: {line}"
+        );
+    }
+
+    #[test]
+    fn memory_line_omits_missing_fields() {
+        // Nothing at all: the line says so, it does not fake 0s.
+        let empty = MemorySample::default();
+        assert_eq!(format_memory_line(&empty), "(no memory data)");
+        // Partial: only the present segments appear.
+        let partial = MemorySample {
+            rss_mb: Some(642),
+            ..MemorySample::default()
+        };
+        let line = format_memory_line(&partial);
+        assert_eq!(line, "RSS 642 MB");
+        // A cache without a held-bytes figure still logs ready.
+        let cache_only = MemorySample {
+            cache_ready: Some(12),
+            ..MemorySample::default()
+        };
+        assert_eq!(format_memory_line(&cache_only), "cache 12 ready");
+    }
+
+    #[test]
+    fn memory_window_cadence_and_reset() {
+        let mut stats = MemoryStats::default();
+        let t0 = Instant::now();
+        assert!(!stats.window_due(t0 + Duration::from_secs(4)));
+        assert!(stats.window_due(t0 + Duration::from_secs(5)));
+        assert_eq!(stats.next_window(t0 + Duration::from_secs(6)), 0);
+        assert_eq!(stats.next_window(t0 + Duration::from_secs(12)), 1);
+        // Reset restarts the cadence without touching the index.
+        stats.reset(t0 + Duration::from_secs(12));
+        assert!(!stats.window_due(t0 + Duration::from_secs(16)));
+        assert!(stats.window_due(t0 + Duration::from_secs(17)));
+        assert_eq!(stats.next_window(t0 + Duration::from_secs(17)), 2);
+    }
+
+    #[test]
+    fn capture_memory_sample_reads_proc_on_linux() {
+        // No asset stores, no cache — the /proc half must still
+        // read on this machine (and on Android).
+        let sample = capture_memory_sample(None, None, None, None);
+        assert!(sample.rss_mb.is_some_and(|mb| mb > 0));
+        assert!(sample.peak_rss_mb.is_some_and(|mb| mb > 0));
+        assert!(sample.swap_mb.is_some());
+        let (total, avail) = (
+            sample.sys_total_mb.expect("meminfo total"),
+            sample.sys_avail_mb.expect("meminfo available"),
+        );
+        assert!(total > 0 && avail > 0 && avail <= total);
+        assert!(sample.min_faults.is_some_and(|f| f > 0));
+        assert!(sample.maj_faults.is_some());
+        // No resources: the engine half is None, not faked.
+        assert!(sample.images.is_none());
+        assert!(sample.cache_ready.is_none());
+    }
+
+    #[test]
+    fn capture_memory_sample_counts_assets_and_cache() {
+        let mut images = Assets::<Image>::default();
+        // `add` allocates a fresh handle per asset (two default
+        // handles would be the SAME key and overwrite).
+        images.add(Image::default());
+        images.add(Image::default());
+        let meshes = Assets::<Mesh>::default();
+        let materials = Assets::<StandardMaterial>::default();
+        let cache = crate::texdecode::TextureCache::new(1024 * 1024);
+        let sample =
+            capture_memory_sample(Some(&images), Some(&meshes), Some(&materials), Some(&cache));
+        assert_eq!(sample.images, Some(2));
+        assert_eq!(sample.meshes, Some(0));
+        assert_eq!(sample.materials, Some(0));
+        assert_eq!(sample.cache_ready, Some(0));
+        assert_eq!(sample.cache_held_mb, Some(0));
+        assert_eq!(sample.cache_evictions, Some(0));
     }
 }
