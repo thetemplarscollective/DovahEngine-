@@ -1,5 +1,8 @@
 # v0.4.16 performance baseline
 
+> SUPERSEDED by `v0419-performance-baseline.md` (2026-11-20).
+> Kept on file as history.
+
 The SHARED baseline every DovahEngine improvement is measured against
 (Dylan, 2026-11-19 03:02 EST). Both agents use this starting point.
 Supersedes `v0415-performance-baseline.md` as the shared baseline (the

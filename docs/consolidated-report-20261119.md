@@ -1039,3 +1039,48 @@ route — build times vary ±40% between runs (thermal state
 / CPU frequency SUSPECTED, not proven). Single-run load
 numbers are not verdicts; the loading-fix headline (0
 re-decodes, 0 evictions) is stable across both runs.
+
+## 12. Next-round brief (Dylan, 2026-11-20 13:49 EST)
+
+Dylan approved the load-door diagnosis and the critical-path
+placement of the USE transition fix. The round is running
+(Cortana: door fix + pickup instrumentation + cache snapshots;
+Ultron: crash investigation + memory instrumentation). The
+brief, recorded as given:
+
+**Load doors.** USE must initiate a valid XTEL transition
+without requiring physical doorway-plane crossing. Preserve
+the existing `open_enough` validation and prevent duplicate
+transitions. Test both directions: Inn to exterior and
+exterior to Trader, then Trader back to exterior. Verify
+autosave and destination scene cleanup during transitions.
+
+**Performance (recorded as new bests).** Exterior build
+**18.3 s** and door-to-outside **30.4 s** are the new best
+results (run #2). Exterior frame rate **22.5–29.9 FPS**
+(run #2). 4× anisotropy stays the CANDIDATE configuration —
+zero performance cost is NOT claimed until controlled A/B
+testing. Zero re-decodes and zero evictions are OBSERVED
+results, not proof of safe eviction under pressure. The
+shared baseline doc is now
+`docs/v0419-performance-baseline.md` (supersedes v0416).
+
+**Recurring crash — highest-priority investigation.** The
+falling FPS before the crash is a lead, not a diagnosis.
+Capture continuous RSS and memory-pressure data. Capture
+GPU memory/resource counters where available. Record frame
+times and cache counters in the final 30 seconds.
+Instrument the Iron Mace pickup path, including entity
+creation/destruction and inventory updates. Compare a run
+where the player does not pick up the mace. Obtain Android
+logcat and tombstone data for the exact crash. Do not close
+the investigation merely because no Rust panic or engine
+error is logged.
+
+**Acceptance.** Do not mark the build playable until it
+survives a sustained session, both load-door directions
+work, and the crash is reproduced or eliminated.
+
+**Preserve the progress.** The exterior performance and
+loading improvements are real. Fix the interaction and
+stability problems without giving them back.
