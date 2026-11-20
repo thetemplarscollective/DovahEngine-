@@ -23,14 +23,17 @@ roadmap/
 website-shots/
 tint_tex/
 work-m12/
-assets/
+/assets/
 perf-harness-out/
 
-# Binary art — not tracked via the text-only snapshot connector.
-# Add these through the GitHub web UI if the repo needs them.
-crates/dovah-app/assets/ui/*.png
-crates/dovah-app/icon.png
-crates/dovah-app/android_res/**/*.png
+# Android UI assets + launcher resources ARE tracked (2026-11-20):
+# cargo-apk requires crates/dovah-app/assets/ (touch-control art,
+# Dylan's own) and crates/dovah-app/android_res/ (launcher icon
+# mipmaps, generated from icon.png) at build time. A clean checkout
+# without them cannot produce the APK. The old text-only snapshot
+# connector exclusion is retired for these paths. (The workspace-root
+# ./assets/ stays ignored via /assets/ above — a stale 1.3 MB
+# duplicate of the UI art, not referenced by the build.)
 
 # Logs, archives, installers, video
 *.log
