@@ -367,7 +367,7 @@ pub enum TextureState {
 pub const TEXTURE_CACHE_BUDGET_MB_DEFAULT: u64 = 4096;
 pub const TEXTURE_CACHE_BUDGET_MB_BASELINE: u64 = 1024;
 
-/// Cache telemetry for the phone log (D4).
+/// Cache telemetry for the phone log (D4, extended Fix 6).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CacheStats {
     /// Ready entries (decoded textures held).
@@ -378,6 +378,18 @@ pub struct CacheStats {
     pub evictions: u64,
     /// Bytes freed by evictions so far this run.
     pub evicted_bytes: u64,
+    /// Distinct texture keys ever submitted this run.
+    pub distinct: u64,
+    /// Total decode jobs submitted this run (= misses).
+    pub jobs: u64,
+    /// Re-decodes: jobs for keys submitted before
+    /// (`jobs - distinct`).
+    pub re_decodes: u64,
+    /// Cache hits: `get` returning a Ready entry.
+    pub hits: u64,
+    /// Cache misses: jobs submitted (a `get` that found no
+    /// entry, followed by a submit).
+    pub misses: u64,
 }
 
 /// The persistent texture cache: texture path -> decoded image
@@ -407,6 +419,13 @@ pub struct TextureCache {
     /// The eviction budget in bytes (runtime-configurable —
     /// Fix 1b; `Default` is the 4 GiB measurement default).
     budget_bytes: u64,
+    /// Keys ever submitted this run (the distinct-key count is
+    /// `seen.len()`; a re-submit for a seen key is a re-decode).
+    seen: std::collections::HashSet<TextureKey>,
+    /// Cache hits: `get` returning a Ready entry.
+    hits: u64,
+    /// Cache misses: jobs submitted via `mark_in_flight`.
+    misses: u64,
 }
 
 impl Default for TextureCache {
@@ -429,6 +448,9 @@ impl TextureCache {
             evictions: 0,
             evicted_bytes: 0,
             budget_bytes,
+            seen: std::collections::HashSet::new(),
+            hits: 0,
+            misses: 0,
         }
     }
 
@@ -439,9 +461,12 @@ impl TextureCache {
     }
 
     /// Look up a texture's state (`None` = never requested).
-    /// Touches Ready entries (refreshes their LRU position).
+    /// Touches Ready entries (refreshes their LRU position)
+    /// and counts the hit (Fix 6). An `InFlight` return is
+    /// neither a hit nor a miss — the caller waits.
     pub fn get(&mut self, key: &TextureKey) -> Option<&TextureState> {
         if matches!(self.map.get(key), Some(TextureState::Ready(..))) {
+            self.hits += 1;
             self.seq += 1;
             self.last_used.insert(key.clone(), self.seq);
         }
@@ -449,7 +474,17 @@ impl TextureCache {
     }
 
     /// Mark a texture in flight (after submitting its job).
+    /// Counts the miss (Fix 6): only a transition INTO
+    /// `InFlight` from another state counts — a second mark
+    /// on an already-in-flight key is idempotent (one job, one
+    /// miss). First-time keys join `seen` (the distinct count);
+    /// a re-submit for a seen key is a re-decode
+    /// (`misses - seen.len()`).
     pub fn mark_in_flight(&mut self, key: TextureKey) {
+        if !matches!(self.map.get(&key), Some(TextureState::InFlight)) {
+            self.misses += 1;
+            self.seen.insert(key.clone());
+        }
         self.remove_ready_accounting(&key);
         self.map.insert(key, TextureState::InFlight);
     }
@@ -477,8 +512,9 @@ impl TextureCache {
         self.map.insert(key, TextureState::Missing);
     }
 
-    /// Telemetry for the phone log (D4).
+    /// Telemetry for the phone log (D4, extended Fix 6).
     pub fn stats(&self) -> CacheStats {
+        let distinct = self.seen.len() as u64;
         CacheStats {
             ready: self
                 .map
@@ -488,6 +524,11 @@ impl TextureCache {
             bytes: self.bytes,
             evictions: self.evictions,
             evicted_bytes: self.evicted_bytes,
+            distinct,
+            jobs: self.misses,
+            re_decodes: self.misses.saturating_sub(distinct),
+            hits: self.hits,
+            misses: self.misses,
         }
     }
 
@@ -901,5 +942,45 @@ mod tests {
             false,
         );
         assert_ne!(grad_game, grad_noflag, "palette flags still distinguish");
+    }
+
+    /// Fix 6: distinct / jobs / re-decodes / hits / misses.
+    #[test]
+    fn counters_track_distinct_jobs_redecodes_hits_misses() {
+        let mut cache = TextureCache::new(1 << 30);
+        let mib = 1024 * 1024;
+        let a = TextureKey::Normal { path: "a.dds".to_string() };
+        let b = TextureKey::Normal { path: "b.dds".to_string() };
+        // Two first-time submissions: 2 distinct, 2 jobs, 0 re-decodes.
+        cache.mark_in_flight(a.clone());
+        cache.mark_in_flight(b.clone());
+        let stats = cache.stats();
+        assert_eq!(stats.distinct, 2);
+        assert_eq!(stats.jobs, 2);
+        assert_eq!(stats.re_decodes, 0);
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.hits, 0);
+        cache.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        cache.mark_ready(b.clone(), Handle::default(), 100 * mib);
+        // Two hits (Ready on get), no new jobs.
+        assert!(cache.get(&a).is_some());
+        assert!(cache.get(&b).is_some());
+        let stats = cache.stats();
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.jobs, 2);
+        // Re-decode, driven on a small-budget cache: A (LRU)
+        // evicts at the boundary, then re-submits: 1 re-decode.
+        let mut small = TextureCache::new(150 * mib);
+        small.mark_in_flight(a.clone());
+        small.mark_in_flight(b.clone());
+        small.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        small.mark_ready(b.clone(), Handle::default(), 100 * mib);
+        small.evict_at_boundary(); // A (LRU) evicted: 200 > 150 MiB
+        assert!(small.get(&a).is_none());
+        small.mark_in_flight(a.clone()); // the re-decode
+        let stats = small.stats();
+        assert_eq!(stats.distinct, 2, "A counted once");
+        assert_eq!(stats.jobs, 3, "3 submissions");
+        assert_eq!(stats.re_decodes, 1, "jobs - distinct");
     }
 }

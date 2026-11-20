@@ -4053,9 +4053,13 @@ pub(crate) fn spawn_chunk(
         // work is microseconds of bookkeeping (two HashMap
         // inserts); the decode already happened on the workers,
         // so the drain cannot meaningfully eat the frame.
-        // `textures_loaded` counts each UNIQUE texture once,
-        // when its decode lands (the old per-key count is gone
-        // by design).
+        // `textures_loaded` counts each DRAINED decode result
+        // (below) — a re-decoded key counts twice, so this is a
+        // JOB count, not a distinct-texture count (the v0.4.18
+        // "567 textures" was jobs; the distinct set was 259).
+        // The distinct-vs-jobs split is the Fix 6 cache
+        // counters (stats.distinct / stats.jobs), printed on
+        // the build-done telemetry line.
         if let (Some(pool), Some(cache)) =
             (workers.as_deref(), tex_cache.as_deref_mut())
         {
@@ -4456,14 +4460,22 @@ pub(crate) fn spawn_chunk(
         // D4: cache telemetry — the v0.4.17 figure to beat is
         // inn build-done RSS 1594 MB (v0.4.16: 553 MB); the
         // cache line names how much of it is decoded textures.
+        // Fix 6: distinct / jobs / re-decodes / hits / misses
+        // — the loading-fix verification gates (Dylan 03:27
+        // EST) read off this line.
         if let Some(cache) = tex_cache.as_ref() {
             let stats = cache.stats();
             crate::startup_log::log(&format!(
-                "texture cache: {} ready textures, {} MB held, {} evictions ({} MB freed)",
+                "texture cache: {} ready textures, {} MB held, {} evictions ({} MB freed), {} distinct / {} jobs / {} re-decodes, {} hits / {} misses",
                 stats.ready,
                 stats.bytes / (1024 * 1024),
                 stats.evictions,
-                stats.evicted_bytes / (1024 * 1024)
+                stats.evicted_bytes / (1024 * 1024),
+                stats.distinct,
+                stats.jobs,
+                stats.re_decodes,
+                stats.hits,
+                stats.misses
             ));
         }
         summary.print(&cell);
