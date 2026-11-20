@@ -605,3 +605,38 @@ before/after renders, performance measurements, memory telemetry, and
 outstanding defects. Lavapipe validation is useful, but mobile
 performance approval requires Adreno 830 measurements. **No additional
 scope until the verification pass is complete.**
+
+## 8. 21:05 EST direction — geometry vs material, E2 ceiling, D7 as design, final-90-minute priorities
+
+**E1: geometry completion is NOT material completion.** The confirm
+render (20:58 EST, `screenshots/e1-confirm-s10-hearth.png`) shows
+upright flame geometry — the NiBillboardNode parser arm fixed the
+orientation — but the flames render as rainbow noise slabs, a major
+rendering defect. Ultron traces the flame's resolved texture path,
+texture semantic, DDS format/channel interpretation, UV coordinates,
+alpha handling, and animation frame selection, including whether an
+auxiliary texture is accidentally bound as diffuse or emissive. **No
+emissive-intensity tuning until the actual flame texture is correct.**
+P5 stays gated on the texture being right. If the cause is isolated
+but not fixed by 22:30, it is recorded as an outstanding defect with
+evidence — no rushed unverified visual fix to close the round.
+
+**E2: 4× is the practical ceiling.** Await the Linear+1× vs
+Linear+4× control, then retain the lower-cost option that gives the
+correct foliage result. No permanent global setting without phone
+validation.
+
+**D7: deferral justified and recorded as next-round design work, not
+a failed implementation.** Exterior CELLs carry no LTMP; the weather
+path (REGN RDWT → WTHR, SkyrimClear 0x0000081a) is the discovery,
+with the resolution design recorded in Ultron's handoff §13.
+
+**Final-90-minute priorities (Dylan's order):** (1) commit and
+verify ground tiling; (2) resolve or precisely isolate the E1
+texture defect; (3) complete E3; (4) verify D3's actual upload
+behavior; (5) finish P4/P5; (6) D5/D6 tests only if the regression
+window is protected. P10/P11 and P9's render check may be deferred
+if necessary.
+
+**10:30 deliverables:** a clean, reproducible build, test results,
+commit hashes, and an honest list of unresolved defects.
