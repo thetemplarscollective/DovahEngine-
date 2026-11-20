@@ -966,6 +966,14 @@ pub struct SpawnProgress {
     /// per-scene cap lives in `light_casts_shadows` — each one
     /// costs 6 cubemap faces on the phone.
     shadow_lights: usize,
+    /// D2: the ref form ID of the ONE light that may cast
+    /// shadows in this scene — the largest-radius
+    /// shadow-flagged point light in the cell, selected by
+    /// `largest_shadow_light` in `begin_spawning`. `None`
+    /// when no light carries the shadow flag (or in tests
+    /// that build progress via `new()` directly — the field
+    /// is set post-construction, like `sun_shadows`).
+    shadow_light_ref: Option<u32>,
     /// Whether to load normal maps (`NormalMaps` resource;
     /// false only with `--no-normal-maps`, a desktop-proof
     /// aid — see `NormalMaps`).
@@ -1156,6 +1164,7 @@ impl SpawnProgress {
             doors: Vec::new(),
             open_doors,
             shadow_lights: 0,
+            shadow_light_ref: None,
             load_normals,
             shadows_enabled,
             sun_shadows: false,
@@ -2927,10 +2936,16 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let color = Color::srgb_u8(light.color[0], light.color[1], light.color[2]);
         // M16: shadow-casting follows the LIGH type flag, capped
         // per scene — each shadow light costs 6 cubemap faces.
-        // Face-features diagnostic: `--no-shadows` disables all
-        // of them (the gate, not the flag, decides).
-        let shadows =
-            self.progress.shadows_enabled && light_casts_shadows(&light, self.progress.shadow_lights);
+        // D2: only the scene's selected light (the
+        // largest-radius shadow-flagged one, picked in
+        // `begin_spawning`) may cast — the cap check stays as
+        // belt-and-braces, but only one ref can match, so the
+        // count never exceeds 1. Face-features diagnostic:
+        // `--no-shadows` disables all of them (the gate, not
+        // the flag, decides).
+        let shadows = self.progress.shadows_enabled
+            && Some(object.ref_form_id) == self.progress.shadow_light_ref
+            && light_casts_shadows(&light, self.progress.shadow_lights);
         if shadows {
             self.progress.shadow_lights += 1;
         }
@@ -3192,6 +3207,28 @@ fn is_plausible_nif_path(path: &str) -> bool {
 /// left. Pure so the cap is unit-testable.
 fn light_casts_shadows(light: &crate::cell::LightData, shadow_lights_so_far: usize) -> bool {
     light.casts_shadows() && shadow_lights_so_far < MAX_SHADOW_LIGHTS_PER_SCENE
+}
+
+/// D2: the single shadow-casting light for a scene — the
+/// largest-radius shadow-flagged point light in the cell.
+/// Returns its ref form ID, or `None` when no light carries
+/// the shadow flag. Pure so the selection is unit-testable.
+/// (Round 4 §3c: the basement light reaches nothing visible
+/// from the main room, so capping to 1 is free for the inn —
+/// and the largest-radius rule picks the fire over the
+/// basement regardless of spawn order. The radius compared
+/// is `LightData.radius` — the same value `spawn_light` uses
+/// for the point-light range.)
+fn largest_shadow_light(objects: &[crate::cell::PlacedObject]) -> Option<u32> {
+    objects
+        .iter()
+        .filter_map(|o| {
+            o.light
+                .filter(|l| l.casts_shadows())
+                .map(|l| (o.ref_form_id, l.radius))
+        })
+        .max_by_key(|&(_, radius)| radius)
+        .map(|(ref_form_id, _)| ref_form_id)
 }
 
 /// Point-light intensity per square metre of range (candela per
@@ -3512,6 +3549,16 @@ pub fn begin_spawning(
     // needs no 17th system parameter — Bevy caps systems
     // at 16 params and `spawn_chunk` is already at the cap.
     progress.sun_shadows = sun_shadows.map(|s| s.0).unwrap_or(false);
+    // D2: select the scene's single shadow-casting light
+    // (largest-radius shadow-flagged point light) before
+    // spawning starts, so the choice is order-independent.
+    progress.shadow_light_ref = largest_shadow_light(&cell.objects);
+    match progress.shadow_light_ref {
+        Some(ref_id) => crate::startup_log::log(&format!(
+            "shadow light: ref 0x{ref_id:08x} (largest-radius shadow-flagged light)"
+        )),
+        None => crate::startup_log::log("shadow light: none (no shadow-flagged light in cell)"),
+    }
     commands.insert_resource(progress);
 }
 
@@ -4853,6 +4900,50 @@ mod tests {
         // Phone budget: 512 texels per cubemap face, not Bevy's
         // 1024 default.
         assert_eq!(POINT_LIGHT_SHADOW_MAP_SIZE, 512);
+    }
+
+    #[test]
+    fn largest_shadow_light_picks_the_fire_over_the_basement() {
+        // D2: the shadow goes to the LARGEST-radius
+        // shadow-flagged light, regardless of spawn order —
+        // not the first one the spawn loop happens to meet.
+        // The inn's data: fireplace 518u + basement 504u (both
+        // flags 0x1009), sconces 200u (0x9, no shadow flag).
+        // The basement is listed FIRST to prove order
+        // independence.
+        fn light_object(ref_id: u32, radius: u32, shadow: bool) -> crate::cell::PlacedObject {
+            crate::cell::PlacedObject {
+                ref_form_id: ref_id,
+                base_form_id: 0,
+                base_type: "LIGH".to_string(),
+                base_edid: String::new(),
+                model_path: None,
+                position: [0.0; 3],
+                rotation: [0.0; 3],
+                scale: 1.0,
+                bounds: None,
+                light: Some(crate::cell::LightData {
+                    radius,
+                    color: [255; 3],
+                    // 0x1000 = LIGH_FLAG_SHADOW_OMNI
+                    // (cell.rs); 0x9 = the sconce flags.
+                    flags: if shadow { 0x1009 } else { 0x9 },
+                    falloff: 1.0,
+                    fade: 1.0,
+                }),
+                is_actor: false,
+            }
+        }
+        let basement = light_object(0x0009dcf2, 504, true);
+        let fire = light_object(0x0009dcf1, 518, true);
+        let sconce = light_object(0x0009dcf3, 200, false);
+        let objects = vec![basement, fire, sconce];
+        assert_eq!(largest_shadow_light(&objects), Some(0x0009dcf1));
+        // No shadow-flagged light -> None (no shadows at all).
+        let objects = vec![light_object(0x0009dcf3, 200, false)];
+        assert_eq!(largest_shadow_light(&objects), None);
+        // Empty cell -> None.
+        assert_eq!(largest_shadow_light(&[]), None);
     }
 
     #[test]
