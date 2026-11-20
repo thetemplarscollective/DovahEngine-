@@ -1426,6 +1426,22 @@ fn build_windowed_app(
                 .run_if(in_state(AppState::InGame))
                 .after(player::keyboard_move),
         );
+    // Crash investigation (v0.4.19+): periodic texture-cache
+    // snapshots — one `texture cache snapshot:` line every 5 s
+    // InGame, so the final 30 s before a crash are in the log
+    // (the build-done line fires only once per scene). The
+    // OnEnter reset keeps the first line 5 s into play instead
+    // of duplicating the build-done line. See
+    // `texdecode::log_cache_snapshot`.
+    app.init_resource::<texdecode::CacheSnapshotTimer>()
+        .add_systems(
+            Update,
+            texdecode::log_cache_snapshot.run_if(in_state(AppState::InGame)),
+        )
+        .add_systems(
+            OnEnter(AppState::InGame),
+            texdecode::reset_cache_snapshot_timer,
+        );
     // The scene state machine (Loading -> Spawning -> InGame)
     // is shared with the screenshot path — see
     // `add_scene_state_systems`.

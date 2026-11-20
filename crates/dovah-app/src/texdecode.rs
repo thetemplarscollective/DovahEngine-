@@ -69,6 +69,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::assets::AssetProvider;
 use crate::convert;
@@ -400,6 +401,30 @@ pub struct CacheStats {
     pub misses: u64,
 }
 
+impl CacheStats {
+    /// One-line rendering of every counter, in the SAME field
+    /// order and wording as the build-done cache line in
+    /// `scene.rs` (so the phone-log gates read the periodic
+    /// snapshots the same way they read the build-done line).
+    /// The caller adds its own prefix (`texture cache: ` at
+    /// build-done, `texture cache snapshot: window N: ` for
+    /// the periodic line).
+    pub fn summary(&self) -> String {
+        format!(
+            "{} ready textures, {} MB held, {} evictions ({} MB freed), {} distinct / {} jobs / {} re-decodes, {} hits / {} misses",
+            self.ready,
+            self.bytes / (1024 * 1024),
+            self.evictions,
+            self.evicted_bytes / (1024 * 1024),
+            self.distinct,
+            self.jobs,
+            self.re_decodes,
+            self.hits,
+            self.misses
+        )
+    }
+}
+
 /// The persistent texture cache: texture path -> decoded image
 /// handle. A Bevy Resource, NOT per-scene: it lives across the
 /// inn -> exterior transition, so shared textures (WoodPost02,
@@ -626,6 +651,86 @@ impl TextureCache {
             ready_count -= 1;
         }
     }
+}
+
+/// Window timer for the periodic cache snapshot (same 5 s
+/// cadence as the perf windows and the `mem:` heartbeat —
+/// [`crate::perf::PERF_WINDOW_SECS`]). Mirrors
+/// [`crate::perf::MemoryStats`]: the crash investigation needs
+/// the final 30 s of cache counters in the log, and the
+/// build-done line only fires once per scene.
+#[derive(Debug, Resource)]
+pub struct CacheSnapshotTimer {
+    window_start: Instant,
+    window_index: u32,
+}
+
+impl Default for CacheSnapshotTimer {
+    fn default() -> Self {
+        Self {
+            window_start: Instant::now(),
+            window_index: 0,
+        }
+    }
+}
+
+impl CacheSnapshotTimer {
+    /// Whether the current window is due.
+    pub fn window_due(&self, now: Instant) -> bool {
+        now.duration_since(self.window_start).as_secs_f64() >= crate::perf::PERF_WINDOW_SECS
+    }
+
+    /// Advance to the next window; returns the index of the
+    /// window just ended (for the log line's label).
+    pub fn next_window(&mut self, now: Instant) -> u32 {
+        let index = self.window_index;
+        self.window_index += 1;
+        self.window_start = now;
+        index
+    }
+
+    /// Restart the cadence (called on entering InGame, so the
+    /// first periodic line lands 5 s into play instead of
+    /// duplicating the build-done line on the first frame).
+    pub fn reset(&mut self, now: Instant) {
+        self.window_start = now;
+    }
+}
+
+/// Log one `texture cache snapshot:` line every 5 s while
+/// InGame (registered in `build_windowed_app`, alongside the
+/// door chain). Write-through via `startup_log::log` — the
+/// line is on disk before the system returns, so a crash
+/// loses at most the current window. The `snapshot:` prefix
+/// separates these lines from the build-done `texture cache:`
+/// line in greps; the counters after it are
+/// [`CacheStats::summary`], identical in format.
+pub fn log_cache_snapshot(
+    mut timer: ResMut<CacheSnapshotTimer>,
+    cache: Option<Res<TextureCache>>,
+) {
+    let now = Instant::now();
+    if !timer.window_due(now) {
+        return;
+    }
+    let index = timer.next_window(now);
+    let Some(cache) = cache else {
+        return;
+    };
+    crate::startup_log::log(&format!(
+        "texture cache snapshot: window {}: {}",
+        index,
+        cache.stats().summary()
+    ));
+}
+
+/// Restart the snapshot cadence on entering InGame (registered
+/// on `OnEnter(AppState::InGame)` in `build_windowed_app`).
+/// Without this the first window would already be due (loading
+/// takes longer than 5 s) and the first snapshot would
+/// duplicate the build-done line on the first InGame frame.
+pub fn reset_cache_snapshot_timer(mut timer: ResMut<CacheSnapshotTimer>) {
+    timer.reset(Instant::now());
 }
 
 #[cfg(test)]
@@ -990,5 +1095,44 @@ mod tests {
         assert_eq!(stats.distinct, 2, "A counted once");
         assert_eq!(stats.jobs, 3, "3 submissions");
         assert_eq!(stats.re_decodes, 1, "jobs - distinct");
+    }
+
+    /// The snapshot formatter: every counter, in the same
+    /// order and wording as the build-done cache line in
+    /// scene.rs (the phone-log gates read both the same way).
+    #[test]
+    fn cache_stats_summary_formats_all_counters() {
+        let stats = CacheStats {
+            ready: 188,
+            bytes: 3726 * 1024 * 1024,
+            evictions: 2,
+            evicted_bytes: 150 * 1024 * 1024,
+            distinct: 259,
+            jobs: 260,
+            re_decodes: 1,
+            hits: 41,
+            misses: 260,
+        };
+        assert_eq!(
+            stats.summary(),
+            "188 ready textures, 3726 MB held, 2 evictions (150 MB freed), 259 distinct / 260 jobs / 1 re-decodes, 41 hits / 260 misses"
+        );
+    }
+
+    /// The snapshot cadence: a window older than 5 s is due,
+    /// `next_window` returns its index and starts a fresh
+    /// (not-due) window, and `reset` restarts the cadence.
+    #[test]
+    fn cache_snapshot_timer_window_cadence() {
+        let now = Instant::now();
+        let mut timer = CacheSnapshotTimer {
+            window_start: now - Duration::from_secs(6),
+            window_index: 3,
+        };
+        assert!(timer.window_due(now), "6 s old window is due");
+        assert_eq!(timer.next_window(now), 3, "index of the window just ended");
+        assert!(!timer.window_due(now), "fresh window is not due");
+        timer.reset(now - Duration::from_secs(6));
+        assert!(timer.window_due(now), "reset restarts the cadence");
     }
 }
