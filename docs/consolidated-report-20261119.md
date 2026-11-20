@@ -959,3 +959,83 @@ depends on another task in the same group completing first.
 - L-d. Tree billboards (`.btt`/`.lst`) as the later phase.
   Test: distant trees billboard (Church §6.8 estimated
   10–25% outdoor frame-time saving, unmeasured).
+
+## 11. v0.4.19 phone run #2 (log dovahengine-startup_0_faqz.log, 2026-11-20 13:26 EST)
+
+Second run, same build (v0.4.19, `4d36a7a`, 4 GiB / 4×
+defaults, no config file). Same route: inn → Riverwood →
+Trader. 871 lines. Loading fix holds: 0 re-decodes,
+0 evictions, identical cache counts (256 / 444 / 480
+distinct, 1,872 / 3,726 / 3,934 MB held).
+
+### 11.1 The Trader exit door does NOT transition — CONFIRMED DEFECT, mechanism known
+
+Dylan (13:26 EST): "in skyrim to exit and enter you hit use
+on the door not walk to it". He is right, and the engine
+disagrees with him. The log shows it twice: exit door
+`0x00070e68` opened by USE (#12 at +174.915s and #16 at
++186.958s), reached `open_enough` both times with
+`has_xtel=true` — and NO transition fired either time. He
+closed and reopened it, tried the other Trader door
+(`0x000133e9`, no XTEL — no transition expected), jumped at
+the doorway nine times, and eventually gave up and played
+around inside until the app crashed (§11.2).
+
+Mechanism (code, `doors.rs:360–376`, `swinging_door_fires`):
+the transition fires iff the door has an XTEL, is open
+enough, AND **the player's feet crossed its doorway plane
+this frame**. The walk-through gate is the defect: in
+Skyrim, USE on a load door transitions immediately — the
+player never walks through it. The inn door transitioned in
+both runs only because Dylan walked through it after
+opening; the Trader exit door never fired because he
+pressed USE and waited, as Skyrim teaches. (Whether he also
+could not cross the plane — blocked doorway geometry — is
+not distinguishable from the log; both readings point to
+the same fix.)
+
+**Fix (queued, on the critical path for the acceptance
+pass):** USE on an XTEL door fires the transition — the
+walk-through gate must not apply to load doors. The Trader
+exit cannot be tested until this lands.
+
+### 11.2 Crash #2 in the Trader — cause unknown
+
+Second consecutive silent crash inside the Trader. This
+run died at ~+205.7s, ~47 s after entering (run #1 died
+~5.5 s after entering) — no panic, abort, ANR, OOM, or
+backtrace line; the log ends right after the Iron Mace
+pickup completed (`picked up Iron Mace`, `press: use #20
+-> took Iron Mace`). New evidence vs run #1: Trader fps
+DEGRADED steadily in the final ~20 s (windows 24–27:
+15.1 → 14.4 → 11.2 → 7.7 fps; phase update 40.6 →
+99.2 ms, render 65.8 → 127.7 ms). The degradation and the
+pickup are the only leads; neither is an established cause.
+The Trader is now 0/2 for clean exits.
+
+### 11.3 Frame rate — run #2 is the best yet outdoors
+
+- **Inn:** windows 2–12: 16.4–20.4 fps (best 20.4, window
+  8). Slightly better than run #1 (14.4–17.0).
+- **Exterior:** windows 13–17: 22.5, 27.1, 24.8, 27.0,
+  **29.9 fps** — the closest to 30 yet, and above run #1's
+  17.9–21.3. The 4× anisotropy does not cost the exterior
+  its frame rate; fps varies strongly with where the
+  player looks, so single-window comparisons mislead.
+- **Trader steady state: ~13–17 fps** (windows 19–25:
+  13.8, 13.3, 15.4, 17.5, 14.9, 15.1, 14.4). Run #1's 6.4 fps
+  window WAS a settle window — answered by this run's
+  longer sample. The late degradation (§11.2) is separate.
+
+### 11.4 Build times — large run-to-run variance
+
+Exterior objects wall 18,338 ms (run #1: 26,339 ms); gap
+10,068 ms (run #1: 14,658 ms); max stall 289 ms (run #1:
+1,208 ms); door-to-outside 30.4 s from the USE press (run
+#1: 47.2 s — the 42 s target is MET on this run). Inn
+objects wall 14,752 ms (run #1: 15,603 ms); Trader built
+in ~2.8 s on cache reuse. Same build, same phone, same
+route — build times vary ±40% between runs (thermal state
+/ CPU frequency SUSPECTED, not proven). Single-run load
+numbers are not verdicts; the loading-fix headline (0
+re-decodes, 0 evictions) is stable across both runs.
