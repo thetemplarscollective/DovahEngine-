@@ -293,6 +293,16 @@ pub(crate) fn despawn_pickupable(
     despawned
 }
 
+/// Inventory totals for the pickup/loot instrumentation lines:
+/// (stacks, total items across stacks, gold).
+fn inventory_snapshot(inventory: &Inventory) -> (usize, i32, u32) {
+    (
+        inventory.stacks.len(),
+        inventory.stacks.iter().map(|s| s.count).sum(),
+        inventory.gold,
+    )
+}
+
 /// USE picks up the nearest loose item in range: the item enters
 /// the inventory (gold to the counter) and its entities leave the
 /// world. Skipped when a door is in range (`door_use` already
@@ -375,23 +385,32 @@ pub fn pickup_use(
     // The take: a normal item is one of itself; a FLOR harvest
     // resolves its yield — a leveled list (coin purse gold)
     // through the catalog's deterministic resolver, a direct
-    // item (rabbit meat, garlic) as one of itself.
+    // item (rabbit meat, garlic) as one of itself. The adds are
+    // collected first so the instrumentation line can name
+    // exactly what entered the inventory.
+    let mut adds: Vec<(u32, i32)> = Vec::new();
     if catalog.lvli.contains_key(&item.base_form_id) {
         // Player level 1 until progression exists.
         for (id, count) in resolve_lvli(&catalog, item.base_form_id, 1, ref_form_id) {
-            inventory.add(id, count);
+            adds.push((id, count));
         }
     } else {
-        inventory.add(item.base_form_id, 1);
+        adds.push((item.base_form_id, 1));
     }
+    let inv_before = inventory_snapshot(&inventory);
+    for (id, count) in &adds {
+        inventory.add(*id, *count);
+    }
+    let inv_after = inventory_snapshot(&inventory);
     // The item leaves the world: despawn every scene entity at
     // its exact position AND rotation, and record the take so
     // the save system keeps it taken across loads and door
     // transitions (the ref form ID is globally unique — no
     // cell-scoping needed).
     let despawned = despawn_pickupable(&mut commands, &scene_entities, &item);
+    let mut recorded = false;
     if let Some(world) = world_changes.as_deref_mut() {
-        world.picked_up.insert(ref_form_id);
+        recorded = world.picked_up.insert(ref_form_id);
     }
     let name = item.harvest_name.clone().unwrap_or_else(|| {
         catalog
@@ -401,6 +420,27 @@ pub fn pickup_use(
     });
     crate::startup_log::log(&format!(
         "picked up {name} (ref 0x{ref_form_id:08x}, {despawned} entities despawned)"
+    ));
+    // Crash investigation (v0.4.19+): the Trader crash log ends
+    // on a pickup, so every take logs its full accounting —
+    // what entered the inventory, what left the world, and
+    // whether the save recorded it. Write-through
+    // (`startup_log::log` opens + writes + closes per call):
+    // the process may die without warning, so nothing here
+    // waits in a buffer. The take spawns no entities — the 0
+    // is the point: if the crash were in entity creation on
+    // this path, this line rules it out.
+    let adds_desc = adds
+        .iter()
+        .map(|(id, count)| format!("{count}x 0x{id:08x}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    crate::startup_log::log(&format!(
+        "pickup detail: {name} ref 0x{ref_form_id:08x} base 0x{:08x} | inventory: +[{adds_desc}] (stacks {}->{}, items {}->{}, gold {}->{}) | entities: 0 spawned, {despawned} despawned | save: picked_up recorded={recorded}",
+        item.base_form_id,
+        inv_before.0, inv_after.0,
+        inv_before.1, inv_after.1,
+        inv_before.2, inv_after.2,
     ));
     // Press log: `press: use #N -> took Iron Sword`.
     if let Some(log) = press_log.as_deref_mut() {
@@ -496,8 +536,9 @@ pub fn container_use(
     };
     // Record the loot so the save system keeps the container
     // empty across loads and door transitions.
+    let mut recorded = false;
     if let Some(world) = world_changes.as_deref_mut() {
-        world.looted_containers.insert(ref_form_id);
+        recorded = world.looted_containers.insert(ref_form_id);
     }
     // Player level 1 until progression exists.
     let mut taken: Vec<(u32, i32)> = Vec::new();
@@ -510,6 +551,7 @@ pub fn container_use(
             taken.push((*item_id, *count));
         }
     }
+    let inv_before = inventory_snapshot(&inventory);
     let mut summary: Vec<String> = Vec::new();
     for (item_id, count) in taken {
         if catalog.def(item_id).is_none() && item_id != crate::inventory::GOLD_FORM_ID {
@@ -524,6 +566,7 @@ pub fn container_use(
             .unwrap_or_else(|| "Gold".to_string());
         summary.push(format!("{count}x {name}"));
     }
+    let inv_after = inventory_snapshot(&inventory);
     crate::startup_log::log(&format!(
         "looted container 0x{ref_form_id:08x}: {}",
         if summary.is_empty() {
@@ -531,6 +574,16 @@ pub fn container_use(
         } else {
             summary.join(", ")
         }
+    ));
+    // Crash investigation (v0.4.19+): same accounting as the
+    // loose-pickup line — a container take is a pickup too, and
+    // the log should show every inventory mutation. Looting
+    // spawns and despawns no entities (the container stays).
+    crate::startup_log::log(&format!(
+        "loot detail: container 0x{ref_form_id:08x} | inventory: (stacks {}->{}, items {}->{}, gold {}->{}) | entities: 0 spawned, 0 despawned | save: looted recorded={recorded}",
+        inv_before.0, inv_after.0,
+        inv_before.1, inv_after.1,
+        inv_before.2, inv_after.2,
     ));
     // Press log: `press: use #N -> searched container 0x...`.
     if let Some(log) = press_log.as_deref_mut() {
@@ -565,6 +618,19 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn inventory_snapshot_counts_stacks_items_and_gold() {
+        let mut inv = Inventory::default();
+        assert_eq!(inventory_snapshot(&inv), (0, 0, 0));
+        inv.add(0x1234, 3);
+        inv.add(0x5678, 2);
+        inv.add(crate::inventory::GOLD_FORM_ID, 50);
+        assert_eq!(inventory_snapshot(&inv), (2, 5, 50));
+        // Adding to an existing stack grows items, not stacks.
+        inv.add(0x1234, 1);
+        assert_eq!(inventory_snapshot(&inv), (2, 6, 50));
     }
 
     #[test]
