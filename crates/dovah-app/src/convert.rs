@@ -40,6 +40,27 @@ pub fn anisotropy_override() -> u32 {
     ANISOTROPY_OVERRIDE.load(Ordering::SeqCst)
 }
 
+/// Linear-filter override (E2 control experiment): when true,
+/// `image_from_rgba_mips` uses Linear min/mag/mipmap filters
+/// even at anisotropy 1. Separates the filter effect from the
+/// anisotropy effect — the 4×/8×/16× A/B conflated them, because
+/// WebGPU requires Linear filters whenever anisotropy > 1.
+/// Default false (filters follow the anisotropy — the current
+/// behaviour). Set from `--linear-filter` before any texture is
+/// decoded.
+static LINEAR_FILTER_OVERRIDE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Force Linear sampler filters regardless of anisotropy.
+pub fn set_linear_filter_override(linear: bool) {
+    LINEAR_FILTER_OVERRIDE.store(linear, Ordering::SeqCst);
+}
+
+/// True when Linear filters are forced.
+pub fn linear_filter_override() -> bool {
+    LINEAR_FILTER_OVERRIDE.load(Ordering::SeqCst)
+}
+
 /// Roughness-curve override (implementation stage E3): when true,
 /// `skyrim_roughness` uses Mudcrab's curve instead of ours (see
 /// `mudcrab_roughness`). A process-wide static set from
@@ -645,9 +666,12 @@ fn image_from_rgba_mips(
     // ("Invalid filter mode for minFilter: Nearest") and exits
     // the app (seen 2026-11-20 00:15 UTC) — so the filters follow
     // the anisotropy: Linear above 1, the current Nearest
-    // default at 1 (no behaviour change at the default).
+    // default at 1 (no behaviour change at the default). The
+    // `--linear-filter` control flag forces Linear even at 1,
+    // so the E2 control render can separate the filter effect
+    // from the anisotropy effect.
     let aniso = anisotropy_override();
-    let filter = if aniso > 1 {
+    let filter = if aniso > 1 || linear_filter_override() {
         ImageFilterMode::Linear
     } else {
         ImageFilterMode::Nearest
@@ -1136,12 +1160,17 @@ mod tests {
     #[test]
     fn anisotropy_override_sets_sampler_clamp() {
         // E2: the override reaches the sampler built by
-        // image_from_rgba_mips. Guard resets the static so the
-        // next test sees the default 1.
+        // image_from_rgba_mips. Guard resets the statics so the
+        // next test sees the defaults (1, no linear force).
+        // This test owns BOTH sampler statics — a second test
+        // flipping them in parallel would race (cargo test runs
+        // tests in parallel), so the linear-filter assertions
+        // live here, not in their own test.
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
                 set_anisotropy_override(1);
+                set_linear_filter_override(false);
             }
         }
         let _guard = Reset;
@@ -1192,5 +1221,30 @@ mod tests {
         assert_eq!(anisotropy_override(), 1);
         set_anisotropy_override(64);
         assert_eq!(anisotropy_override(), 16);
+        // E2 control: --linear-filter forces Linear filters at
+        // anisotropy 1 (and touches only the filters — the
+        // clamp stays 1). Off again -> Nearest at 1x.
+        set_anisotropy_override(1);
+        set_linear_filter_override(true);
+        let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(clamp_of(&img), 1);
+        assert_eq!(
+            filters_of(&img),
+            (
+                ImageFilterMode::Linear,
+                ImageFilterMode::Linear,
+                ImageFilterMode::Linear
+            )
+        );
+        set_linear_filter_override(false);
+        let img = image_from_rgba_mips(4, 4, 1, tiny, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(
+            filters_of(&img),
+            (
+                ImageFilterMode::Nearest,
+                ImageFilterMode::Nearest,
+                ImageFilterMode::Nearest
+            )
+        );
     }
 }

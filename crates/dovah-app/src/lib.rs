@@ -416,6 +416,12 @@ struct Args {
     /// behaviour). The phone never sets this; the A/B decides
     /// the shipped value.
     anisotropy: Option<u32>,
+    /// Force Linear sampler filters (`--linear-filter`, E2
+    /// control): Linear min/mag/mipmap filters even at
+    /// anisotropy 1, so the control render separates the
+    /// filter effect from the anisotropy effect. `false` =
+    /// filters follow the anisotropy (the current behaviour).
+    linear_filter: bool,
     /// Roughness curve (`--roughness-curve`,
     /// implementation stage E3): `true` = Mudcrab's curve
     /// `(2/(g+2))^0.25`, `false` = ours (the ln map). The
@@ -505,6 +511,7 @@ fn parse_args() -> Result<Args, String> {
         doll: None,
         emissive_scale: None,
         anisotropy: None,
+        linear_filter: false,
         roughness_curve_mudcrab: false,
         screenshot_loading: false,
         save_test: false,
@@ -632,6 +639,7 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.anisotropy = Some(level);
             }
+            "--linear-filter" => args.linear_filter = true,
             "--roughness-curve" => {
                 match value(&mut it, "--roughness-curve")?.as_str() {
                     "mudcrab" => args.roughness_curve_mudcrab = true,
@@ -796,6 +804,13 @@ fn run() -> Result<(), String> {
     if let Some(level) = args.anisotropy {
         convert::set_anisotropy_override(level);
         startup_log::log(&format!("sampler anisotropy override: {level}x"));
+    }
+    // E2 control: force Linear sampler filters even at
+    // anisotropy 1 (separates the filter effect from the
+    // anisotropy effect). Absent on Android (no CLI flags).
+    if args.linear_filter {
+        convert::set_linear_filter_override(true);
+        startup_log::log("sampler linear-filter override: on");
     }
     // E3 experiment: apply the roughness-curve override before
     // any material is built (material_cache_key reads the
