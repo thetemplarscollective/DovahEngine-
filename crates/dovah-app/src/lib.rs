@@ -384,6 +384,14 @@ struct Args {
     /// to test whether directional sunlight is connected to
     /// the shadow renderer at all. The phone never sets this.
     sun_shadows: bool,
+    /// Mobile sun-shadow test (`--mobile-sun-shadows`, D5):
+    /// the sun casts shadows with the MOBILE cascade config
+    /// (2 cascades, 1024 shadow maps) instead of Bevy's
+    /// defaults (4 cascades, 2048 maps) — the Adreno 830
+    /// test arm. Implies `sun_shadows`. A desktop-proof
+    /// diagnostic; the phone never sets this, and it is NOT
+    /// enabled by default. See `scene::SunShadows`.
+    mobile_sun_shadows: bool,
     only_light: Option<u32>,
     ambient: Option<f32>,
     /// Point-light shadow normal bias override
@@ -508,6 +516,7 @@ fn parse_args() -> Result<Args, String> {
         no_normal_maps: false,
         no_shadows: false,
         sun_shadows: false,
+        mobile_sun_shadows: false,
         only_light: None,
         ambient: None,
         shadow_bias: None,
@@ -552,6 +561,7 @@ fn parse_args() -> Result<Args, String> {
             "--no-normal-maps" => args.no_normal_maps = true,
             "--no-shadows" => args.no_shadows = true,
             "--sun-shadows" => args.sun_shadows = true,
+            "--mobile-sun-shadows" => args.mobile_sun_shadows = true,
             "--only-light" => {
                 let raw = value(&mut it, "--only-light")?;
                 let hex = raw.strip_prefix("0x").unwrap_or(&raw);
@@ -946,7 +956,10 @@ fn run() -> Result<(), String> {
             let config = screenshot::ScreenshotConfig::new(path.clone(), args.frames);
             app.insert_resource(scene::NormalMaps(!args.no_normal_maps));
             app.insert_resource(scene::ShadowsEnabled(!args.no_shadows));
-            app.insert_resource(scene::SunShadows(args.sun_shadows));
+            app.insert_resource(scene::SunShadows::from_flags(
+                args.sun_shadows,
+                args.mobile_sun_shadows,
+            ));
             app.insert_resource(scene::OnlyLight(args.only_light));
             app.insert_resource(scene::AmbientOverride(args.ambient));
             app.insert_resource(scene::ShadowBiasOverride(args.shadow_bias));

@@ -904,15 +904,34 @@ pub struct NormalMaps(pub bool);
 #[derive(Resource, Clone, Copy)]
 pub struct ShadowsEnabled(pub bool);
 
-/// Whether the sun casts shadows. Absent = off (the windowed
-/// path never inserts this — the phone keeps M9's shadowless
-/// sun). The screenshot path inserts it from `--sun-shadows`,
-/// a desktop-proof diagnostic for the outdoor-shadow
-/// investigation (round 4, priority 1): it tests whether
-/// directional sunlight is connected to the shadow renderer
-/// at all. See `Args::sun_shadows`.
-#[derive(Resource, Clone, Copy)]
-pub struct SunShadows(pub bool);
+/// Whether the sun casts shadows, and with which cascade
+/// config. Absent = off (the windowed path never inserts
+/// this — the phone keeps M9's shadowless sun). The
+/// screenshot path inserts it from `--sun-shadows` (shadows
+/// on, Bevy's defaults: 4 cascades, 2048 maps) or
+/// `--mobile-sun-shadows` (D5: shadows on, the mobile
+/// config — 2 cascades, 1024 maps), desktop-proof
+/// diagnostics for the outdoor-shadow investigation.
+/// `mobile` implies `enabled` (see `from_flags`).
+/// See `Args::sun_shadows`.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SunShadows {
+    pub enabled: bool,
+    pub mobile: bool,
+}
+
+impl SunShadows {
+    /// Resolve the mode from the CLI flags (D5).
+    /// `--mobile-sun-shadows` implies shadows on with the
+    /// mobile cascade config; `--sun-shadows` alone is
+    /// shadows on with Bevy's defaults; neither is off.
+    pub fn from_flags(sun_shadows: bool, mobile_sun_shadows: bool) -> Self {
+        SunShadows {
+            enabled: sun_shadows || mobile_sun_shadows,
+            mobile: mobile_sun_shadows,
+        }
+    }
+}
 
 /// Spawn only this point light (by ref form ID). `None` = all
 /// lights. Absent = all lights (the windowed path never
@@ -1101,6 +1120,13 @@ pub struct SpawnProgress {
     /// `begin_spawning` after construction, like
     /// `map_baker`, so the `new()` signature stays stable.
     sun_shadows: bool,
+    /// Whether the sun uses the mobile cascade config
+    /// (`SunShadows` resource; true only with
+    /// `--mobile-sun-shadows`, a desktop-proof diagnostic
+    /// — see `SunShadows`). Default `false`; set by
+    /// `begin_spawning` after construction, like
+    /// `sun_shadows`.
+    mobile_sun_shadows: bool,
     /// Spawn only this point light (`OnlyLight` resource;
     /// `None` = all lights). Set only with `--only-light`, a
     /// desktop-proof diagnostic — see `OnlyLight`.
@@ -1280,6 +1306,7 @@ impl SpawnProgress {
             load_normals,
             shadows_enabled,
             sun_shadows: false,
+            mobile_sun_shadows: false,
             only_light,
             shadow_bias,
             doll_intensity,
@@ -3862,7 +3889,15 @@ pub fn begin_spawning(
     // progress (like `shadows_enabled`) so `spawn_chunk`
     // needs no 17th system parameter — Bevy caps systems
     // at 16 params and `spawn_chunk` is already at the cap.
-    progress.sun_shadows = sun_shadows.map(|s| s.0).unwrap_or(false);
+    // D5 rides the same way: the mobile cascade flag travels
+    // with the enabled flag, no new system parameter (and
+    // `begin_spawning` keeps its 16th slot free for
+    // Cortana's Phase 2 boundary hook).
+    let (sun_on, sun_mobile) = sun_shadows
+        .map(|s| (s.enabled, s.mobile))
+        .unwrap_or((false, false));
+    progress.sun_shadows = sun_on;
+    progress.mobile_sun_shadows = sun_mobile;
     // D2: select the scene's single shadow-casting light
     // (largest-radius shadow-flagged point light) before
     // spawning starts, so the choice is order-independent.
@@ -4230,14 +4265,16 @@ pub(crate) fn spawn_chunk(
                     workers: workers.as_deref(),
                     tex_cache: tex_cache.as_deref_mut(),
                 };
-                // Read the flag before the call: `&mut builder`
+                // Read the flags before the call: `&mut builder`
                 // is borrowed by the first argument, so the
                 // third cannot also reach through it (E0503).
                 let sun_shadows = builder.progress.sun_shadows;
+                let mobile_sun_shadows = builder.progress.mobile_sun_shadows;
                 spawn_sky_and_sun(
                     &mut builder,
                     &bounds,
                     sun_shadows,
+                    mobile_sun_shadows,
                 );
                 crate::startup_log::log("sky done");
             }
@@ -4557,11 +4594,15 @@ fn spawn_water(builder: &mut Builder<'_, '_, '_>, cell: &CellData) {
 /// village reads fine unshadowed) — `sun_shadows` flips them
 /// on, a desktop-proof diagnostic (`--sun-shadows`, round 4
 /// priority 1) for the outdoor-shadow investigation. Absent =
-/// off — the phone never sets it. Fast — one frame.
+/// off — the phone never sets it. `mobile_sun_shadows` (D5,
+/// `--mobile-sun-shadows`) flips them on with the MOBILE
+/// cascade config instead: 2 cascades, 1024 maps. Fast — one
+/// frame.
 fn spawn_sky_and_sun(
     builder: &mut Builder<'_, '_, '_>,
     bounds: &RoomBounds,
     sun_shadows: bool,
+    mobile_sun_shadows: bool,
 ) {
     let dome = sky_dome_mesh();
     let dome_handle = builder.meshes.add(dome);
@@ -4590,20 +4631,51 @@ fn spawn_sky_and_sun(
     let sun_transform =
         bevy::transform::components::Transform::from_translation(Vec3::new(100.0, 150.0, 100.0))
             .looking_at(Vec3::ZERO, Vec3::Y);
-    builder.commands.spawn((
-        DirectionalLight {
-            illuminance: SUN_ILLUMINANCE,
-            color: Color::srgb(1.0, 0.96, 0.88),
-            shadow_maps_enabled: sun_shadows,
-            ..Default::default()
-        },
-        sun_transform,
-        SceneEntity,
-    ));
+    // `.id()` drops the EntityCommands borrow at the end of
+    // the statement, so the mobile branch below can use
+    // `builder.commands` again (E0502 otherwise).
+    let sun_entity = builder
+        .commands
+        .spawn((
+            DirectionalLight {
+                illuminance: SUN_ILLUMINANCE,
+                color: Color::srgb(1.0, 0.96, 0.88),
+                shadow_maps_enabled: sun_shadows,
+                ..Default::default()
+            },
+            sun_transform,
+            SceneEntity,
+        ))
+        .id();
+    // D5: the mobile cascade config — 2 cascades instead of
+    // Bevy's default 4, 1024 shadow maps instead of 2048
+    // (~8.4 MB vs ~67 MB). A test arm only: the flag is
+    // desktop-only and the phone keeps the shadowless sun.
+    // `CascadeShadowConfig` is a component on the light;
+    // `DirectionalLightShadowMap` is a world resource (the
+    // default 2048 is replaced, not added alongside).
+    if mobile_sun_shadows {
+        builder.commands.entity(sun_entity).insert(
+            bevy::light::CascadeShadowConfigBuilder {
+                num_cascades: 2,
+                ..Default::default()
+            }
+            .build(),
+        );
+        builder
+            .commands
+            .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1024 });
+    }
     // M1 light logging (defect 13): the sun, one line.
     crate::startup_log::log(&format!(
-        "light: sun illuminance {:.0} lux color #fff5e0 shadows {}",
-        SUN_ILLUMINANCE, sun_shadows
+        "light: sun illuminance {:.0} lux color #fff5e0 shadows {}{}",
+        SUN_ILLUMINANCE,
+        sun_shadows,
+        if mobile_sun_shadows {
+            " (mobile 2x1024)"
+        } else {
+            ""
+        }
     ));
 }
 
@@ -4809,6 +4881,40 @@ pub fn spawn_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sun_shadows_from_flags_precedence() {
+        // D5: mobile implies enabled; plain --sun-shadows is
+        // enabled with Bevy's defaults; neither is off.
+        assert_eq!(
+            SunShadows::from_flags(false, false),
+            SunShadows {
+                enabled: false,
+                mobile: false
+            }
+        );
+        assert_eq!(
+            SunShadows::from_flags(true, false),
+            SunShadows {
+                enabled: true,
+                mobile: false
+            }
+        );
+        assert_eq!(
+            SunShadows::from_flags(false, true),
+            SunShadows {
+                enabled: true,
+                mobile: true
+            }
+        );
+        assert_eq!(
+            SunShadows::from_flags(true, true),
+            SunShadows {
+                enabled: true,
+                mobile: true
+            }
+        );
+    }
 
     fn test_bounds() -> RoomBounds {
         RoomBounds {
