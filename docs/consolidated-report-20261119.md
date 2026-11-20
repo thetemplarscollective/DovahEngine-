@@ -659,3 +659,303 @@ zero warnings.
   itself is separate.
 - **D1 count (§5/§6):** the true Riverwood (5,-11) count is 2 raw
   LIGH refs (1 enabled), NOT the round-4 "13". Use 2/1.
+
+## 10. Second-pass source audit + v0.4.19 phone verdict (2026-11-20)
+
+Dylan's order (13:00 EST): add a second-pass source audit to the
+roadmap, based on the `a73638c` snapshot and a comparison with
+OpenMW and Mudcrab; recheck all findings against the final
+integrated tree after the current agents landed. EDI (04) delivered
+`docs/second-pass-source-audit-20261120.md` (790 lines, committed
+`77a4463`); Jarvis verified the load-bearing claims against the
+tree before integrating. Dylan's follow-up order (13:21 EST):
+integrate the audit and the v0.4.19 phone log into this report.
+OpenMW and Mudcrab remain reference-only throughout — no source
+copying, GPL-3.0 learn-don't-copy.
+
+### 10.1 The audit — ten gaps, all CONFIRMED
+
+**Recheck: HEAD is `4d36a7a`.** No finding changed substance
+between `a73638c` and HEAD. `dovah-nif`, `dovah-esm`, and
+`dovah-dds` are byte-identical across the two snapshots
+(`git diff` empty), so every parser citation carries the same
+line number at both. Only `convert.rs`, `lib.rs`, `scene.rs`,
+`texdecode.rs`, `build.rs`, and the tracked assets changed; the
+recheck moved line numbers in those files and nothing else. E2's
+`convert.rs` rewrite did not touch M13.
+
+| # | Gap | Verdict (evidence in EDI's report) |
+|---|---|---|
+| 1 | Hidden-node visibility / P10 | CONFIRMED GAP — flag parsed (`AvObject.flags`), never consulted; `meshes()` pushes all children. Census probe exists, never run. |
+| 2 | Static UV + texture clamp | CONFIRMED PARTIAL GAP — static UV applies ONLY to animated materials (code documents the follow-up); clamp mode parsed, never read; sampler Repeat everywhere. |
+| 3 | SLSF2_DOUBLE_SIDED | CONFIRMED GAP — bit verified 0x10; `double_sided` forced by alpha mode, never from the flag. |
+| 4 | Specular slot 7 + gating | CONFIRMED GAP — no SLSF1_SPECULAR gate (bit 0); reflectance applied unconditionally with a 0.15 floor; no specular slot in `Textures`. |
+| 5 | Model-space normals (P13) | CONFIRMED GAP — zero `model_space` hits crates-wide; tangent space assumed everywhere. |
+| 6 | NiVertexColorProperty | CONFIRMED GAP — no parse arm; vertex colors always diffuse-multiply. OpenMW routes six modes; impact SUSPECTED small. |
+| 7 | Particle-system pipeline (feature 6) | CONFIRMED GAP — nothing exists (no parse arm, no renderer). The hearth's orange body + smoke live here. OpenMW has it; Mudcrab doesn't either. |
+| 8 | NiLODNode | CONFIRMED GAP — no parse arm; `BSLODTriShape` LOD levels parsed and ignored; no distance switching, no .btt/.lst readers. Only OpenMW switches LOD. |
+| 9 | Billboard facing | CONFIRMED GAP — parse done (`a1eb3fc`), facing absent (zero "billboard" hits in dovah-app src). OpenMW implements facing per mode; Mudcrab doesn't either. |
+| 10 | Predictive cell preloading | CONFIRMED GAP — nothing exists. `prefetch_nif_materials` is intra-build scheduling, not preloading. Only OpenMW preloads. |
+
+**Vertex alpha — KEEP M13. Do not revert it.** Present and
+correct at both snapshots (HEAD `convert.rs:239–261`, test at
+`:814`). OpenMW independently confirms the TreeAnim semantics
+(ignores vertex alpha in the test, visible AND shadow pass).
+Depth/shadow agreement for Mask materials is CONFIRMED by
+code-level proof in the vendored Bevy shaders, twice over: M13
+forces vertex alpha to 1.0 at the mesh level, AND the prepass
+never samples vertex color at all — an alpha-tested pixel
+cannot cast a solid shadow or write solid depth. The blanket
+application to all cutout shapes is CONFIRMED correct for trees
+and SUSPECTED correct beyond them. Two outstanding
+investigations (recorded, not started):
+- **Non-TreeAnim cutout A/B** — render a non-TreeAnim cutout
+  shape with vertex-alpha variation, with M13 and without it,
+  against a vanilla reference.
+- **Blend-shadow check** — Blend/Add shapes cast shadows from
+  texture alpha while blending with vertex alpha (only one
+  `NotShadowCaster` in the tree: the dome). One render check,
+  not a code change.
+
+**Stale-entry corrections (exact wording preserved):**
+1. **Terrain tiling** — already 24 repeats per cell
+   (`TILE_QUADS 32.0/24.0`, `293ffd6`, shipped v0.4.18).
+2. **XRDS** — a delta from the record radius (12,148-ref sweep);
+   xEdit/CK cross-check still owed.
+3. **Water spawning** — `spawn_water` exists and runs (the
+   v0.4.19 phone log shows `water done (6 cells)`), AND the
+   roadmap conclusion was WRONG (see §10.2 correction below):
+   code existence is not feature existence.
+4. **Alpha-test functions** — all eight exist as parsed values
+   with a mapping table; four render as specified (Always,
+   Greater, GreaterEqual, Never) and four (Less, LessEqual,
+   Equal, NotEqual) fall back to Opaque — safe because none
+   occur in Skyrim SE's data, but the fallback must stay
+   documented, not silently assumed. (This is the one
+   stale-entry claim EDI could NOT confirm as stated.)
+5. **16 MiB upload cap** — wired (D3, v0.4.18) on the phone
+   path; the remaining work is interpreting the phone stall
+   numbers, not wiring the cap.
+6. **XESP recursion** — enable-parent chains resolved
+   recursively (depth cap 8).
+7. **Static collision** — done (Havok shapes parsed, cached,
+   floor grid live). Remaining collision work is movable /
+   dynamic objects, not statics.
+
+**Roadmap corrections from Dylan's own read (13:16–13:19 EST):**
+- **Water is NOT done** (Dylan: "we dont have water actually").
+  The DONE line was removed in roadmap v050 and the original
+  NEXT line ("Water — a real river running through town")
+  restored. Audit correction committed (`0c846e2`). Lesson:
+  code existence is not feature existence; the phone verdict
+  gates any DONE claim.
+- **No original menu, only HUD** (Dylan: "No original menu only
+  hud"). The DONE line "The original UI — pause, Magic, Skills,
+  Map, HUD" was false and was removed in roadmap v051; "The
+  original menus — pause, Magic, Skills, Map (real SWF)" is
+  now a NEXT item. The HUD line stays in DONE — it IS the
+  original and IS live.
+
+### 10.2 v0.4.19 phone verdict (log dovahengine-startup_0_qkei.log)
+
+**Build:** v0.4.19, commit `4d36a7a`, 4 GiB cache / 4×
+anisotropy defaults (no `dovahengine.cfg` present). **GPU:
+Adreno (TM) 830 (Vulkan) confirmed** (cluster diag line,
+`max_buffer_size 1024 MB`). **ESM: 920,181 records; 18 BSAs,
+177,748 files indexed** (incl. Sounds + Voices_en0, which are
+NOT on the VM). **Inn, Riverwood and Trader all loaded with
+zero missing textures and zero failed NIF parses** (exterior:
+2 mesh files "not in data", 0 failed to parse). D1/D2/D3
+confirmed again on the phone (forge fire `0x000af8bc`, 6
+shadow views inn + Trader, 0 exterior, `GPU upload budget:
+16 MiB/frame`). No errors, no panics, 0 sync fallbacks, no ANR.
+
+**The seven loading gates (vs v0.4.18, same Riverwood route):**
+
+| Gate | v0.4.18 | v0.4.19 | Verdict |
+|---|---|---|---|
+| Exterior construction (objects wall) | 59,065 ms | 26,339 ms | FIXED (target ~25 s, essentially met) |
+| Door-to-outside | ~71 s | 47.2 s | Improved, short of 42 s target — dressing / terrain bake (~18 s) is now the long pole |
+| Distinct textures | 259 (probe) | 444 cumulative (inn 256 + exterior 188 new) | 0 re-decodes; exterior new keys 188 vs ~198 predicted (small delta, footnote) |
+| Decode jobs / re-decodes | 566 / 307–366 implied | 188 / 0 | Re-decode storm GONE |
+| Cache hits / misses / evictions | — / — / 798 | 22,814 / 444 / 0 | Zero evictions during builds |
+| Peak + post-load memory | RSS ~1.4–1.5 GB | Peak RSS ~1.5 GB; cache held 3,726 MB | No instability. See §10.5.3: do NOT equate cache-held with RSS |
+| Frame pacing after entry | inn ~17, ext ~21–25 | inn ~15–17, ext 17.9–21.3 (best 21.3) | Below 30 everywhere; Trader first window 6.4 fps (see below) |
+
+**Cache results per build:** inn 256 distinct / 256 jobs /
+0 re-decodes, 1,872 MB held; exterior 444 / 444 / 0,
+3,726 MB held; Trader 480 / 480 / 0, 3,934 MB held.
+**Cache-held figures (1,872 / 3,726 / 3,934 MB) must NOT be
+equated with RSS until their accounting meaning is
+documented** — see investigation 3 (§10.5).
+
+**RSS samples (process RSS at build-done lines):** ESM parse
+done ~1,429–1,524 MB; inn build done ~950 MB; exterior build
+done ~389 MB; Trader build done ~508 MB. **Device metadata
+still says "Android unknown (unknown)"** — the build.prop
+read failed on the phone (see investigation 5).
+
+**Frame rate — CORRECTION to Jarvis's first read.** The
+first verdict reported the exterior as "19.4 fps on one clean
+window" — that read was incomplete (the grep output was cut
+off at window 12). The full window list shows three clean
+exterior windows: 19.4, **21.3** (window 13, 107 frames, best
+selected), and 17.9 fps. Riverwood best selected window is
+21.3 FPS, still below 30. Inn steady state is ~15–17 fps
+(windows 2–9: 14.4–17.0), essentially unchanged from v0.4.18.
+**The Trader's 6.4 FPS window is short (33 frames, ~5 s) and
+must be repeated before treating it as steady-state** — the
+log ends inside the Trader (see §10.3), so no longer sample
+exists. Phase window 12 in the Trader showed update avg
+87.8 ms / render avg 149.9 ms — elevated, but one window only.
+
+**Flags:** exterior max stall 306 ms (v0.4.18) → 1,208 ms
+(worse, still far under the 5 s ANR line); cache at 3,934 MB
+after the Trader, 96% of the 4 GiB budget — the first
+boundary eviction has NOT been exercised yet (see
+investigation 4); inn build faster (15.6 s vs 23.6/28.1 s);
+Trader built in 5.4 s on cache reuse (36 new decodes).
+
+### 10.3 The crash — CONFIRMED, cause unknown
+
+Dylan (13:20 EST): "It crashed." The sent log IS the crash
+log (Dylan confirmed 13:21 EST). The process died at
+~+173.8 s inside the Trader, ~5.5 s after entering, with NO
+crash signal in the log — no panic, abort, ANR, OOM, or
+backtrace line; the log simply stops after the 6.4 fps
+window. A silent native death (or OS kill), not a Rust panic
+(the panic hook would have logged). The only nearby
+anomalies are the elevated Trader phase times and the cache
+at 96% of budget — SUSPECTED context, NOT established
+causes. The Trader exit is therefore STILL untested (the
+crash happened before any exit attempt), as is Sven's house.
+
+### 10.4 The invisible fire — CONFIRMED phone observation
+
+Dylan (13:21 EST): "The fire was invisible no white flame."
+On the phone, the hearth fire renders NOTHING — no white-hot
+wisps, no flame at all. This contradicts the desktop E1
+renders (`e1d-closeup`, `e1e-t1133`), which show animated
+white-hot wisps. **Ruled out:** the UV scroll system IS
+registered on the windowed/phone path
+(`player.rs:183`, same registration as `screenshot.rs:79`),
+and `uv_scroll_spawn` runs at placement (`scene.rs:2516`,
+`:2897`) — the missing-system explanation does not hold.
+Cause unknown; needs a render-side investigation (flame
+material / palette-texture resolution on Adreno, or
+quad visibility on the phone path). E1's desktop
+verification proves the desktop behavior only — the phone
+is ground truth, and on the phone the fire is invisible.
+
+### 10.5 Six new investigations (recorded, queued)
+
+1. **The scene-build gaps.** Inn gap 10,057 ms, Riverwood
+   gap 14,658 ms (objects wall minus stage sums — time the
+   build spends waiting, not working). Explain what fills
+   the gap now that re-decodes are zero (first-decode wait?
+   spawn-budget throttling? dressing overlap?). The gap is
+   the remaining load-time cost after the loading fix.
+2. **Repeated "Embry" #3/437 spawn diagnostics — ANSWERED
+   from the log + code.** "Embry" appears 497 times, every
+   ~75 ms, almost all with 0 ms durations, index stuck at
+   #3/437 through the inn build's gap. The log line fires
+   unconditionally for the first three objects
+   (`scene.rs:3019`, `if idx < 3 || ms > 250.0`), and the
+   deferral loop re-calls `spawn_one` for not-yet-ready
+   objects on every pass — so this is REPEATED LOGGING of
+   deferral retries, NOT repeated work (0 ms durations
+   prove no work per call). Throttle: log the first three
+   objects only on their first spawn attempt (or rate-limit
+   the line). The retry-loop spin rate during the gap is
+   part of investigation 1.
+3. **Cache-held vs RSS.** Cache held nears 4 GiB (3,934 MB
+   after the Trader) while process RSS at the same points
+   is ~0.4–1.5 GB. Identify the CPU, GPU, and
+   logical-accounting components: what the "held" number
+   counts (decoded image bytes? GPU uploads? double-counted
+   handles?), what RSS counts, and where the two diverge.
+   Do not equate the numbers until this is documented.
+4. **Exercise cache eviction under real pressure.** Zero
+   evictions across three scenes means the boundary-eviction
+   lifecycle and safe-release behavior are NOT yet proven —
+   the hook has never fired (nothing exceeded the 4 GiB
+   budget). Drive the cache over budget on the phone (a
+   fourth scene, or the 1 GiB arm) and verify eviction fires
+   at the boundary, releases safely, and does not strand a
+   waiter or reintroduce re-decode churn.
+5. **Improve device identification in the startup log.**
+   `device: Android unknown (unknown)` — the build.prop
+   read failed. Fix the Android device-info path so the
+   model + OS version are recorded (the 04:06 logging
+   requirement is only half-met on the phone).
+6. **Verify the config reader with an actual user-supplied
+   config file, not only defaults.** Every phone run so far
+   has used defaults (no `dovahengine.cfg` present). The
+   independent comparisons (1 GiB vs 4 GiB cache;
+   1× vs 4× anisotropy) depend on the reader working from a
+   real file on the phone — verify it with one before
+   trusting any comparison arm.
+
+### 10.6 Sequencing + next phone run
+
+**Do not disturb current in-flight changes. Do not implement
+all ten new gaps before completing the first APK acceptance
+pass.** The gaps (§10.1) are recorded work, not this round's
+scope. **D5/D6 stay opt-in tests; D7/D8 stay deferred.**
+The acceptance pass comes first: the next phone run must
+include the return transition from Trader to Riverwood,
+Sven's house, and a longer steady-state performance sample
+in the Trader — capturing the same metrics and route as the
+v0.4.19 run so the results can be compared fairly
+(door-to-outside, build times, cache counters, RSS, fps
+windows, stall maxima).
+
+### 10.7 Roadmap + detailed engineering backlog
+
+The audit's five proposed NEXT items are on the roadmap
+(v049–v051): hidden shapes (P10); materials from the data
+(double-sided, UV, clamp, specular); fire, smoke & mist
+(particles, feature 6); billboards that face you; near cells
+ready early (preloading). In the detailed backlog below,
+**particles, billboards, and LOD are split into
+independently testable implementation tasks** (from EDI's
+recommendations, §1.7–1.9 — restated as tasks, no new
+scope). Each task has its own acceptance check; no task
+depends on another task in the same group completing first.
+
+**Particles (feature 6):**
+- P6-a. Parse `NiParticleSystem` + emitters + the common
+  modifiers (grow/fade, color, gravity, rotation). Test:
+  the hearth NIF's systems parse with no Unknown blocks.
+- P6-b. A GPU billboard-point renderer (or CPU-simulated
+  quads for the first slice). Test: one emitter renders
+  moving quads in the inn.
+- P6-c. Hearth fire acceptance: orange body + smoke,
+  verified against the E1 renders. Test: the fire reads as
+  fire from the balcony camera (and, when the phone run
+  allows, on the phone).
+
+**Billboards:**
+- B-a. Per-frame facing system by parsed mode
+  (RotateAboutUp constrains rotation to the Y axis). Test:
+  a billboard card faces the camera from three angles.
+- B-b. Merge exclusion: billboard entities stay out of
+  static batches (or merge per billboard node). Test: a
+  merged scene still animates its billboards.
+- B-c. E1 flame off-axis acceptance: the flame card stays
+  visible from all angles, not just head-on. Test: the
+  hearth from a side camera.
+
+**LOD (NiLODNode):**
+- L-a. Parse `NiLODNode` + its ranges. Test: a NIF with
+  an LOD node parses with ranges intact.
+- L-b. Distance switching: a per-frame system showing the
+  child whose range contains the camera distance (the
+  `NiSwitchNode` active-child machinery is the model).
+  Test: an LOD object's visible child changes with camera
+  distance.
+- L-c. Honor `BSLODTriShape.lod_sizes` at the geometry
+  level. Test: a BSLODTriShape renders its level sizes.
+- L-d. Tree billboards (`.btt`/`.lst`) as the later phase.
+  Test: distant trees billboard (Church §6.8 estimated
+  10–25% outdoor frame-time saving, unmeasured).
