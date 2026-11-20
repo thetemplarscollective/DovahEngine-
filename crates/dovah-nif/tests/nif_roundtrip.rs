@@ -980,6 +980,39 @@ fn write_node(
 }
 
 #[test]
+fn bs_ordered_node_consumes_its_17_byte_tail() {
+    // Church F5.2: BSOrderedNode is a NiNode prefix plus a
+    // 17-byte tail (alpha-sort bound centre 3×f32 + radius
+    // f32 + static-bound u8) — the M13 comment claiming "NO
+    // extra fields" was wrong. Tail values are the real ones
+    // from FXWaterfallThin2048x128.nif block 7.
+    let mut b = Builder::new();
+    let mut w = W::new();
+    write_node(&mut w, &mut b, "Ordered", [0.0, 0.0, 0.0], 1.0, &[]);
+    w.vec3([1217.54, -8.18, 974.78]);
+    w.f32(0.0);
+    w.u8(1);
+    assert_eq!(b.add("BSOrderedNode", w.buf), 0);
+    let nif = NifFile::from_bytes(&b.finish(100)).unwrap();
+    assert!(
+        matches!(nif.blocks[0], Block::Node(_)),
+        "BSOrderedNode parses as a Node, not Unknown"
+    );
+
+    // A short tail (14 bytes) must FAIL — the parser reads
+    // all 17 bytes, so a truncated tail is a corrupt block,
+    // not a silently skipped one. This pins the exact size.
+    let mut b = Builder::new();
+    let mut w = W::new();
+    write_node(&mut w, &mut b, "Ordered", [0.0, 0.0, 0.0], 1.0, &[]);
+    w.vec3([1217.54, -8.18, 974.78]);
+    w.u8(0);
+    w.u8(0);
+    assert_eq!(b.add("BSOrderedNode", w.buf), 0);
+    assert!(NifFile::from_bytes(&b.finish(100)).is_err());
+}
+
+#[test]
 fn parent_transform_composes_into_mesh() {
     // M11 door bug, reduced: a shape under a translated, scaled
     // parent node. The mesh transform must be parent ∘ local.
@@ -1168,13 +1201,18 @@ fn bs_multi_bound_node_parses_as_node() {
 
 #[test]
 fn bs_ordered_node_parses_as_node() {
-    // BSOrderedNode is a NiNode with no extra fields — a pure
-    // ordering marker. Effect NIFs (waterfalls) hang meshes
-    // under it; as Unknown the walk died and the shapes fell
-    // back to local transforms.
+    // BSOrderedNode is a NiNode plus a 17-byte tail
+    // (alpha-sort bound centre + radius + static flag —
+    // Church F5.2; the old "no extra fields" comment was
+    // wrong). Effect NIFs (waterfalls) hang meshes under it;
+    // as Unknown the walk died and the shapes fell back to
+    // local transforms.
     let mut b = Builder::new();
     let mut w = W::new();
     write_node(&mut w, &mut b, "Order", [0.0, 0.0, 0.0], 1.0, &[1]);
+    w.vec3([0.0, 0.0, 0.0]); // sort bound centre
+    w.f32(0.0); // sort bound radius
+    w.u8(0); // static bound
     assert_eq!(b.add("BSOrderedNode", w.buf), 0);
     let mut w = W::new();
     write_bs_tri_shape(&mut w, &mut b, "OrderedShape", -1);

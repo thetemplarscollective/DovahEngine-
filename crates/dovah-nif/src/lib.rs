@@ -4003,17 +4003,37 @@ fn parse_block(
             let _multibound = reader.i32("multi bound ref")?;
             Block::Node(node)
         }
-        // BSOrderedNode (M13): a NiNode with NO extra fields —
-        // a pure type marker telling the renderer to draw its
-        // children in order (transparency sorting). Effect NIFs
-        // hang their meshes under it (the waterfall's fallsMesh
-        // shapes are children of block 7 in
-        // FXWaterfallThin2048x128.nif); as Unknown the walk died
-        // there and the shapes rendered via the fallback. The
-        // fallback happened to place them right (the ordered
-        // node's transform is identity), but the walk should
-        // reach them properly.
-        "BSOrderedNode" => Block::Node(parse_node(&mut reader, strings)?),
+        // BSOrderedNode (Church F5.2 — the M13 comment claiming
+        // "NO extra fields" was WRONG): a NiNode prefix plus a
+        // 17-byte tail — alpha-sort bound centre (3×f32) +
+        // radius (f32) + static-bound flag (u8). Read-and-
+        // discarded: the bounds are renderer sorting hints,
+        // not geometry. Verified byte-exact on
+        // FXWaterfallThin2048x128.nif block 7 (recorded size
+        // 113, NiNode prefix 96, trailing 17: centre
+        // (1217.54, -8.18, 974.78), radius 0.00, flag 1).
+        // Effect NIFs hang their meshes under it (the
+        // waterfall's fallsMesh shapes are children of block 7
+        // in that file); as Unknown the walk died there and
+        // the shapes rendered via the fallback. The fallback
+        // happened to place them right (the ordered node's
+        // transform is identity), but the walk should reach
+        // them properly. If some BSOrderedNode blocks vary in
+        // length, the unconditional 17-byte read fails the
+        // whole file — the full-Meshes parse sweep is the
+        // safety net (switch to a conditional read if it shows
+        // failures).
+        "BSOrderedNode" => {
+            let node = parse_node(&mut reader, strings)?;
+            let _sort_centre = [
+                reader.f32("sort bound x")?,
+                reader.f32("sort bound y")?,
+                reader.f32("sort bound z")?,
+            ];
+            let _sort_radius = reader.f32("sort bound radius")?;
+            let _static_bound = reader.u8("static bound")?;
+            Block::Node(node)
+        }
         // NiSwitchNode (M13): NiNode prefix + u16 flags + i32
         // active-child index (6 trailing bytes). Only the active
         // child renders (see `meshes()`).
