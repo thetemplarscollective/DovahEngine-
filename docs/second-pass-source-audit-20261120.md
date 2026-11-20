@@ -610,9 +610,15 @@ roughness 0.06 + reflectance 0.9 + ambient wash as the SUSPECTED causes. The roa
 line "Water — a real river running through town" conflates the two: the river runs;
 it does not yet look right.
 
-**Correction:** water spawning and flow are done (move to DONE as such). The remaining
-water work is surface appearance — roughness/reflectance/ambient tuning — not
-spawning.
+**Correction (Dylan, 2026-11-20 13:16 EST, after the v0.4.19 phone log): the
+code-level claim above stands — `spawn_water` runs on the phone (the v0.4.19 log
+shows `water done (6 cells)`) — but the ROADMAP conclusion was wrong. Dylan:
+"we dont have water actually." A water system that does not read as water on the
+phone is not a done feature, whatever the code does. The DONE line proposed in §4
+was removed from roadmap v050 and the original NEXT line ("Water — a real river
+running through town") restored. The remaining water work is the whole feature as
+played, not just surface shading. Lesson recorded: code existence is not feature
+existence; the phone verdict is the gate for any DONE claim.
 
 ### 3.4 "All eight alpha-test functions exist" — CONFIRMED WITH QUALIFICATION
 
