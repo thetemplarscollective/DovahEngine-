@@ -4034,6 +4034,29 @@ fn parse_block(
             let _static_bound = reader.u8("static bound")?;
             Block::Node(node)
         }
+        // NiBillboardNode (Church F5.3 — 786 files, 3.6%):
+        // NiNode + billboard_mode u16 (Mudcrab
+        // nif_block.rs:1184). Parsed as a plain Node: the
+        // children keep their authored orientation (Mudcrab
+        // does not implement billboard FACING either — that
+        // is a future renderer feature, not a parse gap).
+        // Without this arm the walk died at the billboard
+        // node and its shapes rendered via the fallback.
+        "NiBillboardNode" => {
+            let node = parse_node(&mut reader, strings)?;
+            let _billboard_mode = reader.u16("billboard mode")?;
+            Block::Node(node)
+        }
+        // BSValueNode (Church F5.3 — 224 files, 1.0%): NiNode
+        // + value i32 + value_node_flags u8 (Mudcrab
+        // nif_block.rs:1142). Parsed as a plain Node; the
+        // value/flags drive scripted visibility, not geometry.
+        "BSValueNode" => {
+            let node = parse_node(&mut reader, strings)?;
+            let _value = reader.i32("value node value")?;
+            let _value_node_flags = reader.u8("value node flags")?;
+            Block::Node(node)
+        }
         // NiSwitchNode (M13): NiNode prefix + u16 flags + i32
         // active-child index (6 trailing bytes). Only the active
         // child renders (see `meshes()`).

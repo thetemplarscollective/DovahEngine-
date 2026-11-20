@@ -1013,6 +1013,68 @@ fn bs_ordered_node_consumes_its_17_byte_tail() {
 }
 
 #[test]
+fn billboard_and_value_nodes_pass_the_walk_through() {
+    // Church F5.3: NiBillboardNode (NiNode + u16 mode) and
+    // BSValueNode (NiNode + i32 value + u8 flags) parse as
+    // plain Nodes. A shape nested under BOTH must be reached
+    // by the tree walk (composed transform), not the orphan
+    // fallback — before these arms the walk died at the
+    // billboard/value node. Block layout: 0 NiBillboardNode
+    // (child 1), 1 BSValueNode (child 2), 2 NiTriShape
+    // "Panel" t=(10,0,0), 3 NiTriShapeData.
+    let mut b = Builder::new();
+    let mut w = W::new();
+    write_node(&mut w, &mut b, "Billboard", [0.0, 0.0, 0.0], 1.0, &[1]);
+    w.u16(0); // billboard mode
+    assert_eq!(b.add("NiBillboardNode", w.buf), 0);
+    let mut w = W::new();
+    write_node(&mut w, &mut b, "Value", [0.0, 0.0, 0.0], 1.0, &[2]);
+    w.i32(0); // value
+    w.u8(0); // value node flags
+    assert_eq!(b.add("BSValueNode", w.buf), 1);
+    let mut w = W::new();
+    write_geometry(
+        &mut w,
+        &mut b,
+        "Panel",
+        3,
+        -1,
+        -1,
+        &[],
+        -1,
+        [10.0, 0.0, 0.0],
+        1.0,
+    );
+    assert_eq!(b.add("NiTriShape", w.buf), 2);
+    let mut w = W::new();
+    write_geometry_data(
+        &mut w,
+        &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        &[[0.0, 0.0, 1.0]; 3],
+        None,
+        None,
+        None,
+    );
+    w.u16(1); // num triangles
+    w.u32(3); // num triangle points
+    w.bool(true); // has triangles
+    w.triangle([0, 1, 2]);
+    w.u16(1); // num match groups
+    w.u16(2); // group size
+    w.u16(0);
+    w.u16(1);
+    assert_eq!(b.add("NiTriShapeData", w.buf), 3);
+    let nif = NifFile::from_bytes(&b.finish(100)).unwrap();
+    assert!(matches!(nif.blocks[0], Block::Node(_)));
+    assert!(matches!(nif.blocks[1], Block::Node(_)));
+    let meshes = nif.meshes();
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes[0].name, "Panel");
+    // Identity parents: the mesh keeps its local translation.
+    assert_eq!(meshes[0].transform.translation, [10.0, 0.0, 0.0]);
+}
+
+#[test]
 fn parent_transform_composes_into_mesh() {
     // M11 door bug, reduced: a shape under a translated, scaled
     // parent node. The mesh transform must be parent ∘ local.
