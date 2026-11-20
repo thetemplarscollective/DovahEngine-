@@ -123,6 +123,7 @@ fn texture_for(
     path: &str,
     assets: &mut AssetProvider,
     cache: &mut HashMap<String, Option<Arc<DecodedTexture>>>,
+    misses: &mut Vec<String>,
 ) -> Option<Arc<DecodedTexture>> {
     if let Some(hit) = cache.get(path) {
         return hit.clone();
@@ -141,6 +142,11 @@ fn texture_for(
     });
     if decoded.is_none() {
         crate::startup_log::log(&format!("VTXT bake: texture not decoded: {path}"));
+        // P3: route the miss through the same missing-texture
+        // record as object materials (the caller drains this
+        // into SceneSummary). A cached None is not re-pushed
+        // — this arm runs only on the first failed decode.
+        misses.push(path.to_string());
     }
     cache.insert(path.to_string(), decoded.clone());
     decoded
@@ -148,14 +154,16 @@ fn texture_for(
 
 /// Bake one cell's terrain texture. Returns `None` when the cell
 /// has no resolvable base texture (the caller falls back to the
-/// plain VCLR material).
+/// plain VCLR material). Missed texture paths are pushed to
+/// `misses` (P3) for the build-done summary.
 pub fn bake_terrain_texture(
     land: &LandData,
     assets: &mut AssetProvider,
     cache: &mut HashMap<String, Option<Arc<DecodedTexture>>>,
+    misses: &mut Vec<String>,
 ) -> Option<Image> {
     let base_path = land.base_diffuse.as_ref()?;
-    let base = texture_for(base_path, assets, cache)?;
+    let base = texture_for(base_path, assets, cache, misses)?;
     // Resolve the layers' textures up front, grouped by quadrant
     // and sorted ascending by layer (the blend order).
     let mut by_quadrant: [QuadrantLayers; 4] = Default::default();
@@ -163,7 +171,7 @@ pub fn bake_terrain_texture(
         let Some(diffuse) = layer.diffuse.as_ref() else {
             continue;
         };
-        let Some(tex) = texture_for(diffuse, assets, cache) else {
+        let Some(tex) = texture_for(diffuse, assets, cache, misses) else {
             continue;
         };
         let q = (layer.quadrant & 3) as usize;
@@ -284,5 +292,31 @@ mod tests {
         assert_eq!(q(512, 511), 1);
         assert_eq!(q(511, 512), 2);
         assert_eq!(q(512, 512), 3);
+    }
+
+    #[test]
+    fn bake_records_missed_textures() {
+        // P3: a bake whose base texture cannot be decoded
+        // returns None AND pushes the path to `misses` (the
+        // caller drains it into SceneSummary). A second bake
+        // of the same cell does not re-push (the None is
+        // cached by texture_for).
+        use std::path::Path;
+        let mut assets = AssetProvider::new(Path::new("/nonexistent-data-dir"));
+        let mut cache = HashMap::new();
+        let land = LandData {
+            grid: (0, 0),
+            heights: [0.0; crate::land::LAND_SIZE * crate::land::LAND_SIZE],
+            colors: None,
+            normals: None,
+            base_ltex: None,
+            base_diffuse: Some("textures\\nonexistent\\dirt.dds".to_string()),
+            layers: Vec::new(),
+        };
+        let mut misses = Vec::new();
+        assert!(bake_terrain_texture(&land, &mut assets, &mut cache, &mut misses).is_none());
+        assert_eq!(misses, vec!["textures\\nonexistent\\dirt.dds".to_string()]);
+        assert!(bake_terrain_texture(&land, &mut assets, &mut cache, &mut misses).is_none());
+        assert_eq!(misses.len(), 1);
     }
 }

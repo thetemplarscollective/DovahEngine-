@@ -4076,10 +4076,15 @@ fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
             ..Default::default()
         }));
     }
+    // P3: bake misses are recorded in the same missing-texture
+    // record as object materials (drained into the summary
+    // below), not just logged.
+    let mut bake_misses = Vec::new();
     let material = match crate::vtxt::bake_terrain_texture(
         land,
         builder.assets,
         &mut builder.progress.tex_cache,
+        &mut bake_misses,
     ) {
         Some(baked) => {
             let image = builder.images.add(baked);
@@ -4106,6 +4111,9 @@ fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
                 .expect("fallback material created above")
         }
     };
+    for path in bake_misses {
+        builder.progress.summary.record_missing_texture(&path);
+    }
     builder.commands.spawn((
         Mesh3d(handle),
         MeshMaterial3d(material),
