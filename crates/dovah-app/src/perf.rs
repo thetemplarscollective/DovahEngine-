@@ -477,7 +477,9 @@ pub fn phase_mark_render_end(
 // not — nothing is faked:
 //   - process: RSS + peak RSS (VmHWM) + swapped (VmSwap) +
 //     page faults (min/maj), all from /proc.
-//   - system: MemAvailable / MemTotal + PSI (some/full avg10).
+//   - system: MemAvailable / MemTotal + SwapFree / SwapTotal
+//     (zram exhaustion is what lmkd cited in the 2026-11-20
+//     kill) + PSI (some/full avg10).
 //   - engine: asset-store counts (Images/Meshes/Materials — the
 //     GPU-side proxy: every Image is one GPU texture) + the
 //     texture cache's own accounting (ready/held/evictions).
@@ -495,6 +497,10 @@ pub struct MemorySample {
     pub swap_mb: Option<u64>,
     pub sys_total_mb: Option<u64>,
     pub sys_avail_mb: Option<u64>,
+    /// System swap (total, free) MB — `None` when unreadable;
+    /// a (0, 0) total means no swap is configured and the
+    /// formatter omits the segment.
+    pub sys_swap_mb: Option<(u64, u64)>,
     pub psi_some_avg10: Option<f32>,
     pub psi_full_avg10: Option<f32>,
     pub min_faults: Option<u64>,
@@ -524,6 +530,12 @@ pub fn format_memory_line(sample: &MemorySample) -> String {
     }
     if let (Some(total), Some(avail)) = (sample.sys_total_mb, sample.sys_avail_mb) {
         parts.push(format!("sys avail {avail}/{total} MB"));
+    }
+    if let Some((total, free)) = sample.sys_swap_mb {
+        // Total 0 = no swap configured: omit, don't print 0/0.
+        if total > 0 {
+            parts.push(format!("sys swap free {free}/{total} MB"));
+        }
     }
     if let (Some(some), Some(full)) = (sample.psi_some_avg10, sample.psi_full_avg10) {
         parts.push(format!("psi some {some:.2} full {full:.2}"));
@@ -575,6 +587,7 @@ pub fn capture_memory_sample(
         Some((total, avail)) => (Some(total), Some(avail)),
         None => (None, None),
     };
+    let sys_swap_mb = crate::startup_log::swapinfo_mb();
     let (psi_some_avg10, psi_full_avg10) = match crate::startup_log::memory_pressure() {
         Some((some, full)) => (Some(some), Some(full)),
         None => (None, None),
@@ -600,6 +613,7 @@ pub fn capture_memory_sample(
         swap_mb: crate::startup_log::swap_mb(),
         sys_total_mb,
         sys_avail_mb,
+        sys_swap_mb,
         psi_some_avg10,
         psi_full_avg10,
         min_faults,
@@ -862,6 +876,7 @@ mod tests {
             swap_mb: Some(0),
             sys_total_mb: Some(12000),
             sys_avail_mb: Some(4200),
+            sys_swap_mb: Some((8000, 1200)),
             psi_some_avg10: Some(0.18),
             psi_full_avg10: Some(0.00),
             min_faults: Some(123456),
@@ -877,6 +892,7 @@ mod tests {
         assert!(line.contains("RSS 642 MB (peak 1519 MB)"), "line was: {line}");
         assert!(line.contains("swap 0 MB"), "line was: {line}");
         assert!(line.contains("sys avail 4200/12000 MB"), "line was: {line}");
+        assert!(line.contains("sys swap free 1200/8000 MB"), "line was: {line}");
         assert!(line.contains("psi some 0.18 full 0.00"), "line was: {line}");
         assert!(line.contains("faults 123456/789"), "line was: {line}");
         assert!(line.contains("assets img 480 mesh 812 mat 166"), "line was: {line}");
@@ -904,6 +920,14 @@ mod tests {
             ..MemorySample::default()
         };
         assert_eq!(format_memory_line(&cache_only), "cache 12 ready");
+        // No swap configured (total 0): the segment is omitted,
+        // not printed as a misleading 0/0.
+        let no_swap = MemorySample {
+            rss_mb: Some(642),
+            sys_swap_mb: Some((0, 0)),
+            ..MemorySample::default()
+        };
+        assert_eq!(format_memory_line(&no_swap), "RSS 642 MB");
     }
 
     #[test]
@@ -934,6 +958,10 @@ mod tests {
             sample.sys_avail_mb.expect("meminfo available"),
         );
         assert!(total > 0 && avail > 0 && avail <= total);
+        let (swap_total, swap_free) = sample
+            .sys_swap_mb
+            .expect("swapinfo readable on Linux");
+        assert!(swap_free <= swap_total);
         assert!(sample.min_faults.is_some_and(|f| f > 0));
         assert!(sample.maj_faults.is_some());
         // No resources: the engine half is None, not faked.

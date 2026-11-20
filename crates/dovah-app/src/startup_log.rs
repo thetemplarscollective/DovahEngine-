@@ -207,6 +207,32 @@ fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
     Some((total? / 1024, avail? / 1024))
 }
 
+/// System swap from `/proc/meminfo`: (total MB, free MB).
+/// On Android the swap device is zram (compressed RAM); lmkd's
+/// 2026-11-20 kill of the game cited "swap is low" alongside
+/// the breached min watermark, so this is the system-side
+/// signal to pair with the process's own VmSwap. `None` off
+/// Linux/Android. Both keys are always present in meminfo on
+/// Linux (0 when no swap is configured).
+pub fn swapinfo_mb() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    parse_swapinfo(&text)
+}
+
+fn parse_swapinfo(text: &str) -> Option<(u64, u64)> {
+    let mut total = None;
+    let mut free = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("SwapTotal:") => total = parts.next()?.parse::<u64>().ok(),
+            Some("SwapFree:") => free = parts.next()?.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    Some((total? / 1024, free? / 1024))
+}
+
 /// Peak resident set size (VmHWM) in MB, from
 /// `/proc/self/status`. The high-water mark survives transient
 /// frees, so a crash preceded by a spike still shows it.
@@ -496,6 +522,20 @@ mod tests {
     }
 
     #[test]
+    fn parse_swapinfo_reads_total_and_free() {
+        let text = "MemTotal:       12288000 kB\nSwapTotal:       8192000 kB\nSwapFree:        1228800 kB\n";
+        assert_eq!(parse_swapinfo(text), Some((8000, 1200)));
+        // No swap configured: both keys present, both 0.
+        assert_eq!(
+            parse_swapinfo("SwapTotal: 0 kB\nSwapFree: 0 kB\n"),
+            Some((0, 0))
+        );
+        // A missing field is None, not a faked 0.
+        assert_eq!(parse_swapinfo("SwapTotal: 8192000 kB\n"), None);
+        assert_eq!(parse_swapinfo(""), None);
+    }
+
+    #[test]
     fn parse_status_kb_reads_vmhwm_and_vmswap() {
         let text = "Name:\tdovah-app\nVmRSS:\t  642000 kB\nVmHWM:\t 1519000 kB\nVmSwap:\t       0 kB\n";
         assert_eq!(parse_status_kb(text, "VmHWM:"), Some(1519000));
@@ -535,6 +575,8 @@ mod tests {
         // Swap reads (usually 0 on this box — the read must
         // succeed, the value is whatever the kernel says).
         assert!(swap_mb().is_some());
+        let (swap_total, swap_free) = swapinfo_mb().expect("swapinfo readable on Linux");
+        assert!(swap_free <= swap_total);
         let (min, maj) = page_faults().expect("stat readable on Linux");
         assert!(min > 0);
         let _ = maj;
