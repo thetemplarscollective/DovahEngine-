@@ -67,6 +67,14 @@ use std::collections::{HashMap, HashSet};
 /// How close the player must be (feet to door ref, horizontal) to
 /// USE a door.
 pub const USE_RANGE_M: f32 = 2.5;
+/// How far the door ref may sit above or below the player's EYE
+/// (feet + EYE_HEIGHT) for a USE press to target it. Mirrors
+/// `interact.rs`'s USE_HEIGHT_M — the same vertical gate the
+/// pickup/container targeting uses. Without it, stacked doors
+/// (the Riverwood Trader's two load doors are ~1 m apart
+/// horizontally but 3.4 m apart vertically) let a USE press on
+/// one floor target the other floor's door.
+pub const USE_HEIGHT_M: f32 = 2.0;
 /// Lateral slack around the doorway when testing a plane crossing.
 const DOORWAY_MARGIN_M: f32 = 0.3;
 /// Doorway height above the door ref's base, in metres.
@@ -389,17 +397,34 @@ pub fn use_door_fires(door: &mut DoorRuntime) -> bool {
     true
 }
 
-/// Nearest door within USE range of the player's feet (horizontal
-/// distance to the door ref), or `None`. Pure — unit-tested.
+/// Nearest door within USE range of the player, or `None`. Pure —
+/// unit-tested. The gate matches the pickup/container USE gate
+/// (`interact.rs::in_use_range`): horizontal distance from the
+/// feet ≤ USE_RANGE_M, vertical distance from the EYE (feet +
+/// EYE_HEIGHT) to the door ref ≤ USE_HEIGHT_M. Candidates are
+/// ranked by 3D distance from the feet — horizontal-only ranking
+/// let a USE press on one floor target a stacked door on the
+/// other floor (the Riverwood Trader's doors are ~1 m apart
+/// horizontally, 3.4 m apart vertically; from the ground floor
+/// the upper door sits 1.73 m above the eye, so it passes the
+/// vertical gate — only the 3D ranking makes the bottom door
+/// win).
 pub fn nearest_door_in_range(doors: &Doors, feet: Vec3) -> Option<u32> {
+    let eye_y = feet.y + crate::player::EYE_HEIGHT;
     let mut best: Option<(u32, f32)> = None;
     for (ref_form_id, door) in &doors.doors {
         let dx = feet.x - door.plane_point.x;
         let dz = feet.z - door.plane_point.z;
-        let dist = (dx * dx + dz * dz).sqrt();
-        if dist > USE_RANGE_M {
+        let horizontal = (dx * dx + dz * dz).sqrt();
+        if horizontal > USE_RANGE_M {
             continue;
         }
+        let vertical = (eye_y - door.plane_point.y).abs();
+        if vertical > USE_HEIGHT_M {
+            continue;
+        }
+        let dy = feet.y - door.plane_point.y;
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
         let better = match best {
             None => true,
             Some((_, d)) => dist < d,
@@ -863,6 +888,78 @@ mod tests {
         doors.doors.insert(0x2, far);
         doors.doors.insert(0x3, out);
         assert_eq!(nearest_door_in_range(&doors, Vec3::ZERO), Some(0x1));
+        assert_eq!(
+            nearest_door_in_range(&doors, Vec3::new(20.0, 0.0, 0.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn nearest_door_stacked_trader_doors_each_floor_wins_its_own() {
+        // The Riverwood Trader's two load doors, real trigger
+        // positions from Skyrim.esm (probe 2026-11-20): ~1 m
+        // apart horizontally, 3.4 m apart vertically.
+        // Horizontal-only ranking let a USE press on one floor
+        // target the other floor's door (Dylan 2026-11-20: the
+        // bottom door put him upstairs).
+        let mut doors = Doors::default();
+        let mut upper = test_door();
+        upper.ref_form_id = 0x70e68;
+        upper.plane_point =
+            crate::coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        let mut lower = test_door();
+        lower.ref_form_id = 0x133e9;
+        lower.plane_point =
+            crate::coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        doors.doors.insert(0x70e68, upper);
+        doors.doors.insert(0x133e9, lower);
+        // Ground floor, standing at the bottom door: the bottom
+        // door wins. The upper door is 1.73 m above the eye, so
+        // it passes the vertical gate — the 3D ranking is what
+        // decides it.
+        let ground_feet =
+            crate::coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        assert_eq!(
+            nearest_door_in_range(&doors, ground_feet),
+            Some(0x133e9)
+        );
+        // Upper floor, standing at the upper door: the upper
+        // door wins. The bottom door is 5.13 m below the eye,
+        // so the vertical gate excludes it outright.
+        let upper_feet =
+            crate::coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        assert_eq!(
+            nearest_door_in_range(&doors, upper_feet),
+            Some(0x70e68)
+        );
+    }
+
+    #[test]
+    fn nearest_door_five_metres_below_the_eye_is_out_of_range() {
+        let mut doors = Doors::default();
+        let mut below = test_door();
+        below.ref_form_id = 0x1;
+        below.plane_point = Vec3::new(0.0, 0.0, 0.0);
+        doors.doors.insert(0x1, below);
+        // Feet 3.3 m above the door: the eye is 5.0 m above it.
+        // Horizontal distance is 0, but the vertical gate
+        // excludes it.
+        assert_eq!(
+            nearest_door_in_range(&doors, Vec3::new(0.0, 3.3, 0.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn nearest_door_single_door_behavior_unchanged() {
+        let mut doors = Doors::default();
+        let mut only = test_door();
+        only.ref_form_id = 0x1;
+        only.plane_point = Vec3::new(1.0, 0.0, 0.0);
+        doors.doors.insert(0x1, only);
+        // In range: picked, as before.
+        assert_eq!(nearest_door_in_range(&doors, Vec3::ZERO), Some(0x1));
+        // Beyond horizontal range: none, as before.
         assert_eq!(
             nearest_door_in_range(&doors, Vec3::new(20.0, 0.0, 0.0)),
             None
