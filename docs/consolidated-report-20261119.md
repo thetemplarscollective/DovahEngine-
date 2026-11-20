@@ -1554,3 +1554,51 @@ explained by it. **What settles it:** a phone log of the
 actual exit press — the `press: use` line names the ref
 that opened, the transition line names the target loaded.
 Dylan's next Trader-exit run is the evidence.
+
+## 19. Door-targeting fix landed + verified (Cortana, 2026-11-20 ~18:50 EST)
+
+Commit `95aa155` (doors.rs only, +101/−4). Handoff:
+`docs/door-targeting-cortana-handoff-draft.md`.
+
+`nearest_door_in_range` now: (1) vertical gate — candidate
+within 2.0 m vertically, measured from the EYE (feet +
+1.7 m), same constants as `interact.rs::in_use_range`
+(new `USE_HEIGHT_M` const in doors.rs); (2) 3D ranking —
+candidates ranked by 3D distance from the feet, not
+horizontal distance. The 3D ranking is what decides the
+Trader case: from the ground floor the upper door is 1.73
+m above the eye (passes the vertical gate), so only the
+ranking makes the bottom door win (0 m vs ~3.56 m).
+Function stays pure, same signature; all three callers
+pass feet (no EYE_HEIGHT double-count — verified).
+
+Tests — 3 new, all pass: stacked Trader doors (real
+trigger positions via `to_bevy_position`: ground floor →
+`0x000133e9`, upper floor → `0x00070e68`, bottom door
+5.13 m below the eye there — gated out); 5 m below the
+eye is out of range; single-door behavior unchanged.
+Existing `nearest_door_picks_the_closest_in_range`
+passes unchanged.
+
+**Jarvis-verified:** commit + stats confirmed, code
+grepped (vertical gate doors.rs:422–423, 3D ranking),
+dovah-app `--lib` suite re-run under the lock: **381
+passed / 0 failed / 1 ignored** (378 + 3 new), zero
+warnings (log `~/workspace/jarvis-doortarget-suite-20261120.log`).
+Cortana's full 4-crate run was also green (nif 45+19,
+esm 36+1+7+1+11, dds 2+18).
+
+**Follow-up flagged (NOT this round):**
+`ruffle.rs::nearest_door_in_range_facing` — the HUD
+crosshair's door resolution — duplicates the OLD
+horizontal-only rule and doesn't share the fixed code.
+After this fix the USE press targets the right floor's
+door, but the crosshair could still highlight the wrong
+floor's door (the facing cone may mitigate it —
+unverified). Needs the same treatment in ruffle.rs
+(Ultron's file).
+
+**Phone-gated:** Trader USE targeting on the phone
+(bottom door from the ground floor, upper door from the
+upper floor). No version bump, no APK — the fix rides
+with the next build.
