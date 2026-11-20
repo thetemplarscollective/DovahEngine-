@@ -38,6 +38,7 @@ use bevy::prelude::NextState;
 use bevy::render::mesh::Mesh3d;
 use bevy::shape::{Capsule3d, Cuboid, Sphere};
 use dovah_nif::AlphaBlend;
+use dovah_nif::AlphaTestFunction;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -654,7 +655,8 @@ struct CachedSubmesh {
 }
 
 /// Material cache key: (diffuse path, gradient path, normal
-/// path, alpha-cutoff bits, blend mode, unlit, emissive bits).
+/// path, alpha-cutoff bits, alpha-test function, blend mode,
+/// unlit, emissive bits).
 /// Every input to the material builders (`try_material` /
 /// `real_material_sync`, via `material_cache_key`) that changes
 /// the built material must be in the key, or two different
@@ -664,6 +666,7 @@ type MaterialCacheKey = (
     Option<String>,
     Option<String>,
     u32,
+    u8,
     AlphaBlend,
     bool,
     (u32, u32, u32),
@@ -704,6 +707,7 @@ fn material_cache_key(
     gradient: &Option<String>,
     normal: &Option<String>,
     alpha_cutoff: Option<f32>,
+    alpha_test_function: AlphaTestFunction,
     alpha_blend: AlphaBlend,
     unlit: bool,
     emissive: [f32; 3],
@@ -734,6 +738,10 @@ fn material_cache_key(
         gradient.clone(),
         normal.clone(),
         alpha_cutoff.map_or(0, f32::to_bits),
+        // P9: the test function joins the key — two materials
+        // differing only in it (GREATER vs GEQUAL) build
+        // different alpha modes and must not collide.
+        alpha_test_function as u8,
         alpha_blend,
         unlit,
         (
@@ -753,11 +761,24 @@ fn material_cache_key(
     (key, roughness, reflectance, spec_tint)
 }
 
-/// Whether the scene builder loads normal maps. Absent =
-/// enabled (the windowed path never inserts this — the phone
-/// always loads normals). The screenshot path inserts it from
-/// `--no-normal-maps`, a desktop-proof aid for the 6 GB
-/// lavapipe box (see `Args::no_normal_maps`).
+/// P9: map a NIF alpha-test function + threshold to Bevy's
+/// alpha mode. Bevy's Mask passes when `alpha >= cutoff`
+/// (GEQUAL — verified in the vendored `pbr_functions.wesl`
+/// `alpha_discard`), so GREATER needs the next float above the
+/// threshold (discards alpha == threshold, passes alpha >
+/// threshold) and GEQUAL takes the threshold as-is. ALWAYS is
+/// Opaque (no test); NEVER is a Mask no alpha value can reach
+/// (alpha maxes at 1.0). LESS / LEQUAL / EQUAL / NOTEQUAL have
+/// no Bevy Mask equivalent — Opaque fallback (documented; the
+/// sweep proves none occur in Skyrim SE's data).
+fn alpha_mode_for_test(function: AlphaTestFunction, threshold: f32) -> AlphaMode {
+    match function {
+        AlphaTestFunction::Greater => AlphaMode::Mask(threshold.next_up()),
+        AlphaTestFunction::GreaterEqual => AlphaMode::Mask(threshold),
+        AlphaTestFunction::Never => AlphaMode::Mask(1.0f32.next_up()),
+        _ => AlphaMode::Opaque,
+    }
+}
 #[derive(Resource, Clone, Copy)]
 pub struct NormalMaps(pub bool);
 
@@ -1381,6 +1402,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         gradient: &Option<String>,
         normal: &Option<String>,
         alpha_cutoff: Option<f32>,
+        alpha_test_function: AlphaTestFunction,
         alpha_blend: AlphaBlend,
         unlit: bool,
         emissive: [f32; 3],
@@ -1403,6 +1425,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             gradient,
             &normal,
             alpha_cutoff,
+            alpha_test_function,
             alpha_blend,
             unlit,
             emissive,
@@ -1418,6 +1441,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 gradient,
                 &normal,
                 alpha_cutoff,
+                alpha_test_function,
                 alpha_blend,
                 unlit,
                 emissive,
@@ -1522,6 +1546,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             normal_map_texture,
             textured,
             alpha_cutoff,
+            alpha_test_function,
             alpha_blend,
             unlit,
             emissive,
@@ -1545,6 +1570,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         normal_map_texture: Option<Handle<Image>>,
         textured: bool,
         alpha_cutoff: Option<f32>,
+        alpha_test_function: AlphaTestFunction,
         alpha_blend: AlphaBlend,
         unlit: bool,
         emissive: [f32; 3],
@@ -1628,8 +1654,17 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             // (Desktop screenshots are 1-sample, so A2C
             // degraded to a binary 0.5 cutout there — desktop
             // renders UNDERSTATED the phone foliage problem.)
-            material.alpha_mode = AlphaMode::Mask(alpha_cutoff.unwrap());
-            material.double_sided = true;
+            // P9: the mode comes from the NIF's test function,
+            // not a GREATER assumption (Bevy's Mask is GEQUAL,
+            // so GREATER takes the next float above the
+            // threshold — see alpha_mode_for_test). Cutout
+            // shapes are double-sided (foliage cards); a test
+            // function that maps to Opaque keeps single-sided.
+            material.alpha_mode =
+                alpha_mode_for_test(alpha_test_function, alpha_cutoff.unwrap());
+            if matches!(material.alpha_mode, AlphaMode::Mask(_)) {
+                material.double_sided = true;
+            }
         } else if alpha_blend != AlphaBlend::Opaque {
             // Transparent pass (exterior follow-up): blend-only
             // shapes — fog, glass, water — render in Bevy's
@@ -1697,6 +1732,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         gradient: &Option<String>,
         normal: &Option<String>,
         alpha_cutoff: Option<f32>,
+        alpha_test_function: AlphaTestFunction,
         alpha_blend: AlphaBlend,
         unlit: bool,
         emissive: [f32; 3],
@@ -1720,6 +1756,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             gradient,
             &normal,
             alpha_cutoff,
+            alpha_test_function,
             alpha_blend,
             unlit,
             emissive,
@@ -1797,6 +1834,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             normal_map_texture,
             textured,
             alpha_cutoff,
+            alpha_test_function,
             alpha_blend,
             unlit,
             emissive,
@@ -2002,6 +2040,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     &sub.textures.gradient,
                     &sub.textures.normal,
                     sub.alpha_cutoff,
+                    sub.alpha_test_function,
                     sub.alpha_blend,
                     sub.unlit,
                     sub.emissive,
@@ -2379,6 +2418,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             &sub.textures.gradient,
                             &sub.textures.normal,
                             sub.alpha_cutoff,
+                            sub.alpha_test_function,
                             sub.alpha_blend,
                             sub.unlit,
                             sub.emissive,
@@ -2395,6 +2435,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     &sub.textures.gradient,
                                     &sub.textures.normal,
                                     sub.alpha_cutoff,
+                                    sub.alpha_test_function,
                                     sub.alpha_blend,
                                     sub.unlit,
                                     sub.emissive,
@@ -4462,6 +4503,33 @@ mod tests {
         assert!(!valid_texture_path("skyrimhd\\build\\pc\\data\\"));
     }
 
+    /// P9: the test-function → Bevy alpha-mode mapping.
+    /// Bevy's Mask is GEQUAL (passes when alpha >= cutoff), so
+    /// GREATER takes the next float above the threshold
+    /// (discards alpha == threshold, passes alpha > threshold)
+    /// and GEQUAL takes the threshold as-is. ALWAYS / LESS /
+    /// LEQUAL / EQUAL / NOTEQUAL fall back to Opaque (no Bevy
+    /// Mask equivalent); NEVER is a Mask no alpha can reach.
+    #[test]
+    fn alpha_mode_for_test_maps_all_functions() {
+        use AlphaTestFunction::*;
+        let t = 112.0f32 / 255.0; // pine foliage threshold
+        assert_eq!(alpha_mode_for_test(Greater, t), AlphaMode::Mask(t.next_up()));
+        assert_eq!(alpha_mode_for_test(GreaterEqual, t), AlphaMode::Mask(t));
+        assert_eq!(
+            alpha_mode_for_test(Never, t),
+            AlphaMode::Mask(1.0f32.next_up())
+        );
+        for f in [Always, Less, Equal, LessEqual, NotEqual] {
+            assert_eq!(alpha_mode_for_test(f, t), AlphaMode::Opaque);
+        }
+        // GREATER's next_up is exact: the threshold itself is
+        // below the Mask cutoff, the next representable alpha
+        // above it passes.
+        assert!(t < t.next_up());
+        assert!((t.next_up() - t) < 1.0 / 255.0);
+    }
+
     #[test]
     fn ground_height_reads_the_floor() {
         let mut grid = FloorGrid::new(&test_bounds());
@@ -4873,6 +4941,7 @@ mod tests {
             None,
             Some("Stone\\StoneFloor01_n.dds".to_string()),
             0,
+            AlphaTestFunction::Greater as u8,
             AlphaBlend::Opaque,
             false,
             (0, 0, 0),
@@ -4886,6 +4955,7 @@ mod tests {
             None,
             Some("Stone\\StoneFloor01.dds".to_string()),
             0,
+            AlphaTestFunction::Greater as u8,
             AlphaBlend::Opaque,
             false,
             (0, 0, 0),

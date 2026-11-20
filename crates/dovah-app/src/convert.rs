@@ -14,7 +14,7 @@
 
 use crate::coords;
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{Image, ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::math::{Vec3, Vec4};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -639,12 +639,27 @@ fn image_from_rgba_mips(
     // E2 experiment: anisotropy from the process-wide override
     // (default 1 = none, the current behaviour). Vanilla
     // Skyrim uses 8–16×; thin foliage needles thin 4–10× at
-    // glancing angles without it (Church F2.2).
+    // glancing angles without it (Church F2.2). WebGPU REQUIRES
+    // linear min/mag/mipmap filters whenever anisotropy > 1 —
+    // a Nearest filter + anisotropy 4 fails device validation
+    // ("Invalid filter mode for minFilter: Nearest") and exits
+    // the app (seen 2026-11-20 00:15 UTC) — so the filters follow
+    // the anisotropy: Linear above 1, the current Nearest
+    // default at 1 (no behaviour change at the default).
+    let aniso = anisotropy_override();
+    let filter = if aniso > 1 {
+        ImageFilterMode::Linear
+    } else {
+        ImageFilterMode::Nearest
+    };
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         address_mode_w: ImageAddressMode::Repeat,
-        anisotropy_clamp: anisotropy_override() as u16,
+        mag_filter: filter,
+        min_filter: filter,
+        mipmap_filter: filter,
+        anisotropy_clamp: aniso as u16,
         ..Default::default()
     });
     image
@@ -668,6 +683,7 @@ mod tests {
             material_name: String::new(),
             textures: Textures::default(),
             alpha_cutoff: None,
+            alpha_test_function: dovah_nif::AlphaTestFunction::Greater,
             alpha_blend: dovah_nif::AlphaBlend::Opaque,
             unlit: false,
             emissive: [0.0, 0.0, 0.0],
@@ -1133,13 +1149,44 @@ mod tests {
             ImageSampler::Descriptor(d) => d.anisotropy_clamp,
             _ => 0,
         };
+        let filters_of = |img: &Image| match &img.sampler {
+            ImageSampler::Descriptor(d) => (d.min_filter, d.mag_filter, d.mipmap_filter),
+            _ => (
+                ImageFilterMode::Nearest,
+                ImageFilterMode::Nearest,
+                ImageFilterMode::Nearest,
+            ),
+        };
         let tiny = vec![0u8; 4 * 4 * 4];
         set_anisotropy_override(8);
         let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
         assert_eq!(clamp_of(&img), 8);
+        // WebGPU requires linear filters whenever anisotropy > 1
+        // (Nearest + anisotropy fails device validation).
+        assert_eq!(
+            filters_of(&img),
+            (
+                ImageFilterMode::Linear,
+                ImageFilterMode::Linear,
+                ImageFilterMode::Linear
+            )
+        );
         set_anisotropy_override(16);
         let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
         assert_eq!(clamp_of(&img), 16);
+        // At the default 1 the filters stay Nearest (current
+        // behaviour, no change).
+        set_anisotropy_override(1);
+        let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(clamp_of(&img), 1);
+        assert_eq!(
+            filters_of(&img),
+            (
+                ImageFilterMode::Nearest,
+                ImageFilterMode::Nearest,
+                ImageFilterMode::Nearest
+            )
+        );
         // Out-of-range clamps to [1, 16], never 0.
         set_anisotropy_override(0);
         assert_eq!(anisotropy_override(), 1);

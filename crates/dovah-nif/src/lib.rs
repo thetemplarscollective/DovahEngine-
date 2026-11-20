@@ -1594,7 +1594,9 @@ fn quat_to_mat3(q: [f32; 4]) -> Mat3 {
 /// to cutoff = threshold / 255. Blend-only properties (bit 0 set
 /// without bit 9 — glass, water, ghosts) return `None`: blending
 /// is not alpha testing, and the renderer leaves those opaque
-/// until a transparent pass exists. The most common foliage flags
+/// until a transparent pass exists. The cutoff is only the
+/// threshold — the comparison itself is decoded separately by
+/// [`alpha_test_function`] (P9). The most common foliage flags
 /// (0x12ec, 0x1200) are test-only with a GREATER function, which
 /// is exactly an alpha-cutout mask.
 pub fn alpha_test_cutoff(flags: u16, threshold: u8) -> Option<f32> {
@@ -1602,6 +1604,53 @@ pub fn alpha_test_cutoff(flags: u16, threshold: u8) -> Option<f32> {
         Some(f32::from(threshold) / 255.0)
     } else {
         None
+    }
+}
+
+/// The alpha-test comparison from a `NiAlphaProperty`'s bits
+/// 10–12 (P9 — the full table, OpenMW's `getTestMode`,
+/// `openmw/components/nifosg/nifloader.cpp:1973`). The sweep
+/// (2026-11-19, 79,289 shapes) proves only GREATER occurs in
+/// Skyrim SE's data — the other seven arms are cheap correctness
+/// insurance for modded NIFs, and they pin the exact Bevy
+/// mapping (Bevy's Mask is GEQUAL, not GREATER — see
+/// `alpha_mode_for_test` in dovah-app's scene.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AlphaTestFunction {
+    /// Pass when alpha is any value (no test).
+    Always,
+    /// Pass when alpha < threshold.
+    Less,
+    /// Pass when alpha == threshold.
+    Equal,
+    /// Pass when alpha <= threshold.
+    LessEqual,
+    /// Pass when alpha > threshold. The default: every
+    /// alpha-tested shape in Skyrim SE uses it.
+    #[default]
+    Greater,
+    /// Pass when alpha != threshold.
+    NotEqual,
+    /// Pass when alpha >= threshold.
+    GreaterEqual,
+    /// Pass never (discard everything).
+    Never,
+}
+
+/// Decode the alpha-test function from bits 10–12 of a
+/// `NiAlphaProperty`'s flags. All 8 values of the 3-bit field
+/// map, so there is no unknown case (OpenMW's "default LEQUAL"
+/// cannot trigger).
+pub fn alpha_test_function(flags: u16) -> AlphaTestFunction {
+    match (flags >> 10) & 0x7 {
+        0 => AlphaTestFunction::Always,
+        1 => AlphaTestFunction::Less,
+        2 => AlphaTestFunction::Equal,
+        3 => AlphaTestFunction::LessEqual,
+        4 => AlphaTestFunction::Greater,
+        5 => AlphaTestFunction::NotEqual,
+        6 => AlphaTestFunction::GreaterEqual,
+        _ => AlphaTestFunction::Never,
     }
 }
 
@@ -1664,6 +1713,11 @@ pub struct Mesh {
     /// `None` otherwise. The renderer maps this to an alpha-cutout
     /// mask so foliage needle cards read as needles, not paper.
     pub alpha_cutoff: Option<f32>,
+    /// The alpha-test comparison from the shape's
+    /// `NiAlphaProperty` bits 10–12 (P9). `Greater` when the
+    /// shape has no alpha property (irrelevant then — the
+    /// cutoff is `None`, so no test runs).
+    pub alpha_test_function: AlphaTestFunction,
     /// Blend mode from the shape's `NiAlphaProperty` (bit 0 +
     /// src/dst modes). `Opaque` for shapes with no alpha property
     /// or no blending. The renderer maps `Blend`/`Additive` to
@@ -2666,6 +2720,17 @@ impl NifFile {
         alpha_test_cutoff(prop.flags, prop.threshold)
     }
 
+    /// Resolve a shape's `NiAlphaProperty` index to its
+    /// alpha-test function (P9), or `Greater` when there is no
+    /// property (-1) or it does not resolve — the cutoff is
+    /// `None` then, so the value is never used.
+    fn alpha_test_function(&self, alpha_index: i32) -> AlphaTestFunction {
+        let Some(Block::AlphaProperty(prop)) = self.block(alpha_index) else {
+            return AlphaTestFunction::Greater;
+        };
+        alpha_test_function(prop.flags)
+    }
+
     /// Resolve a shape's `NiAlphaProperty` index to a blend mode,
     /// or `Opaque` when there is no property, it does not resolve,
     /// or blending is not enabled.
@@ -2832,6 +2897,7 @@ impl NifFile {
             material_name,
             textures: self.shader_textures(geometry.shader_property),
             alpha_cutoff: self.alpha_cutoff(geometry.alpha_property),
+            alpha_test_function: self.alpha_test_function(geometry.alpha_property),
             alpha_blend: self.alpha_blend(geometry.alpha_property),
             unlit: self.is_effect_shader(geometry.shader_property),
             emissive: self.shader_emissive(geometry.shader_property),
@@ -2901,6 +2967,7 @@ impl NifFile {
             material_name: self.shader_name(shape.shader_property),
             textures: self.shader_textures(shape.shader_property),
             alpha_cutoff: self.alpha_cutoff(shape.alpha_property),
+            alpha_test_function: self.alpha_test_function(shape.alpha_property),
             alpha_blend: self.alpha_blend(shape.alpha_property),
             unlit: self.is_effect_shader(shape.shader_property),
             emissive: self.shader_emissive(shape.shader_property),
@@ -3047,6 +3114,7 @@ impl NifFile {
             material_name: self.shader_name(shape.shader_property),
             textures: self.shader_textures(shape.shader_property),
             alpha_cutoff: self.alpha_cutoff(shape.alpha_property),
+            alpha_test_function: self.alpha_test_function(shape.alpha_property),
             alpha_blend: self.alpha_blend(shape.alpha_property),
             unlit: self.is_effect_shader(shape.shader_property),
             emissive: self.shader_emissive(shape.shader_property),
@@ -5390,6 +5458,37 @@ fn triangulate_strip(strip: &[u16]) -> Vec<[u16; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P9: the full alpha-test-function table (OpenMW's
+    /// `getTestMode`) — all 8 values of bits 10–12, plus the
+    /// real foliage flags (0x12ec/0x1200 decode GREATER) and
+    /// the threshold mapping (cutoff = threshold / 255).
+    #[test]
+    fn alpha_test_function_table() {
+        use AlphaTestFunction::*;
+        for (mode, expected) in [
+            (0u16, Always),
+            (1, Less),
+            (2, Equal),
+            (3, LessEqual),
+            (4, Greater),
+            (5, NotEqual),
+            (6, GreaterEqual),
+            (7, Never),
+        ] {
+            let flags = 0x0200 | (mode << 10);
+            assert_eq!(alpha_test_function(flags), expected, "mode {mode}");
+        }
+        // The real SE flags: 0x12ec (15,125 blocks) and 0x1200
+        // are GREATER, and the threshold maps to the cutoff.
+        assert_eq!(alpha_test_function(0x12ec), Greater);
+        assert_eq!(alpha_test_function(0x1200), Greater);
+        assert_eq!(alpha_test_cutoff(0x12ec, 112), Some(112.0 / 255.0));
+        // Blend-only (bit 0 without bit 9): no cutoff.
+        assert_eq!(alpha_test_cutoff(0x10ed, 128), None);
+        // The default is Greater (every SE test block uses it).
+        assert_eq!(AlphaTestFunction::default(), Greater);
+    }
 
     #[test]
     fn f16_known_values() {
