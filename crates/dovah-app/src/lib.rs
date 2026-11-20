@@ -937,7 +937,20 @@ fn run() -> Result<(), String> {
     if let Some(workers) = texdecode::TextureWorkers::new(&args.data) {
         app.insert_resource(workers);
     }
-    app.insert_resource(texdecode::TextureCache::default());
+    // Fix 1b (§L): the cache budget comes from dovahengine.cfg
+    // (texture_cache_budget_mb; default 4096, baseline 1024) —
+    // the same `cfg` binding E2 reads for anisotropy (one
+    // config::load call, above). The config notes already
+    // logged the value as read; this line logs the effective
+    // budget the cache was built with — the phone-log gate for
+    // the 1 GiB vs 4 GiB comparison.
+    app.insert_resource(texdecode::TextureCache::new(
+        cfg.texture_cache_budget_bytes(),
+    ));
+    startup_log::log(&format!(
+        "texture cache budget: {} MB (dovahengine.cfg texture_cache_budget_mb)",
+        cfg.texture_cache_budget_mb
+    ));
     // UI milestone 1: saves + settings live in a subdir of the
     // data dir (the phone's Downloads on Android, test-data on
     // desktop) — never in the repo.
