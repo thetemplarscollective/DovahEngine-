@@ -360,7 +360,7 @@ impl DdsImage {
             .data
             .get(offset..offset + size)
             .ok_or(DdsError::Truncated("surface data"))?;
-        let data = match self.format {
+        let mut data = match self.format {
             Format::Rgb(rgb) => unpack_rgb(&rgb, src, width, height),
             format => {
                 let bcn = format.bcn_format().unwrap();
@@ -368,6 +368,31 @@ impl DdsImage {
                     .map_err(|_| DdsError::Decode("block data too small"))?
             }
         };
+        // P15: SNORM block formats decode to two's-complement
+        // signed bytes, but the returned image is RGBA8 UNORM —
+        // remap the signed channels to unsigned, or a modded
+        // BC5S/BC4S texture reads its normals inverted. No
+        // BC5/BC5S occurs in Skyrim SE's texture BSAs (FourCC
+        // scan), so this is cheap insurance for modded textures,
+        // not a behaviour change for vanilla data. The byte route
+        // maps -128 -> 0, 0 -> 128, 127 -> 255 (off by at most
+        // 1 LSB vs the float route). Alpha is the decoder's
+        // SNORM filler (127 = +1.0 = opaque); the same remap
+        // makes it 255, matching the UNORM variants. B stays 0
+        // (the decoder's filler for the absent channel).
+        let snorm_channels = match self.format {
+            Format::Bc5Snorm => 2,
+            Format::Bc4Snorm => 1,
+            _ => 0,
+        };
+        if snorm_channels > 0 {
+            for px in data.chunks_exact_mut(4) {
+                for c in &mut px[..snorm_channels] {
+                    *c = (*c as i8 as i16 + 128) as u8;
+                }
+                px[3] = (px[3] as i8 as i16 + 128) as u8;
+            }
+        }
         Ok(RgbaImage {
             width,
             height,
@@ -583,5 +608,60 @@ mod tests {
         assert_eq!(scale_channel(0xAB, 0xFF), 0xAB);
         // 16-bit channel takes the top 8 bits.
         assert_eq!(scale_channel(0xABCD, 0xFFFF), 0xAB);
+    }
+
+    /// Build a minimal 4x4 single-block DDS with the given
+    /// FourCC and block bytes (test helper for P15).
+    fn minimal_bcn_dds(fourcc: &[u8; 4], block: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(128 + block.len());
+        bytes.extend_from_slice(b"DDS ");
+        let mut header = [0u8; 124];
+        header[0..4].copy_from_slice(&124u32.to_le_bytes());
+        header[4..8].copy_from_slice(&0x1007u32.to_le_bytes());
+        header[8..12].copy_from_slice(&4u32.to_le_bytes());
+        header[12..16].copy_from_slice(&4u32.to_le_bytes());
+        header[16..20].copy_from_slice(&(block.len() as u32).to_le_bytes());
+        header[24..28].copy_from_slice(&1u32.to_le_bytes());
+        header[72..76].copy_from_slice(&32u32.to_le_bytes());
+        header[76..80].copy_from_slice(&0x4u32.to_le_bytes());
+        header[80..84].copy_from_slice(fourcc);
+        header[104..108].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(block);
+        bytes
+    }
+
+    /// P15: SNORM block formats must decode to UNORM bytes —
+    /// a BC5S block with R at -128 and G at +127 reads
+    /// (1, 255, 0, 255), not the raw two's-complement bytes
+    /// (128, 127, 0, 127). R is 1, not 0: bcn_decode clamps
+    /// -128 to -127 (the spec calls -128 undefined), and
+    /// -127 remaps to 1. Alpha is the decoder's SNORM filler
+    /// (127 = opaque) remapped to 255. Same for BC4S (R
+    /// channel only). Fails before the fix, passes after.
+    #[test]
+    fn snorm_block_formats_decode_to_unorm() {
+        // One BC4 sub-block: min -128, max +127, all indices 0
+        // (every texel reads min) or all indices 1 (max).
+        let sub_min: [u8; 8] = [0x80, 0x7f, 0, 0, 0, 0, 0, 0];
+        let sub_max: [u8; 8] = [0x80, 0x7f, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24];
+        // BC5S: R sub-block all-min, G sub-block all-max.
+        let mut bc5_block = Vec::with_capacity(16);
+        bc5_block.extend_from_slice(&sub_min);
+        bc5_block.extend_from_slice(&sub_max);
+        let bc5 = DdsImage::from_bytes(&minimal_bcn_dds(b"BC5S", &bc5_block)).unwrap();
+        assert_eq!(bc5.format, Format::Bc5Snorm);
+        let img = bc5.decode(0).unwrap();
+        assert_eq!((img.width, img.height), (4, 4));
+        for px in img.data.chunks_exact(4) {
+            assert_eq!(px, &[1, 255, 0, 255], "BC5S (-128, +127) -> (1, 255)");
+        }
+        // BC4S: single sub-block all-max -> R 255, rest default.
+        let bc4 = DdsImage::from_bytes(&minimal_bcn_dds(b"BC4S", &sub_max)).unwrap();
+        assert_eq!(bc4.format, Format::Bc4Snorm);
+        let img = bc4.decode(0).unwrap();
+        for px in img.data.chunks_exact(4) {
+            assert_eq!(px, &[255, 0, 0, 255], "BC4S (+127) -> 255");
+        }
     }
 }
