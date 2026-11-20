@@ -1398,3 +1398,55 @@ falling fps both point at the budget); the no-mace run
 (this run accidentally WAS a no-pickup run — and the fps
 still fell, which weakens the pickup-trigger hypothesis
 further, though the death itself is unconfirmed).
+
+## 17. Crash confirmed + new door-destination bug (Dylan 2026-11-20 18:38 EST)
+
+### Crash #4 CONFIRMED
+
+Dylan confirmed the zri1 run died in the Trader — a crash,
+not him closing it. **Fourth silent death today**
+(13:20, 13:26, 14:11 proven lmkd, ~18:15). Same signature,
+same place, cache at 3,934 MB with sys avail at 886 MB at
+the last mem line. No bugreport was requested for this
+one: the kill line will have rotated out of the event log
+by now (~20+ min after the crash), and the pattern already
+establishes the mechanism. **The 1 GiB test is the next
+step per Dylan's standing order.**
+
+### FPS fall confirmed by feel
+
+"The frames in the merchant went down the longer I was in
+it" — matches the log exactly (17.7 → 13.4 → 15.0 → 8.6 →
+6.6). He felt the swap-thrash decline in real time.
+
+### NEW BUG — door destination wrong
+
+"The bottom door put me in the upstairs when I hit it."
+He hit the Trader's ground-floor door and ended up
+upstairs instead of outside. **The v0.4.20 USE fix works
+(it fires) — but the transition lands him in the wrong
+place.**
+
+Notes for the diagnosis:
+- Likely door `0x00070e68` (the exit that refused to fire
+  in v0.4.19) — but the press is NOT in the zri1 log (only
+  jump #1, use #1 inn door, use #2 Trader entry). The
+  bottom-door press happened after +214.4 s and was never
+  flushed before the crash, or it was a later run with no
+  log sent.
+- Mechanism (code, verified by reading): the transition
+  fires with `(door.target, door.spawn)` from the
+  `DoorTrigger` built at cell load (`cell.rs:
+  build_doors`). `spawn = SpawnPoint::from(xtel)` — the
+  XTEL's recorded arrival position + yaw. `target` comes
+  from `resolve_xtel_target` — the PARENT CELL of the
+  XTEL's dest ref decides: interior parent → Interior
+  target by that cell's EDID, anything else → Exterior
+  target centred on the grid cell the XTEL position falls
+  in.
+- Diagnostic probe: `trader_door_probe.rs` (untracked
+  example) dumps the Trader cell's doors as the engine
+  resolves them (target + spawn), the raw XTELs (dest ref,
+  arrival pos/rot), the exterior door `0x00070e69`'s XTEL,
+  marker-like objects in the cell, and the object Z range.
+  Result pending at the time of writing.
