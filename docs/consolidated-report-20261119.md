@@ -1602,3 +1602,32 @@ unverified). Needs the same treatment in ruffle.rs
 (bottom door from the ground floor, upper door from the
 upper floor). No version bump, no APK — the fix rides
 with the next build.
+
+## 20. Phone screenshots — Sven's house + Trader (Dylan 2026-11-20 18:53 EST)
+
+Two phone screenshots, archived in `gameplay/`:
+`phone-svens-house-20261120.jpg`,
+`phone-trader-interior-20261120.jpg`.
+
+**Sven's house** ("Sven and Hilde's House"): renders as a
+real place — thatch roof, beams, hanging garlic braids,
+antler chandelier, table with pots, benches, bed. Sven
+and Hilde both present. **Two known defects visible:**
+(1) **both NPCs' faces are dark** — the black-mask issue
+is now confirmed on Sven and Hilde too, not just the inn
+NPCs; (2) **the fireplace has NO fire** — stone hearth
+with cooking crane, but no flames, no glow. The invisible
+fire is NOT inn-specific: it is a global fire-rendering
+defect (now confirmed in two interiors). Sven's left hand
+reads blue-grey in the shot — single-screenshot
+observation, not a finding.
+
+**Riverwood Trader**: table with bottles/bread/candle,
+bench, chests, tall candelabra, hanging hides, high
+windows showing pane structure with frames (P4's window
+fix visible on the phone). The bear rug reads as a flat
+black shape — possibly correct (black bear hide is
+nearly black in vanilla), not claimed as a defect. The
+room is dim but readable. A wooden door is visible at
+the right edge (one of the two Trader doors; which one
+is not determinable from the shot).
