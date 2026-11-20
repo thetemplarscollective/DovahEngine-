@@ -7,7 +7,7 @@
 //!           [--screenshot PATH] [--frames N] [--size WxH]
 //!           [--screenshot-ui] [--screenshot-stamina N]
 //!           [--camera x,y,z:lx,ly,lz] [--door-open HEXFORMID] [--scripts]
-//!           [--sawmill-time SECS] [--inventory] [--give HEXFORMID,...]
+//!           [--sawmill-time SECS] [--anim-time SECS] [--inventory] [--give HEXFORMID,...]
 //! ```
 //!
 //! Without `--screenshot` it opens a window: WASD to move, mouse to
@@ -115,6 +115,7 @@ mod save;
 /// keyframed performance from its NIF's direct
 /// `NiTransformController` (private — same shape as `mill`).
 mod sawmill;
+mod uvanim;
 pub mod scene;
 mod screenshot;
 mod scripts;
@@ -310,6 +311,13 @@ struct Args {
     /// first 15.37 s, so without this a short render can never
     /// show it mid-spin.
     sawmill_time: Option<f32>,
+    /// Pin the UV-scroll time in screenshots (E1 proof hook):
+    /// seconds of animation time for UV-animated materials
+    /// (the flame atlas scroll), e.g. `2.8` for half a flame
+    /// cycle. Without it the scroll runs on elapsed time, which
+    /// in a short render barely moves (Bevy clamps deltas at
+    /// 250 ms and lavapipe frames are slow).
+    anim_time: Option<f32>,
     /// Open the inventory in the screenshot (M17 proof hook).
     inventory: bool,
     /// Item base form IDs (hex) to seed the inventory with (M17
@@ -487,6 +495,7 @@ fn parse_args() -> Result<Args, String> {
         camera: None,
         door_open: None,
         sawmill_time: None,
+        anim_time: None,
         inventory: false,
         give: Vec::new(),
         drop_test: Vec::new(),
@@ -696,6 +705,13 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "--sawmill-time needs seconds, e.g. 35".to_string())?,
                 );
             }
+            "--anim-time" => {
+                let raw = value(&mut it, "--anim-time")?;
+                args.anim_time = Some(
+                    raw.parse()
+                        .map_err(|_| "--anim-time needs seconds, e.g. 2.8".to_string())?,
+                );
+            }
             "--inventory" => args.inventory = true,
             "--give" => {
                 let raw = value(&mut it, "--give")?;
@@ -774,7 +790,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "dovah-app [--esm PATH] [--data DIR] [--cell EDID | --exterior GX GY] [--screenshot PATH] [--frames N] [--size WxH] [--screenshot-ui] [--screenshot-stamina N] [--ruffle-hud] [--camera x,y,z:lx,ly,lz] [--door-open HEXFORMID] [--sawmill-time SECS] [--scripts] [--inventory] [--give HEXFORMID,...] [--drop-test HEXFORMID,...] [--melee-test N] [--archery-test N] [--archery-speed MPS] [--inventory-tab NAME] [--dialogue] [--pause] [--pause-tab NAME] [--screenshot-loading] [--save-test] [--load-test FILE]"
+                    "dovah-app [--esm PATH] [--data DIR] [--cell EDID | --exterior GX GY] [--screenshot PATH] [--frames N] [--size WxH] [--screenshot-ui] [--screenshot-stamina N] [--ruffle-hud] [--camera x,y,z:lx,ly,lz] [--door-open HEXFORMID] [--sawmill-time SECS] [--anim-time SECS] [--scripts] [--inventory] [--give HEXFORMID,...] [--drop-test HEXFORMID,...] [--melee-test N] [--archery-test N] [--archery-speed MPS] [--inventory-tab NAME] [--dialogue] [--pause] [--pause-tab NAME] [--screenshot-loading] [--save-test] [--load-test FILE]"
                 );
                 std::process::exit(0);
             }
@@ -1120,6 +1136,11 @@ fn run() -> Result<(), String> {
             // still for the first 15.37 s of its performance).
             if let Some(secs) = args.sawmill_time {
                 app.insert_resource(sawmill::SawmillTimeOverride(secs));
+            }
+            // E1: `--anim-time` pins the UV-scroll time for
+            // the render (the flame atlas scroll).
+            if let Some(secs) = args.anim_time {
+                app.insert_resource(uvanim::AnimTimeOverride(secs));
             }
             // Save system: `--save-test` writes a save on the
             // first InGame frame; `--load-test <file>` loads

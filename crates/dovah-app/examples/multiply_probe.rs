@@ -1,11 +1,15 @@
-//! One-off probe: dump the gradient-multiply output for the
-//! real fog textures (FXFogHeavy x GradCobWeb) and print
-//! level-0 stats + a PPM, to decide whether the multiply
-//! itself is broken for real BC3 data or the problem is
-//! downstream (material/mesh/UVs).
+//! One-off probe: dump the palette-remap output for the
+//! real fog textures (FXFogHeavy through GradCobWeb) and print
+//! level-0 stats + a PPM, to compare the plain source against
+//! the remapped one. E1: the multiply model is superseded by
+//! the palette LUT (green channel -> U, alpha -> V); this
+//! probe runs the remap with BOTH flags to exercise it fully.
+//! NOTE: the runtime gates on the shape's effect-shader
+//! palette flags — whether the fog shader carries them is a
+//! question for the gradient-flag sweep, not this probe.
 //!
 //! Usage: cargo run -q -p dovah-app --example multiply_probe
-//! Output: /tmp/multiply_probe.ppm (level 0 of the product)
+//! Output: /tmp/multiply_probe.ppm (level 0 of the remapped image)
 
 use dovah_app::convert;
 use dovah_bsa::BsaArchive;
@@ -44,8 +48,9 @@ fn main() {
     println!("source {} bytes, gradient {} bytes", src.len(), grad.len());
 
     let plain = convert::dds_to_bevy_image(&src).expect("plain source converts");
-    let product = convert::dds_multiply_to_bevy_image(&src, &grad).expect("multiply converts");
-    for (name, image) in [("plain source", plain), ("product", product)] {
+    let product =
+        convert::dds_palette_remap_to_bevy_image(&src, &grad, true, true).expect("remap converts");
+    for (name, image) in [("plain source", plain), ("remapped", product)] {
         let data = image.data.as_ref().unwrap();
         let w = image.width();
         let h = image.height();

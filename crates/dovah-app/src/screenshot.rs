@@ -73,6 +73,11 @@ impl Plugin for ScreenshotPlugin {
                 Update,
                 crate::mill::animate_mill_wheel.run_if(in_state(crate::AppState::InGame)),
             )
+            // UV scroll (uvanim.rs): same split.
+            .add_systems(
+                Update,
+                crate::uvanim::animate_uv_scroll.run_if(in_state(crate::AppState::InGame)),
+            )
             // Sawmill blade (sawmill.rs): same split.
             .add_systems(
                 Update,

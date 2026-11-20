@@ -180,6 +180,10 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
+                crate::uvanim::animate_uv_scroll.run_if(in_state(crate::AppState::InGame)),
+            )
+            .add_systems(
+                Update,
                 crate::sawmill::animate_sawmill_blade.run_if(in_state(crate::AppState::InGame)),
             );
     }

@@ -39,9 +39,8 @@ pub const USER_VERSION_SKYRIM: u32 = 12;
 /// `None` (the default) means no override — effect shaders
 /// resolve to black, the current behaviour. P5 replaces the
 /// no-override path with the authored per-block scale
-/// (`unknown_post_emissive[0]` = `base_color_scale`, proven
-/// from Mudcrab's + OpenMW's BSEffectShaderProperty field
-/// order). Stored as f32 bits in an `AtomicU32` so the CLI
+/// (`emissive_multiple`, proven from Mudcrab's + OpenMW's
+/// BSEffectShaderProperty field order). Stored as f32 bits in an `AtomicU32` so the CLI
 /// flag in dovah-app reaches the parser without threading a
 /// parameter through `meshes()`; `f32::NAN` bits encode
 /// `None`. Set once from dovah-app's `run()` before any NIF
@@ -545,18 +544,33 @@ pub struct EffectShaderPropertyBlock {
     /// Texture clamp mode; low byte 0x03 = WRAP_S_WRAP_T. The
     /// 0xa5 byte seen in both fog blocks is unexplained.
     pub texture_clamp_mode: u32,
-    /// Four floats between the clamp mode and the emissive color
-    /// (values 0.0/0.0/1.0/0.0 in the fog blocks). Unverified.
-    pub unknown_pre_emissive: [f32; 4],
+    /// Edge-on falloff (nif.xml names, verified by the E1 probe
+    /// against the fire NIF): the angles are COSINES of the
+    /// facing angle (pyffi: "at this cosine of angle falloff
+    /// will be equal to Falloff Start Opacity"). Flames:
+    /// 0.1736/0.0872/1.0/0.0 — opaque above NdotV 0.174,
+    /// transparent below 0.087 (the quads fade when viewed
+    /// edge-on so crossed flame cards show no hard edge).
+    /// Fog blocks carry 0.0/0.0/1.0/0.0 (no falloff range).
+    pub falloff_start_angle: f32,
+    pub falloff_stop_angle: f32,
+    pub falloff_start_opacity: f32,
+    pub falloff_stop_opacity: f32,
     /// Emissive color + alpha (Color4 at +20 from the end of the
     /// source-texture string).
     pub emissive: Color4,
-    /// Two floats after the emissive color (0.75/50.0 and
-    /// 0.85/100.0 in the fog blocks). Unverified.
-    pub unknown_post_emissive: [f32; 2],
+    /// Multiplier for the emissive color's RGB part (pyffi's
+    /// `emissive_multiple`; Mudcrab calls it `base_color_scale`).
+    /// Flames: 1.5–1.75. Fog: 0.75/0.85.
+    pub emissive_multiple: f32,
+    /// Soft falloff depth in Skyrim units (10.0 = 0.14 m for
+    /// the flames; 50.0/100.0 for the fog blocks). NOT a
+    /// brightness scale (round-1 open detail #7).
+    pub soft_falloff_depth: f32,
     /// The optional gradient texture (e.g.
-    /// `textures\effects\gradients\GradCobWeb.dds`). Stored, not
-    /// used — Bevy's `StandardMaterial` has one base-color slot.
+    /// `textures\effects\gradients\GradCobWeb.dds`) — nif.xml's
+    /// `greyscale_texture`, a palette LUT for the
+    /// SLSF1_Greyscale_To_PaletteColor/Alpha remap (E1).
     pub gradient_texture: Option<String>,
 }
 
@@ -888,13 +902,15 @@ pub struct TransformInterpolatorBlock {
 /// (the driven node — always the node that owns the controller),
 /// i32 interpolator. Every real controller seen so far carries
 /// flags 0x004c, frequency 1.0, phase 0.0 — except the cooking
-/// pot's two controllers (0x0048). Hypothesis (UNVERIFIED):
-/// bits 1–2 are the cycle type (0 Loop / 1 Reverse / 2 Clamp),
-/// which would make the pot loop (an idle sway) and the blade /
-/// grindstone clamp (play once per use). The engine currently
-/// loops every performance (the provisional trigger); the
-/// furniture-interaction milestone should honor the cycle bits
-/// once a Reverse example confirms the layout.
+/// pot's two controllers (0x0048). The cycle type is the flags'
+/// low 2 bits (nif.xml `CycleType`: 0 Loop, 1 Reverse, 2 Clamp)
+/// — 0x004c and 0x0048 are both Loop, which matches the sawmill
+/// blade spinning forever in vanilla (an earlier hypothesis
+/// said bits 1–2, which would make the blade Clamp — refuted
+/// by the observed behaviour; see `uv_offset_anim`). The engine
+/// currently loops every performance (the provisional trigger);
+/// the furniture-interaction milestone should honor the cycle
+/// bits once a Reverse example confirms the layout.
 #[derive(Debug, Clone)]
 pub struct TransformControllerBlock {
     /// Controller flags (0x004c on every real controller seen).
@@ -1229,6 +1245,16 @@ pub enum Block {
     /// Parsed `NiTransformController` (sawmill): a keyframed
     /// animation attached directly to a node.
     TransformController(TransformControllerBlock),
+    /// Parsed `BSEffectShaderPropertyFloatController` /
+    /// `BSLightingShaderPropertyFloatController` (E1): a
+    /// keyframed float animation attached to a shader property
+    /// (the flame V-offset scroll).
+    ShaderFloatController(ShaderFloatControllerBlock),
+    /// Parsed `NiFloatInterpolator` (E1): the bridge from a
+    /// shader float controller to its `NiFloatData`.
+    FloatInterpolator(FloatInterpolatorBlock),
+    /// Parsed `NiFloatData` (E1): a keyframed float curve.
+    FloatData(FloatDataBlock),
     /// Parsed `bhkCollisionObject`: node -> rigid body link.
     CollisionObject(CollisionObjectBlock),
     /// Parsed `bhkRigidBody` / `bhkRigidBodyT`.
@@ -1297,6 +1323,15 @@ impl Block {
             Block::ControllerSequence(_) => "NiControllerSequence",
             Block::TransformInterpolator(_) => "NiTransformInterpolator",
             Block::TransformController(_) => "NiTransformController",
+            Block::ShaderFloatController(c) => {
+                if c.lighting {
+                    "BSLightingShaderPropertyFloatController"
+                } else {
+                    "BSEffectShaderPropertyFloatController"
+                }
+            }
+            Block::FloatInterpolator(_) => "NiFloatInterpolator",
+            Block::FloatData(_) => "NiFloatData",
             Block::CollisionObject(_) => "bhkCollisionObject",
             // A T body always carries its transform (a bad quat
             // degrades the whole block to Unknown at parse time),
@@ -1392,6 +1427,217 @@ pub struct ShaderMaterial {
     pub specular_color: Color3,
     /// Specular strength multiplier.
     pub specular_strength: f32,
+}
+
+/// A shape's `BSEffectShaderProperty` material metadata (E1):
+/// the palette-remap flags, the emissive color + multiple, and
+/// the falloff parameters. `None` when the shape has no effect
+/// shader — the parallel of [`ShaderMaterial`] for unlit
+/// effect-shader shapes (fog, water sheets, glows, flames).
+#[derive(Debug, Clone, Copy)]
+pub struct EffectShaderMaterial {
+    pub shader_flags_1: u32,
+    pub shader_flags_2: u32,
+    /// Emissive color + alpha (the shader's `emissive`).
+    pub emissive: Color4,
+    /// Multiplier for the emissive color's RGB part.
+    pub emissive_multiple: f32,
+    /// Soft falloff depth in Skyrim units.
+    pub soft_falloff_depth: f32,
+    /// Edge-on falloff: cosines of the facing angle + the
+    /// opacities at those angles.
+    pub falloff_start_angle: f32,
+    pub falloff_stop_angle: f32,
+    pub falloff_start_opacity: f32,
+    pub falloff_stop_opacity: f32,
+}
+
+impl EffectShaderMaterial {
+    /// SLSF1 bit 4: the greyscale (gradient) texture remaps the
+    /// source's green channel to a palette COLOR.
+    pub fn palette_color(&self) -> bool {
+        self.shader_flags_1 & 0x10 != 0
+    }
+
+    /// SLSF1 bit 5: the greyscale texture remaps the source's
+    /// green channel to a palette ALPHA.
+    pub fn palette_alpha(&self) -> bool {
+        self.shader_flags_1 & 0x20 != 0
+    }
+
+    /// SLSF1 bit 6: the shader uses the falloff values.
+    pub fn use_falloff(&self) -> bool {
+        self.shader_flags_1 & 0x40 != 0
+    }
+}
+
+/// A V-offset UV animation for one shape (E1): a
+/// `BSEffectShaderPropertyFloatController` (or the lighting
+/// variant) driving the shader's V offset through `NiFloatData`
+/// keys. This is how vanilla Skyrim animates its flames — the
+/// fire NIF's two flame shapes scroll the 8-frame
+/// `FXFireAtlas04` atlas vertically, 0→1 over 5.6667 s and
+/// 4.2667 s respectively, looping, out of phase.
+///
+/// Key times are relative to the cycle start (`start_time`
+/// subtracted at resolve time); the cycle is `[0, duration]`.
+/// Only VOffset is consumed — UOffset/UScale/VScale controllers
+/// exist in the data but no flame shape uses them (follow-up).
+#[derive(Debug, Clone)]
+pub struct UvOffsetAnim {
+    /// (time, V offset) keys, times relative to the cycle start.
+    pub keys: Vec<FloatKey>,
+    /// Cycle length in seconds (`stop_time - start_time`).
+    pub duration: f32,
+    /// True when the controller loops (cycle bits == Loop).
+    pub looped: bool,
+    /// Playback speed multiplier (1.0 on every observed
+    /// controller).
+    pub frequency: f32,
+    /// Phase offset in seconds (0.0 on every observed
+    /// controller).
+    pub phase: f32,
+}
+
+impl UvOffsetAnim {
+    /// The V offset at `t` seconds of app time: frequency/phase
+    /// applied, then wrapped (looping) or clamped to the cycle,
+    /// then LINEAR between keys. Linear is faithful for the
+    /// observed data, not an approximation: the flame keys are
+    /// quadratic with tangents ±1.0, and NIF tangents are
+    /// pre-scaled by the segment duration (see [`FloatKey`]) —
+    /// m·dt = 1.0 over a 0→1 span is exactly linear. Full
+    /// Hermite is a follow-up if a multi-key float animation
+    /// with non-trivial tangents appears.
+    pub fn eval(&self, t: f32) -> f32 {
+        if self.keys.is_empty() {
+            return 0.0;
+        }
+        if self.keys.len() == 1 {
+            return self.keys[0].value;
+        }
+        let mut t = t * self.frequency + self.phase;
+        if self.looped {
+            if self.duration > 0.0 {
+                t = t.rem_euclid(self.duration);
+            }
+        } else if t > self.duration {
+            t = self.duration;
+        }
+        if t <= self.keys[0].time {
+            return self.keys[0].value;
+        }
+        for w in self.keys.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if t <= b.time {
+                let span = b.time - a.time;
+                if span <= 0.0 {
+                    return b.value;
+                }
+                let f = (t - a.time) / span;
+                return a.value + (b.value - a.value) * f;
+            }
+        }
+        self.keys.last().map(|k| k.value).unwrap_or(0.0)
+    }
+
+    /// A hash of the whole animation (duration, loop flag,
+    /// frequency, phase, key times + values) for the renderer's
+    /// material cache key: two materials differing only in
+    /// their scroll must not share one material asset. The
+    /// hash is per-process (`DefaultHasher`) — the cache is
+    /// in-memory and per-run, so that is fine.
+    pub fn cache_bits(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.duration.to_bits().hash(&mut h);
+        self.looped.hash(&mut h);
+        self.frequency.to_bits().hash(&mut h);
+        self.phase.to_bits().hash(&mut h);
+        for k in &self.keys {
+            k.time.to_bits().hash(&mut h);
+            k.value.to_bits().hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+/// A parsed `BSEffectShaderPropertyFloatController` /
+/// `BSLightingShaderPropertyFloatController` block (E1): a
+/// keyframed float animation attached to a SHADER PROPERTY
+/// (not a node) — the target is the shader block index. The
+/// fire NIF's flame controllers drive VOffset (variable 8 for
+/// effect shaders, 22 for lighting shaders) through
+/// `NiFloatData` keys.
+///
+/// SE layout (34 bytes, proven byte-exact on all four shader
+/// controllers in
+/// `meshes\\Clutter\\WoodFires\\FireplaceWood01Burning.nif` by
+/// the `e1_flipbook_probe`): the `NiSingleInterpController`
+/// base (i32 next, u16 flags, f32 frequency/phase/start/stop,
+/// i32 target, i32 interpolator — 30 bytes) plus a trailing
+/// u32 controlled-variable id. The controlled-variable enums
+/// are nif.xml's `EffectShaderControlledVariable`
+/// (0 EmissiveMultiple, 5 AlphaTransparency, 6 UOffset, 7
+/// UScale, 8 VOffset, 9 VScale) and
+/// `LightingShaderControlledFloat` (20 UOffset, 21 UScale, 22
+/// VOffset, 23 VScale, ...).
+#[derive(Debug, Clone)]
+pub struct ShaderFloatControllerBlock {
+    /// True for `BSLightingShaderPropertyFloatController`,
+    /// false for `BSEffectShaderPropertyFloatController`
+    /// (the controlled-variable enums differ).
+    pub lighting: bool,
+    /// Controller flags (0x0048 on every shader controller
+    /// seen). The cycle type is the low 2 bits (0 Loop, 1
+    /// Reverse, 2 Clamp — nif.xml `CycleType`).
+    pub flags: u16,
+    /// Playback speed multiplier (1.0 on every real controller).
+    pub frequency: f32,
+    /// Phase offset in seconds (0.0 on every real controller).
+    pub phase: f32,
+    /// First key time in seconds.
+    pub start_time: f32,
+    /// Last key time in seconds.
+    pub stop_time: f32,
+    /// Block index of the driven shader property.
+    pub target: i32,
+    /// Block index of the `NiFloatInterpolator` that holds the
+    /// `NiFloatData` ref.
+    pub interpolator: i32,
+    /// Which float variable this controller animates (8 =
+    /// VOffset for effect shaders, 22 for lighting shaders).
+    pub controlled_variable: u32,
+}
+
+/// A parsed `NiFloatInterpolator` block (E1): the bridge from a
+/// shader float controller to its `NiFloatData`. 8 bytes: the
+/// current value (f32, -FLT_MAX "unset" when the data drives
+/// it) + the i32 data ref.
+#[derive(Debug, Clone)]
+pub struct FloatInterpolatorBlock {
+    /// Current value (the "unset" sentinel -FLT_MAX when the
+    /// data drives the value — only the data ref is kept).
+    pub value: f32,
+    /// Block index of the `NiFloatData` holding the keys.
+    pub data: i32,
+}
+
+/// A parsed `NiFloatData` block (E1): a keyframed float curve.
+/// Layout: u32 num keys, u32 interpolation type (0 constant, 1
+/// linear, 2 quadratic), then the keys — the same group layout
+/// as `NiTransformData`'s float groups (see
+/// `parse_float_key_group`). Proven byte-exact on the fire
+/// NIF's three float-data blocks (2-key quadratic 40 B, 2-key
+/// linear 24 B) by the `e1_flipbook_probe`.
+#[derive(Debug, Clone)]
+pub struct FloatDataBlock {
+    /// The keys (time, value, tangents — tangents 0.0 for
+    /// constant/linear keys).
+    pub keys: Vec<FloatKey>,
+    /// Interpolation type of the key group.
+    pub key_type: KeyInterpolation,
 }
 
 /// A shape's transform (translation, rotation, uniform scale).
@@ -1745,6 +1991,26 @@ pub struct Mesh {
     /// (roughness 0.9, reflectance 0.5). Effect shaders
     /// (`unlit`) never carry this.
     pub shader_material: Option<ShaderMaterial>,
+    /// The shape's `BSEffectShaderProperty` material metadata
+    /// (E1): palette-remap flags, emissive color + multiple,
+    /// falloff parameters. `None` when the shape has no effect
+    /// shader. The renderer uses the palette flags to gate the
+    /// gradient LUT remap (vanilla ignores the gradient without
+    /// them).
+    pub effect_shader: Option<EffectShaderMaterial>,
+    /// The shape's static UV offset/scale from its shader
+    /// property (effect or lighting). [0,0]/[1,1] when the
+    /// shape has no shader or the shader carries none. The
+    /// renderer applies these ONLY on UV-animated materials
+    /// (added to the animated V offset) — the general
+    /// static-UV application is a follow-up.
+    pub uv_offset: Vec2,
+    pub uv_scale: Vec2,
+    /// A V-offset UV animation for this shape (E1): a shader
+    /// float controller driving the shader's V offset through
+    /// `NiFloatData` keys (the flame atlas scroll). `None`
+    /// when no VOffset controller targets the shape's shader.
+    pub uv_offset_anim: Option<UvOffsetAnim>,
     /// Bounding sphere (center, radius) from the geometry data.
     pub bounding_sphere: Option<(Vec3, f32)>,
     /// True when the geometry was reconstructed from the shape's
@@ -2853,6 +3119,105 @@ impl NifFile {
         })
     }
 
+    /// Resolve a shape's shader property to its effect-shader
+    /// material metadata (E1). `None` when the property is
+    /// missing or not a `BSEffectShaderProperty`.
+    fn effect_shader_material(&self, shader_index: i32) -> Option<EffectShaderMaterial> {
+        let Block::EffectShaderProperty(prop) = self.block(shader_index)? else {
+            return None;
+        };
+        Some(EffectShaderMaterial {
+            shader_flags_1: prop.shader_flags_1,
+            shader_flags_2: prop.shader_flags_2,
+            emissive: prop.emissive,
+            emissive_multiple: prop.emissive_multiple,
+            soft_falloff_depth: prop.soft_falloff_depth,
+            falloff_start_angle: prop.falloff_start_angle,
+            falloff_stop_angle: prop.falloff_stop_angle,
+            falloff_start_opacity: prop.falloff_start_opacity,
+            falloff_stop_opacity: prop.falloff_stop_opacity,
+        })
+    }
+
+    /// The shape's static UV offset/scale from its shader
+    /// property (effect or lighting). ([0,0], [1,1]) when the
+    /// property is missing or carries none.
+    fn shader_uv_transform(&self, shader_index: i32) -> (Vec2, Vec2) {
+        match self.block(shader_index) {
+            Some(Block::EffectShaderProperty(prop)) => (prop.uv_offset, prop.uv_scale),
+            Some(Block::LightingShaderProperty(prop)) => (prop.uv_offset, prop.uv_scale),
+            _ => ([0.0, 0.0], [1.0, 1.0]),
+        }
+    }
+
+    /// Resolve a shape's shader property to its V-offset UV
+    /// animation (E1): the first shader float controller
+    /// targeting this shader whose controlled variable is
+    /// VOffset (8 for effect shaders, 22 for lighting
+    /// shaders), with its interpolator → float-data chain
+    /// resolved. `None` when no VOffset controller targets
+    /// the shader, the chain doesn't resolve, or the data is
+    /// degenerate (fewer than 2 keys, or a non-positive
+    /// duration — a 1-key or 0-length "animation" is static).
+    ///
+    /// The cycle type is the controller flags' low 2 bits
+    /// (nif.xml `CycleType`: 0 Loop, 1 Reverse, 2 Clamp) — the
+    /// flame controllers (0x0048) loop. Note this corrects the
+    /// hypothesis in `TransformControllerBlock`'s doc comment
+    /// (bits 1–2): under bits 1–2 the sawmill blade (0x004c)
+    /// would be Clamp, but the blade spins forever in vanilla;
+    /// under bits 0–1 it is Loop, consistent with every
+    /// observed behaviour.
+    fn uv_offset_anim(&self, shader_index: i32) -> Option<UvOffsetAnim> {
+        if shader_index < 0 {
+            return None;
+        }
+        for block in &self.blocks {
+            let Block::ShaderFloatController(ctl) = block else {
+                continue;
+            };
+            if ctl.target != shader_index {
+                continue;
+            }
+            let voffset = if ctl.lighting { 22 } else { 8 };
+            if ctl.controlled_variable != voffset {
+                continue;
+            }
+            let Some(Block::FloatInterpolator(interp)) = self.block(ctl.interpolator) else {
+                continue;
+            };
+            let Some(Block::FloatData(data)) = self.block(interp.data) else {
+                continue;
+            };
+            if data.keys.len() < 2 {
+                continue;
+            }
+            let duration = ctl.stop_time - ctl.start_time;
+            if duration <= 0.0 {
+                continue;
+            }
+            // Normalize key times to the cycle start.
+            let keys = data
+                .keys
+                .iter()
+                .map(|k| FloatKey {
+                    time: k.time - ctl.start_time,
+                    value: k.value,
+                    fwd_tangent: k.fwd_tangent,
+                    bwd_tangent: k.bwd_tangent,
+                })
+                .collect();
+            return Some(UvOffsetAnim {
+                keys,
+                duration,
+                looped: ctl.flags & 0x0003 == 0,
+                frequency: ctl.frequency,
+                phase: ctl.phase,
+            });
+        }
+        None
+    }
+
     fn mesh_from_geometry(
         &self,
         geometry: &Geometry,
@@ -2885,6 +3250,7 @@ impl NifFile {
             rotation: geometry.av.rotation,
             scale: geometry.av.scale,
         };
+        let (uv_offset, uv_scale) = self.shader_uv_transform(geometry.shader_property);
         Some(Mesh {
             name: geometry.av.net.name.clone(),
             vertices: data.vertices.clone(),
@@ -2902,6 +3268,10 @@ impl NifFile {
             unlit: self.is_effect_shader(geometry.shader_property),
             emissive: self.shader_emissive(geometry.shader_property),
             shader_material: self.shader_material(geometry.shader_property),
+            effect_shader: self.effect_shader_material(geometry.shader_property),
+            uv_offset,
+            uv_scale,
+            uv_offset_anim: self.uv_offset_anim(geometry.shader_property),
             bounding_sphere: Some(data.bounding_sphere),
             skinned: false,
             parent_node: parent_name.to_string(),
@@ -2955,6 +3325,7 @@ impl NifFile {
             rotation: shape.av.rotation,
             scale: shape.av.scale,
         };
+        let (uv_offset, uv_scale) = self.shader_uv_transform(shape.shader_property);
         Mesh {
             name: shape.av.net.name.clone(),
             vertices,
@@ -2972,6 +3343,10 @@ impl NifFile {
             unlit: self.is_effect_shader(shape.shader_property),
             emissive: self.shader_emissive(shape.shader_property),
             shader_material: self.shader_material(shape.shader_property),
+            effect_shader: self.effect_shader_material(shape.shader_property),
+            uv_offset,
+            uv_scale,
+            uv_offset_anim: self.uv_offset_anim(shape.shader_property),
             bounding_sphere: Some(shape.bounding_sphere),
             skinned: false,
             parent_node: parent_name.to_string(),
@@ -3102,6 +3477,7 @@ impl NifFile {
             rotation: shape.av.rotation,
             scale: shape.av.scale,
         };
+        let (uv_offset, uv_scale) = self.shader_uv_transform(shape.shader_property);
         Some(Mesh {
             name: shape.av.net.name.clone(),
             vertices,
@@ -3119,6 +3495,10 @@ impl NifFile {
             unlit: self.is_effect_shader(shape.shader_property),
             emissive: self.shader_emissive(shape.shader_property),
             shader_material: self.shader_material(shape.shader_property),
+            effect_shader: self.effect_shader_material(shape.shader_property),
+            uv_offset,
+            uv_scale,
+            uv_offset_anim: self.uv_offset_anim(shape.shader_property),
             bounding_sphere: Some(shape.bounding_sphere),
             skinned: true,
             parent_node: parent_name.to_string(),
@@ -4170,6 +4550,37 @@ fn parse_block(
             .unwrap_or(Block::Unknown {
                 type_name: type_name.to_string(),
             }),
+        // Shader float controllers (E1): keyframed float
+        // animations attached to shader properties (the flame
+        // V-offset scroll). Same degrade-to-Unknown rule —
+        // animation data is never load-bearing for rendering.
+        "BSEffectShaderPropertyFloatController" => {
+            parse_shader_float_controller(&mut reader, false)
+                .map(Block::ShaderFloatController)
+                .unwrap_or(Block::Unknown {
+                    type_name: type_name.to_string(),
+                })
+        }
+        "BSLightingShaderPropertyFloatController" => {
+            parse_shader_float_controller(&mut reader, true)
+                .map(Block::ShaderFloatController)
+                .unwrap_or(Block::Unknown {
+                    type_name: type_name.to_string(),
+                })
+        }
+        // NiFloatInterpolator / NiFloatData (E1): the bridge
+        // and the keys behind a shader float controller. Same
+        // degrade-to-Unknown rule.
+        "NiFloatInterpolator" => parse_float_interpolator(&mut reader)
+            .map(Block::FloatInterpolator)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiFloatData" => parse_float_data(&mut reader)
+            .map(Block::FloatData)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
         // Havok collision (per-object collision milestone): every
         // arm degrades to Unknown on a parse failure — collision
         // is never load-bearing for rendering, and a layout this
@@ -4528,6 +4939,73 @@ fn parse_transform_controller(reader: &mut Reader) -> Result<TransformController
         target,
         interpolator,
     })
+}
+
+/// Parse a `BSEffectShaderPropertyFloatController` /
+/// `BSLightingShaderPropertyFloatController` (E1): the
+/// `NiSingleInterpController` base (30 bytes, same as
+/// `NiTransformController`) plus a trailing u32
+/// controlled-variable id — 34 bytes exactly. Proven
+/// byte-exact on all four shader controllers in the fire NIF
+/// (`e1_flipbook_probe` Part B). Trailing bytes mean the
+/// layout drifted; the block degrades to Unknown.
+fn parse_shader_float_controller(
+    reader: &mut Reader,
+    lighting: bool,
+) -> Result<ShaderFloatControllerBlock> {
+    let _next = reader.i32("controller next")?;
+    let flags = reader.u16("controller flags")?;
+    let frequency = reader.f32("controller frequency")?;
+    let phase = reader.f32("controller phase")?;
+    let start_time = reader.f32("controller start")?;
+    let stop_time = reader.f32("controller stop")?;
+    let target = reader.i32("controller target")?;
+    let interpolator = reader.i32("controller interpolator")?;
+    let controlled_variable = reader.u32("controlled variable")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "shader float controller has trailing bytes",
+        ));
+    }
+    Ok(ShaderFloatControllerBlock {
+        lighting,
+        flags,
+        frequency,
+        phase,
+        start_time,
+        stop_time,
+        target,
+        interpolator,
+        controlled_variable,
+    })
+}
+
+/// Parse a `NiFloatInterpolator` block (E1): 8 bytes — the
+/// current value f32 (the -FLT_MAX "unset" sentinel when the
+/// data drives it) + the i32 data ref. Proven 8/8 on the fire
+/// NIF's interpolators by the `e1_flipbook_probe`.
+fn parse_float_interpolator(reader: &mut Reader) -> Result<FloatInterpolatorBlock> {
+    let value = reader.f32("interpolator value")?;
+    let data = reader.i32("interpolator data ref")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiFloatInterpolator has trailing bytes",
+        ));
+    }
+    Ok(FloatInterpolatorBlock { value, data })
+}
+
+/// Parse a `NiFloatData` block (E1): the key group
+/// (`parse_float_key_group` — num keys, interpolation type,
+/// keys) with an exact-consumption check. Proven byte-exact
+/// on the fire NIF's float-data blocks (2-key quadratic 40 B,
+/// 2-key linear 24 B) by the `e1_flipbook_probe`.
+fn parse_float_data(reader: &mut Reader) -> Result<FloatDataBlock> {
+    let (keys, key_type) = parse_float_key_group(reader)?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData("NiFloatData has trailing bytes"));
+    }
+    Ok(FloatDataBlock { keys, key_type })
 }
 
 /// Parse a `NiSkinInstance` / `BSDismemberSkinInstance` (Skyrim SE
@@ -5361,12 +5839,13 @@ fn parse_alpha_property(reader: &mut Reader, strings: &[String]) -> Result<Alpha
 /// `meshes/effects/fxwaterfallskirttallfront.nif` blocks [4] (160
 /// B, gradient texture present) and [22] (125 B, trailing f32
 /// 0.0 instead): `NiObjectNET` (no shader-type prefix), flags 1/2,
-/// UV offset/scale, source texture, u32 clamp mode, 4 unknown
-/// floats, emissive Color4, 2 unknown floats, then optionally a
-/// second sized string. The second string is read ONLY when its
-/// length exactly fills the remaining block bytes — a trailing
-/// float (block [22]'s 0.0) parses as an empty string, and a
-/// foreign tail is left unread rather than failing the parse.
+/// UV offset/scale, source texture, u32 clamp mode, 4 falloff
+/// floats, emissive Color4, emissive multiple + soft falloff
+/// depth, then optionally a second sized string. The second string
+/// is read ONLY when its length exactly fills the remaining block
+/// bytes — a trailing float (block [22]'s 0.0) parses as an empty
+/// string, and a foreign tail is left unread rather than failing
+/// the parse.
 fn parse_effect_shader_property(
     reader: &mut Reader,
     strings: &[String],
@@ -5378,17 +5857,13 @@ fn parse_effect_shader_property(
     let uv_scale = reader.vec2("UV scale")?;
     let source_texture = reader.sized_string("source texture")?;
     let texture_clamp_mode = reader.u32("texture clamp mode")?;
-    let unknown_pre_emissive = [
-        reader.f32("unknown pre-emissive 0")?,
-        reader.f32("unknown pre-emissive 1")?,
-        reader.f32("unknown pre-emissive 2")?,
-        reader.f32("unknown pre-emissive 3")?,
-    ];
+    let falloff_start_angle = reader.f32("falloff start angle")?;
+    let falloff_stop_angle = reader.f32("falloff stop angle")?;
+    let falloff_start_opacity = reader.f32("falloff start opacity")?;
+    let falloff_stop_opacity = reader.f32("falloff stop opacity")?;
     let emissive = reader.vec4("emissive color")?;
-    let unknown_post_emissive = [
-        reader.f32("unknown post-emissive 0")?,
-        reader.f32("unknown post-emissive 1")?,
-    ];
+    let emissive_multiple = reader.f32("emissive multiple")?;
+    let soft_falloff_depth = reader.f32("soft falloff depth")?;
     // Optional gradient texture: present only when a sized string
     // of exactly the remaining length follows. Peek the length
     // without consuming — a foreign tail must not fail the parse.
@@ -5411,9 +5886,13 @@ fn parse_effect_shader_property(
         uv_scale,
         source_texture,
         texture_clamp_mode,
-        unknown_pre_emissive,
+        falloff_start_angle,
+        falloff_stop_angle,
+        falloff_start_opacity,
+        falloff_stop_opacity,
         emissive,
-        unknown_post_emissive,
+        emissive_multiple,
+        soft_falloff_depth,
         gradient_texture,
     })
 }
@@ -6062,6 +6541,488 @@ mod tests {
     }
 
     #[test]
+    fn shader_float_controller_parses() {
+        // The fire NIF's real Flames:0 controller
+        // (FireplaceWood01Burning.nif block [28], 34 bytes):
+        // next -1, flags 0x0048, frequency 1.0, phase 0.0,
+        // start 0.0, stop 5.666667 s, target 27 (Flames:0's
+        // effect shader), interpolator 29, controlled variable
+        // 8 = VOffset.
+        let mut bytes = Vec::new();
+        push_i32(&mut bytes, -1);
+        push_u16(&mut bytes, 0x0048);
+        push_f32(&mut bytes, 1.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 5.666667);
+        push_i32(&mut bytes, 27);
+        push_i32(&mut bytes, 29);
+        push_u32(&mut bytes, 8);
+        assert_eq!(bytes.len(), 34);
+        let block = parse_block(
+            "BSEffectShaderPropertyFloatController",
+            &bytes,
+            &[],
+            BS_VERSION_SKYRIM_SE,
+        )
+        .unwrap();
+        let Block::ShaderFloatController(ctl) = block else {
+            panic!("expected ShaderFloatController");
+        };
+        assert!(!ctl.lighting);
+        assert_eq!(ctl.flags, 0x0048);
+        assert_eq!(ctl.frequency, 1.0);
+        assert_eq!(ctl.phase, 0.0);
+        assert_eq!(ctl.start_time, 0.0);
+        assert!((ctl.stop_time - 5.666667).abs() < 1e-5);
+        assert_eq!(ctl.target, 27);
+        assert_eq!(ctl.interpolator, 29);
+        assert_eq!(ctl.controlled_variable, 8);
+        assert_eq!(ctl.flags & 0x0003, 0, "cycle bits: Loop");
+
+        // The Plane03 controller (block [63]): the LIGHTING
+        // variant, variable 22 = VOffset, stop 2.6666667 s.
+        let mut bytes = Vec::new();
+        push_i32(&mut bytes, -1);
+        push_u16(&mut bytes, 0x0048);
+        push_f32(&mut bytes, 1.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 2.6666667);
+        push_i32(&mut bytes, 62);
+        push_i32(&mut bytes, 64);
+        push_u32(&mut bytes, 22);
+        let block = parse_block(
+            "BSLightingShaderPropertyFloatController",
+            &bytes,
+            &[],
+            BS_VERSION_SKYRIM_SE,
+        )
+        .unwrap();
+        let Block::ShaderFloatController(ctl) = block else {
+            panic!("expected ShaderFloatController");
+        };
+        assert!(ctl.lighting);
+        assert_eq!(ctl.controlled_variable, 22);
+        assert!((ctl.stop_time - 2.6666667).abs() < 1e-5);
+
+        // One extra byte: trailing bytes degrade to Unknown.
+        bytes.push(0);
+        let block = parse_block(
+            "BSLightingShaderPropertyFloatController",
+            &bytes,
+            &[],
+            BS_VERSION_SKYRIM_SE,
+        )
+        .unwrap();
+        assert!(matches!(block, Block::Unknown { .. }));
+    }
+
+    #[test]
+    fn float_interpolator_parses() {
+        // The fire NIF's real Flames:0 interpolator (block
+        // [29], 8 bytes): value -FLT_MAX (the "unset"
+        // sentinel — the data drives it), data ref 30.
+        let mut bytes = Vec::new();
+        push_f32(&mut bytes, f32::MIN);
+        push_i32(&mut bytes, 30);
+        assert_eq!(bytes.len(), 8);
+        let block = parse_block("NiFloatInterpolator", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        let Block::FloatInterpolator(interp) = block else {
+            panic!("expected FloatInterpolator");
+        };
+        assert_eq!(interp.value, f32::MIN);
+        assert_eq!(interp.data, 30);
+        // One extra byte: trailing bytes degrade to Unknown.
+        bytes.push(0);
+        let block = parse_block("NiFloatInterpolator", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        assert!(matches!(block, Block::Unknown { .. }));
+    }
+
+    #[test]
+    fn float_data_parses_quadratic_and_linear() {
+        // The fire NIF's real Flames:0 data (block [30], 40
+        // bytes): 2 quadratic keys, (0, 0) with tangents
+        // bwd 0 / fwd 1 and (5.6667, 1) with bwd 1 / fwd 0 —
+        // file order is backward tangent FIRST.
+        let mut bytes = Vec::new();
+        push_u32(&mut bytes, 2);
+        push_u32(&mut bytes, 2);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 1.0);
+        push_f32(&mut bytes, 5.666667);
+        push_f32(&mut bytes, 1.0);
+        push_f32(&mut bytes, 1.0);
+        push_f32(&mut bytes, 0.0);
+        assert_eq!(bytes.len(), 40);
+        let block = parse_block("NiFloatData", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        let Block::FloatData(data) = block else {
+            panic!("expected FloatData");
+        };
+        assert!(matches!(data.key_type, KeyInterpolation::Quadratic));
+        assert_eq!(data.keys.len(), 2);
+        assert_eq!(data.keys[0].time, 0.0);
+        assert_eq!(data.keys[0].value, 0.0);
+        assert_eq!(data.keys[0].bwd_tangent, 0.0);
+        assert_eq!(data.keys[0].fwd_tangent, 1.0);
+        assert!((data.keys[1].time - 5.666667).abs() < 1e-5);
+        assert_eq!(data.keys[1].value, 1.0);
+        assert_eq!(data.keys[1].bwd_tangent, 1.0);
+        assert_eq!(data.keys[1].fwd_tangent, 0.0);
+
+        // The Plane03 data (block [65], 24 bytes): 2 LINEAR
+        // keys, 0 -> 1 over 2.6667 s.
+        let mut bytes = Vec::new();
+        push_u32(&mut bytes, 2);
+        push_u32(&mut bytes, 1);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 2.666667);
+        push_f32(&mut bytes, 1.0);
+        assert_eq!(bytes.len(), 24);
+        let block = parse_block("NiFloatData", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        let Block::FloatData(data) = block else {
+            panic!("expected FloatData");
+        };
+        assert!(matches!(data.key_type, KeyInterpolation::Linear));
+        assert_eq!(data.keys.len(), 2);
+
+        // Unknown interpolation type degrades to Unknown.
+        let mut bytes = Vec::new();
+        push_u32(&mut bytes, 1);
+        push_u32(&mut bytes, 7);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        let block = parse_block("NiFloatData", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        assert!(matches!(block, Block::Unknown { .. }));
+
+        // Trailing bytes degrade to Unknown.
+        let mut bytes = Vec::new();
+        push_u32(&mut bytes, 2);
+        push_u32(&mut bytes, 1);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 2.666667);
+        push_f32(&mut bytes, 1.0);
+        bytes.push(0);
+        let block = parse_block("NiFloatData", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        assert!(matches!(block, Block::Unknown { .. }));
+    }
+
+    #[test]
+    fn uv_offset_anim_eval_loops_and_clamps() {
+        let flame_keys = || {
+            vec![
+                FloatKey {
+                    time: 0.0,
+                    value: 0.0,
+                    fwd_tangent: 1.0,
+                    bwd_tangent: 0.0,
+                },
+                FloatKey {
+                    time: 5.666667,
+                    value: 1.0,
+                    fwd_tangent: 0.0,
+                    bwd_tangent: 1.0,
+                },
+            ]
+        };
+        let looped = UvOffsetAnim {
+            keys: flame_keys(),
+            duration: 5.666667,
+            looped: true,
+            frequency: 1.0,
+            phase: 0.0,
+        };
+        assert_eq!(looped.eval(0.0), 0.0);
+        assert!((looped.eval(2.8333335) - 0.5).abs() < 1e-4);
+        // One full cycle wraps to the start.
+        assert!((looped.eval(5.666667) - 0.0).abs() < 1e-4);
+        // 8.5 s = 2.8333 s into the second cycle.
+        assert!((looped.eval(8.5) - 0.5).abs() < 1e-3);
+        // 100 s = 3.6661 s into a cycle (100 mod 5.666667).
+        assert!((looped.eval(100.0) - 0.647).abs() < 1e-3);
+        // The tangents are NOT applied (linear between keys) —
+        // the flame's m*dt = 1.0 tangents ARE linear.
+        assert!((looped.eval(1.4166667) - 0.25).abs() < 1e-4);
+
+        // Clamped: holds the last value past the end.
+        let clamped = UvOffsetAnim {
+            keys: flame_keys(),
+            duration: 5.666667,
+            looped: false,
+            frequency: 1.0,
+            phase: 0.0,
+        };
+        assert_eq!(clamped.eval(10.0), 1.0);
+        assert_eq!(clamped.eval(-1.0), 0.0);
+
+        // Frequency doubles the playback speed; phase shifts it.
+        let fast = UvOffsetAnim {
+            keys: flame_keys(),
+            duration: 5.666667,
+            looped: true,
+            frequency: 2.0,
+            phase: 0.0,
+        };
+        assert!((fast.eval(1.4166667) - 0.5).abs() < 1e-4);
+        let phased = UvOffsetAnim {
+            keys: flame_keys(),
+            duration: 5.666667,
+            looped: true,
+            frequency: 1.0,
+            phase: 1.0,
+        };
+        assert!((phased.eval(1.8333335) - 0.5).abs() < 1e-4);
+
+        // cache_bits: identical anims hash identically, a
+        // different duration hashes differently.
+        let twin = UvOffsetAnim {
+            keys: flame_keys(),
+            duration: 5.666667,
+            looped: true,
+            frequency: 1.0,
+            phase: 0.0,
+        };
+        assert_eq!(looped.cache_bits(), twin.cache_bits());
+        let other = UvOffsetAnim {
+            keys: flame_keys(),
+            duration: 4.266667,
+            looped: true,
+            frequency: 1.0,
+            phase: 0.0,
+        };
+        assert_ne!(looped.cache_bits(), other.cache_bits());
+    }
+
+    /// The fire NIF's Flames:0 shader + controller chain as a
+    /// hand-built `NifFile`: [0] effect shader, [1] VOffset
+    /// controller (target 0), [2] float interpolator, [3]
+    /// float data (the real 5.6667 s flame keys).
+    fn flame_anim_nif() -> NifFile {
+        let shader = Block::EffectShaderProperty(EffectShaderPropertyBlock {
+            net: ObjectNet {
+                name: "Flames:0".to_string(),
+                extra_data: Vec::new(),
+                controller: -1,
+            },
+            shader_flags_1: 0xc0000078,
+            shader_flags_2: 0,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            source_texture: "textures\\effects\\FXFireAtlas04.dds".to_string(),
+            texture_clamp_mode: 0x0000ff03,
+            falloff_start_angle: 0.17364822,
+            falloff_stop_angle: 0.087155804,
+            falloff_start_opacity: 1.0,
+            falloff_stop_opacity: 0.0,
+            emissive: [0.22, 0.22, 0.22, 1.0],
+            emissive_multiple: 1.75,
+            soft_falloff_depth: 16.0,
+            gradient_texture: Some("textures\\effects\\gradients\\GradFireExplosion.dds".to_string()),
+        });
+        let controller = Block::ShaderFloatController(ShaderFloatControllerBlock {
+            lighting: false,
+            flags: 0x0048,
+            frequency: 1.0,
+            phase: 0.0,
+            start_time: 0.0,
+            stop_time: 5.666667,
+            target: 0,
+            interpolator: 2,
+            controlled_variable: 8,
+        });
+        let interpolator = Block::FloatInterpolator(FloatInterpolatorBlock {
+            value: f32::MIN,
+            data: 3,
+        });
+        let data = Block::FloatData(FloatDataBlock {
+            keys: vec![
+                FloatKey {
+                    time: 0.0,
+                    value: 0.0,
+                    fwd_tangent: 1.0,
+                    bwd_tangent: 0.0,
+                },
+                FloatKey {
+                    time: 5.666667,
+                    value: 1.0,
+                    fwd_tangent: 0.0,
+                    bwd_tangent: 1.0,
+                },
+            ],
+            key_type: KeyInterpolation::Quadratic,
+        });
+        NifFile {
+            version: 0x1402_0007,
+            user_version: 12,
+            bs_version: 100,
+            header_string: String::new(),
+            author: String::new(),
+            process_script: String::new(),
+            export_script: String::new(),
+            strings: Vec::new(),
+            blocks: vec![shader, controller, interpolator, data],
+            root_indices: vec![0],
+        }
+    }
+
+    #[test]
+    fn uv_offset_anim_resolves_from_blocks() {
+        let nif = flame_anim_nif();
+        // The effect-shader metadata resolves with both palette
+        // flags set (0xc0000078 has bits 4 and 5).
+        let effect = nif.effect_shader_material(0).expect("effect shader");
+        assert!(effect.palette_color());
+        assert!(effect.palette_alpha());
+        assert!(effect.use_falloff());
+        assert!((effect.emissive_multiple - 1.75).abs() < f32::EPSILON);
+        // Static UV transform: identity on the flame shader.
+        let (offset, scale) = nif.shader_uv_transform(0);
+        assert_eq!(offset, [0.0, 0.0]);
+        assert_eq!(scale, [1.0, 1.0]);
+
+        let anim = nif.uv_offset_anim(0).expect("VOffset animation");
+        assert!((anim.duration - 5.666667).abs() < 1e-5);
+        assert!(anim.looped);
+        assert_eq!(anim.keys.len(), 2);
+        assert_eq!(anim.keys[0].time, 0.0);
+        assert_eq!(anim.keys[1].value, 1.0);
+        assert!((anim.eval(2.8333335) - 0.5).abs() < 1e-4);
+
+        // A controller driving a DIFFERENT variable (5 =
+        // AlphaTransparency) does not resolve as a V offset.
+        let mut nif = flame_anim_nif();
+        if let Block::ShaderFloatController(ctl) = &mut nif.blocks[1] {
+            ctl.controlled_variable = 5;
+        }
+        assert!(nif.uv_offset_anim(0).is_none());
+        // A controller targeting a different shader does not
+        // resolve.
+        let mut nif = flame_anim_nif();
+        if let Block::ShaderFloatController(ctl) = &mut nif.blocks[1] {
+            ctl.target = 99;
+        }
+        assert!(nif.uv_offset_anim(0).is_none());
+        // A dangling data ref does not resolve.
+        let mut nif = flame_anim_nif();
+        if let Block::FloatInterpolator(interp) = &mut nif.blocks[2] {
+            interp.data = 99;
+        }
+        assert!(nif.uv_offset_anim(0).is_none());
+        // A 1-key "animation" is static and does not resolve.
+        let mut nif = flame_anim_nif();
+        if let Block::FloatData(data) = &mut nif.blocks[3] {
+            data.keys.truncate(1);
+        }
+        assert!(nif.uv_offset_anim(0).is_none());
+    }
+
+    #[test]
+    fn meshes_attaches_uv_offset_anim() {
+        // Root node -> one BSTriShape ("Flames:0") -> the
+        // effect shader + controller chain. meshes() must carry
+        // the animation, the effect-shader metadata, and the
+        // static UV transform onto the assembled mesh.
+        let node = Block::Node(NodeBlock {
+            av: AvObject {
+                net: ObjectNet {
+                    name: "Scene Root".to_string(),
+                    extra_data: Vec::new(),
+                    controller: -1,
+                },
+                flags: 0,
+                translation: [0.0; 3],
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                scale: 1.0,
+                collision_object: -1,
+            },
+            children: vec![1],
+            effects: vec![],
+        });
+        let vertex = |x: f32, y: f32, u: f32, v: f32| BsVertex {
+            position: Some([x, y, 0.0]),
+            bitangent_x: None,
+            uv: Some([u, v]),
+            normal: None,
+            bitangent_y: None,
+            tangent: None,
+            bitangent_z: None,
+            color: None,
+            eye_data: None,
+        };
+        let shape = Block::BsTriShape(Box::new(BsTriShapeBlock {
+            av: AvObject {
+                net: ObjectNet {
+                    name: "Flames:0".to_string(),
+                    extra_data: Vec::new(),
+                    controller: -1,
+                },
+                flags: 0,
+                translation: [0.0; 3],
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                scale: 1.0,
+                collision_object: -1,
+            },
+            bounding_sphere: ([0.0, 0.0, 0.0], 1.0),
+            skin: -1,
+            shader_property: 2,
+            alpha_property: -1,
+            vertex_desc: 0,
+            num_triangles: 1,
+            num_vertices: 3,
+            vertices: vec![
+                vertex(0.0, 0.0, 0.0, 0.0),
+                vertex(1.0, 0.0, 1.0, 0.0),
+                vertex(0.0, 1.0, 0.0, 1.0),
+            ],
+            triangles: vec![[0, 1, 2]],
+            particle_vertices: vec![],
+            particle_normals: vec![],
+            particle_triangles: vec![],
+        }));
+        let mut nif = flame_anim_nif();
+        // flame_anim_nif's shader is block 0; re-index the
+        // chain after the node + shape.
+        let mut blocks = vec![node, shape];
+        blocks.append(&mut nif.blocks);
+        // The shader moved 0 -> 2; fix the controller target.
+        if let Block::ShaderFloatController(ctl) = &mut blocks[3] {
+            ctl.target = 2;
+            ctl.interpolator = 4;
+        }
+        if let Block::FloatInterpolator(interp) = &mut blocks[4] {
+            interp.data = 5;
+        }
+        let nif = NifFile {
+            version: 0x1402_0007,
+            user_version: 12,
+            bs_version: 100,
+            header_string: String::new(),
+            author: String::new(),
+            process_script: String::new(),
+            export_script: String::new(),
+            strings: Vec::new(),
+            blocks,
+            root_indices: vec![0],
+        };
+        let meshes = nif.meshes();
+        assert_eq!(meshes.len(), 1);
+        let mesh = &meshes[0];
+        assert!(mesh.unlit, "effect-shader shape is unlit");
+        let anim = mesh.uv_offset_anim.as_ref().expect("animation attached");
+        assert!((anim.duration - 5.666667).abs() < 1e-5);
+        assert!(anim.looped);
+        let effect = mesh.effect_shader.as_ref().expect("effect shader attached");
+        assert!(effect.palette_color());
+        assert!(effect.palette_alpha());
+        assert_eq!(mesh.uv_offset, [0.0, 0.0]);
+        assert_eq!(mesh.uv_scale, [1.0, 1.0]);
+    }
+
+    #[test]
     // 1.5708 is the REAL keyframe value from MillLogPile.nif's
     // SawGear data (Z constant), not a hand-typed approximation
     // of FRAC_PI_2 — replacing it with the constant would
@@ -6329,9 +7290,13 @@ mod tests {
             uv_scale: [1.0, 1.0],
             source_texture: String::new(),
             texture_clamp_mode: 0,
-            unknown_pre_emissive: [0.0; 4],
+            falloff_start_angle: 0.0,
+            falloff_stop_angle: 0.0,
+            falloff_start_opacity: 0.0,
+            falloff_stop_opacity: 0.0,
             emissive: [0.95, 0.73, 0.62, 1.0],
-            unknown_post_emissive: [1.5, 10.0],
+            emissive_multiple: 1.5,
+            soft_falloff_depth: 10.0,
             gradient_texture: None,
         });
         let nif = NifFile {
@@ -6735,7 +7700,8 @@ mod tests {
         assert_eq!(shader.source_texture, "textures\\effects\\FXFogHeavy.dds");
         assert_eq!(shader.texture_clamp_mode, 0x0000_a503);
         assert_eq!(shader.emissive, [0.775, 0.775, 0.775, 1.0]);
-        assert_eq!(shader.unknown_post_emissive, [0.75, 50.0]);
+        assert_eq!(shader.emissive_multiple, 0.75);
+        assert_eq!(shader.soft_falloff_depth, 50.0);
         assert_eq!(
             shader.gradient_texture.as_deref(),
             Some("textures\\effects\\gradients\\GradCobWeb.dds")

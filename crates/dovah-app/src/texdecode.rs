@@ -28,10 +28,10 @@
 //!   output is guaranteed by construction — the decode code is
 //!   shared, only the thread changes.
 //! - [`TextureCache`]: a persistent (cross-scene) cache keyed by
-//!   texture path — [`TextureKey::Color`] is (diffuse, gradient),
-//!   [`TextureKey::Normal`] is the path alone. It lives as a
-//!   Bevy Resource, NOT in per-scene `SpawnProgress`: the
-//!   exterior build reuses the inn's decoded textures instead
+//!   texture path — [`TextureKey::Color`] is (diffuse, gradient,
+//!   palette flags), [`TextureKey::Normal`] is the path alone. It
+//!   lives as a Bevy Resource, NOT in per-scene `SpawnProgress`:
+//!   the exterior build reuses the inn's decoded textures instead
 //!   of re-decoding them (the images already live in
 //!   `Assets<Image>`, which is app-wide — the cache only holds
 //!   the handles, so persistence costs no extra memory).
@@ -64,14 +64,24 @@ use crate::convert;
 
 /// Identity of a decoded texture in the cache.
 ///
-/// Color textures are keyed by (diffuse, gradient): the
-/// gradient-multiplied image differs from the plain one, so they
-/// are different textures. Normals are keyed by path alone.
+/// Color textures are keyed by (diffuse, gradient, palette
+/// flags): the palette-remapped image differs from the plain
+/// one, and two materials with the same (diffuse, gradient)
+/// but different flag combos decode differently — so the flags
+/// belong in the key. Normals are keyed by path alone.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TextureKey {
     Color {
         diffuse: String,
         gradient: Option<String>,
+        /// SLSF1 Greyscale_To_PaletteColor (bit 4): the
+        /// gradient remaps the source's green channel to a
+        /// palette COLOR.
+        palette_color: bool,
+        /// SLSF1 Greyscale_To_PaletteAlpha (bit 5): the
+        /// gradient remaps the source's green channel to a
+        /// palette ALPHA.
+        palette_alpha: bool,
     },
     Normal {
         path: String,
@@ -191,12 +201,22 @@ impl TextureWorkers {
 /// plain source; a missing or undecodable file yields `None`.
 fn decode_one(provider: &mut AssetProvider, key: &TextureKey) -> Option<Image> {
     match key {
-        TextureKey::Color { diffuse, gradient } => {
+        TextureKey::Color {
+            diffuse,
+            gradient,
+            palette_color,
+            palette_alpha,
+        } => {
             provider.read_file(diffuse).and_then(|bytes| {
                 match gradient {
                     Some(grad_path) => match provider.read_file(grad_path) {
                         Some(grad_bytes) => {
-                            convert::dds_multiply_to_bevy_image(&bytes, &grad_bytes)
+                            convert::dds_palette_remap_to_bevy_image(
+                                &bytes,
+                                &grad_bytes,
+                                *palette_color,
+                                *palette_alpha,
+                            )
                         }
                         None => convert::dds_to_bevy_image(&bytes),
                     },
@@ -452,6 +472,8 @@ mod tests {
             .map(|i| TextureKey::Color {
                 diffuse: format!("textures\\bogus\\missing-{i}.dds"),
                 gradient: None,
+                palette_color: false,
+                palette_alpha: false,
             })
             .collect();
         for key in &keys {

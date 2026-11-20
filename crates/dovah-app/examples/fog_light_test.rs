@@ -52,6 +52,11 @@ struct FogMesh {
     mesh: Mesh,
     diffuse: Option<String>,
     gradient: Option<String>,
+    /// E1: the palette-remap flags from the shape's effect
+    /// shader (false when the shape has none) — the
+    /// production gate for the gradient.
+    palette_color: bool,
+    palette_alpha: bool,
     cutoff: Option<f32>,
     blend: AlphaBlend,
     unlit: bool,
@@ -172,6 +177,14 @@ fn load_fog() -> Fog {
             mesh: bevy,
             diffuse: sub.textures.diffuse.clone(),
             gradient: sub.textures.gradient.clone(),
+            palette_color: sub
+                .effect_shader
+                .as_ref()
+                .map_or(false, |e| e.palette_color()),
+            palette_alpha: sub
+                .effect_shader
+                .as_ref()
+                .map_or(false, |e| e.palette_alpha()),
             cutoff: sub.alpha_cutoff,
             blend: sub.alpha_blend,
             unlit: sub.unlit,
@@ -231,18 +244,31 @@ fn setup(
     fog: Res<FogRes>,
 ) {
     // Materials: the production rules (scene.rs real_material),
-    // INCLUDING the blend + unlit + gradient branches.
+    // INCLUDING the blend + unlit + gradient branches. E1: the
+    // gradient remaps only when a palette flag is set (the
+    // production gate) — otherwise the plain source.
     for sub in &fog.0.meshes {
         let mut material = StandardMaterial::default();
         let mut textured = false;
         if let Some(path) = &sub.diffuse {
             if let Some(bytes) = fog.0.textures.get(path) {
                 let image = match &sub.gradient {
-                    Some(grad_path) => match fog.0.textures.get(grad_path) {
-                        Some(grad_bytes) => convert::dds_multiply_to_bevy_image(bytes, grad_bytes),
-                        None => convert::dds_to_bevy_image(bytes),
-                    },
-                    None => convert::dds_to_bevy_image(bytes),
+                    Some(grad_path)
+                        if sub.palette_color || sub.palette_alpha =>
+                    {
+                        match fog.0.textures.get(grad_path) {
+                            Some(grad_bytes) => {
+                                convert::dds_palette_remap_to_bevy_image(
+                                    bytes,
+                                    grad_bytes,
+                                    sub.palette_color,
+                                    sub.palette_alpha,
+                                )
+                            }
+                            None => convert::dds_to_bevy_image(bytes),
+                        }
+                    }
+                    _ => convert::dds_to_bevy_image(bytes),
                 };
                 if let Some(image) = image {
                     material.base_color_texture = Some(images.add(image));

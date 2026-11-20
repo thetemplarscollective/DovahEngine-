@@ -24,6 +24,7 @@ use crate::doors;
 use crate::land::{LandData, CELL_SPAN};
 use crate::mill;
 use crate::sawmill;
+use crate::uvanim;
 use crate::texdecode::{TextureCache, TextureKey, TextureState, TextureWorkers};
 use bevy::asset::{Assets, Handle};
 use bevy::color::{Color, LinearRgba};
@@ -31,7 +32,7 @@ use bevy::ecs::prelude::*;
 use bevy::image::Image;
 use bevy::light::{DirectionalLight, PointLight};
 use bevy::material::AlphaMode;
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 use bevy::mesh::{Indices, Mesh, VertexAttributeValues};
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
 use bevy::prelude::NextState;
@@ -626,6 +627,14 @@ struct CachedSubmesh {
     /// world pivot/axle per placement. `None` for meshes whose
     /// parent node carries no direct controller.
     blade_local: Option<sawmill::BladeLocal>,
+    /// UV-offset animation (E1): the shader float controller's
+    /// V-offset scroll (flame atlas) + the shape's static UV
+    /// offset/scale, from which the scene build derives the
+    /// `UvScroll` component per placement. `None` for meshes
+    /// whose shader carries no VOffset controller.
+    uv_offset_anim: Option<dovah_nif::UvOffsetAnim>,
+    uv_offset: [f32; 2],
+    uv_scale: [f32; 2],
     /// Local-space vertex positions for floor-grid
     /// rasterization, captured once at cache time from the fresh
     /// mesh (Bevy coords, NIF-local transform already baked in —
@@ -682,6 +691,15 @@ struct MaterialCacheKey {
     // P4: the POST-gate glow path — None when the gate doesn't
     // fire, so non-gated shapes keep their current key.
     glow: Option<String>,
+    // E1: the palette-remap flags (post-gate — false when the
+    // gate doesn't fire) + the UV-animation hash. Two materials
+    // with the same textures but different flag combos decode
+    // differently, and two materials with different scrolls
+    // must not share one material asset (the scroll writes the
+    // material's uv_transform per frame).
+    palette_color: bool,
+    palette_alpha: bool,
+    uv_anim_bits: u64,
 }
 
 /// P2: is this a texture path worth resolving? Any path
@@ -723,6 +741,56 @@ fn glow_texture_for(
         .cloned()
 }
 
+/// E1: the palette-remap gate for a shape's gradient texture.
+/// Vanilla remaps the diffuse through the gradient (slot 5 of
+/// the texture set, the "greyscale texture") ONLY when the
+/// shape's effect shader sets SLSF1 Greyscale_To_PaletteColor
+/// (bit 4) or Greyscale_To_PaletteAlpha (bit 5) — without
+/// either flag the gradient is ignored. Returns
+/// (post-gate gradient path, palette_color, palette_alpha) —
+/// (None, false, false) when the gate doesn't fire or the path
+/// is invalid (P2). The gradient-flag sweep
+/// (`gradient_flag_sweep.rs`) quantifies which effect shaders
+/// in the data carry the flags.
+fn palette_remap_for(
+    effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
+    gradient: &Option<String>,
+) -> (Option<String>, bool, bool) {
+    let Some(shader) = effect_shader else {
+        return (None, false, false);
+    };
+    let color = shader.palette_color();
+    let alpha = shader.palette_alpha();
+    if !color && !alpha {
+        return (None, false, false);
+    }
+    match gradient.as_ref().filter(|p| valid_texture_path(p)) {
+        Some(p) => (Some(p.clone()), color, alpha),
+        None => (None, false, false),
+    }
+}
+
+/// E1: the worker-cache key for a color texture — the diffuse
+/// path + the POST-gate gradient + the palette flags. One
+/// constructor for both `try_material` and the prefetch
+/// retry-path rescan: a key built differently in the two
+/// places would make the retry memo mis-fire (a texture the
+/// pre-flight submitted under one key would never be found
+/// under the other).
+fn texture_color_key(
+    diffuse: &str,
+    gradient: &Option<String>,
+    palette_color: bool,
+    palette_alpha: bool,
+) -> TextureKey {
+    TextureKey::Color {
+        diffuse: diffuse.to_string(),
+        gradient: gradient.clone(),
+        palette_color,
+        palette_alpha,
+    }
+}
+
 /// The material-cache key + converted M1b properties for one
 /// sub-mesh (material round): factored out of `real_material`
 /// so the synchronous path (`real_material_sync`) and the
@@ -741,6 +809,8 @@ fn material_cache_key(
     unlit: bool,
     emissive: [f32; 3],
     shader_material: &Option<dovah_nif::ShaderMaterial>,
+    effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
+    uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
 ) -> (MaterialCacheKey, f32, f32, [f32; 3]) {
     // M1b: per-material roughness + reflectance + specular
     // tint from the NIF's gloss/specular (was a flat 0.9 /
@@ -762,9 +832,13 @@ fn material_cache_key(
             u32::MAX,
         ),
     };
+    // E1: the palette gate (see palette_remap_for) — applied
+    // before the cache key so a gated and an ungated shape
+    // never share a material (the decode differs).
+    let (gradient, palette_color, palette_alpha) = palette_remap_for(effect_shader, gradient);
     let key = MaterialCacheKey {
         diffuse: diffuse.clone(),
-        gradient: gradient.clone(),
+        gradient,
         normal: normal.clone(),
         alpha_cutoff_bits: alpha_cutoff.map_or(0, f32::to_bits),
         // P9: the test function joins the key — two materials
@@ -788,6 +862,13 @@ fn material_cache_key(
         ),
         // P4: the POST-gate glow path.
         glow: glow.clone(),
+        // E1: the POST-gate palette flags + the UV-animation
+        // hash (0 when the shape carries no animation).
+        palette_color,
+        palette_alpha,
+        uv_anim_bits: uv_offset_anim
+            .as_ref()
+            .map_or(0, |a| a.cache_bits()),
     };
     (key, roughness, reflectance, spec_tint)
 }
@@ -1448,6 +1529,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         unlit: bool,
         emissive: [f32; 3],
         shader_material: &Option<dovah_nif::ShaderMaterial>,
+        effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
+        uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
+        uv_offset: [f32; 2],
+        uv_scale: [f32; 2],
     ) -> Option<Handle<StandardMaterial>> {
         // P2: control-character paths are "no texture" (see
         // valid_texture_path) — filtered before the cache key
@@ -1465,9 +1550,14 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // before the cache key so a gated and an ungated shape
         // never share a material.
         let glow = glow_texture_for(shader_material, glow);
+        // E1: the palette gate (see palette_remap_for) —
+        // applied before the cache key AND the texture key, so
+        // both agree on the post-gate gradient + flags.
+        let (gradient, palette_color, palette_alpha) =
+            palette_remap_for(effect_shader, gradient);
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
             &diffuse,
-            gradient,
+            &gradient,
             &normal,
             &glow,
             alpha_cutoff,
@@ -1476,6 +1566,8 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             unlit,
             emissive,
             shader_material,
+            effect_shader,
+            uv_offset_anim,
         );
         if let Some(entry) = self.progress.material_cache.get(&key) {
             return Some(entry.clone());
@@ -1484,7 +1576,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         if self.workers.is_none() || self.tex_cache.is_none() {
             return Some(self.real_material_sync(
                 &diffuse,
-                gradient,
+                &gradient,
                 &normal,
                 &glow,
                 alpha_cutoff,
@@ -1493,6 +1585,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 unlit,
                 emissive,
                 shader_material,
+                effect_shader,
+                uv_offset_anim,
+                uv_offset,
+                uv_scale,
             ));
         }
         let workers = self.workers.unwrap();
@@ -1503,10 +1599,8 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let mut base_color_texture = None;
         let mut textured = false;
         if let Some(path) = &diffuse {
-            let tex_key = TextureKey::Color {
-                diffuse: path.clone(),
-                gradient: gradient.clone(),
-            };
+            let tex_key =
+                texture_color_key(path, &gradient, palette_color, palette_alpha);
             let state = self
                 .tex_cache
                 .as_mut()
@@ -1589,16 +1683,14 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
         // P4: resolve the glow map (slot 2) the same way as the
         // diffuse — a glow map decodes exactly like a diffuse
-        // sRGB DDS, so it reuses the Color key with no gradient.
+        // sRGB DDS, so it reuses the Color key with no gradient
+        // and no palette flags.
         // Deferral on InFlight is REQUIRED: the key includes the
         // glow path, so a glow-less material cached under a glow
         // key would never rebuild.
         let mut emissive_texture = None;
         if let Some(path) = &glow {
-            let tex_key = TextureKey::Color {
-                diffuse: path.clone(),
-                gradient: None,
-            };
+            let tex_key = texture_color_key(path, &None, false, false);
             let state = self
                 .tex_cache
                 .as_mut()
@@ -1645,6 +1737,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             roughness,
             reflectance,
             spec_tint,
+            uv_offset_anim,
+            uv_offset,
+            uv_scale,
         ))
     }
 
@@ -1670,9 +1765,28 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         roughness: f32,
         reflectance: f32,
         spec_tint: [f32; 3],
+        uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
+        uv_offset: [f32; 2],
+        uv_scale: [f32; 2],
     ) -> Handle<StandardMaterial> {
         let mut material = StandardMaterial::default();
         material.base_color_texture = base_color_texture;
+        // E1: UV-animated materials start at the animation's
+        // t=0 offset (static offset + animated V offset at
+        // t=0, static scale) — the UvScroll system takes over
+        // from the first frame. Static UV transforms apply
+        // ONLY to animated materials (the general static-UV
+        // application is a follow-up); non-animated materials
+        // keep Bevy's identity transform. The composition
+        // (and the V direction) lives in uvanim, one place.
+        if let Some(anim) = uv_offset_anim {
+            material.uv_transform = uvanim::uv_transform_for(
+                anim,
+                0.0,
+                Vec2::new(uv_offset[0], uv_offset[1]),
+                Vec2::new(uv_scale[0], uv_scale[1]),
+            );
+        }
         // P4: the glow map modulates the emissive color (Bevy
         // multiplies emissive × emissive_texture) — the windows'
         // [3,3,3] × the pane pattern instead of flat white.
@@ -1803,10 +1917,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     /// emissive color times the vertex colors, not the scene
     /// lights. A shape with BOTH a cutoff and a blend renders as
     /// cutout (cutoff wins — the blend is ignored). When the shape
-    /// carries an effect-shader gradient texture, the diffuse is
-    /// multiplied by it (the game's two-texture combine — without
-    /// it the waterfall fog sheet reads as a flat slab). When the
-    /// shape carries a normal map (`*_n.dds`, texture-set slot
+    /// carries an effect-shader gradient texture AND the palette
+    /// flags (E1), the diffuse is remapped through it as a
+    /// palette LUT (see `convert::palette_remap_rgba8`); without
+    /// the flags the gradient is ignored. When the shape carries
+    /// a normal map (`*_n.dds`, texture-set slot
     /// 1), it is wired as the material's normal map with the
     /// DirectX Y flip — without it every sunlit surface reads
     /// flat (the v0.4.4 phone report: "textures not right with
@@ -1817,7 +1932,14 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     /// (linear light, resolved by dovah-nif) becomes the
     /// material's emissive — the forge coals (white × 2.39)
     /// glow instead of rendering flat. [0,0,0] is the common
-    /// case and leaves the default black emissive alone.
+    /// case and leaves the default black emissive alone. When
+    /// the shape carries an effect-shader gradient texture AND
+    /// the palette flags (E1), the diffuse is remapped through
+    /// it as a palette LUT (green channel -> U, alpha -> V) —
+    /// without the flags the gradient is ignored, and without
+    /// the remap the flames render as rainbow slabs (the old
+    /// multiply model stretched the gradient's blue rows over
+    /// the whole atlas).
     /// Material round: this is the SYNCHRONOUS path (the old
     /// `real_material`, unchanged in behavior) — used when no
     /// worker pool exists (tests, pool spawn failure) and as
@@ -1836,6 +1958,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         unlit: bool,
         emissive: [f32; 3],
         shader_material: &Option<dovah_nif::ShaderMaterial>,
+        effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
+        uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
+        uv_offset: [f32; 2],
+        uv_scale: [f32; 2],
     ) -> Handle<StandardMaterial> {
         // P2: control-character paths are "no texture" (see
         // valid_texture_path) — same filter as try_material,
@@ -1853,9 +1979,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // P4: the glow gate (see glow_texture_for) — same gate
         // as try_material, so both paths compute identical keys.
         let glow = glow_texture_for(shader_material, glow);
+        // E1: the palette gate — same gate as try_material.
+        let (gradient, palette_color, palette_alpha) =
+            palette_remap_for(effect_shader, gradient);
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
             &diffuse,
-            gradient,
+            &gradient,
             &normal,
             &glow,
             alpha_cutoff,
@@ -1864,6 +1993,8 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             unlit,
             emissive,
             shader_material,
+            effect_shader,
+            uv_offset_anim,
         );
         if let Some(entry) = self.progress.material_cache.get(&key) {
             return entry.clone();
@@ -1873,14 +2004,19 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         if let Some(path) = &diffuse {
             let mut missing = false;
             if let Some(bytes) = self.assets.read_file(path) {
-                let image = match gradient {
+                let image = match gradient.as_deref() {
                     Some(grad_path) => match self.assets.read_file(grad_path) {
                         Some(grad_bytes) => {
                             self.progress.summary.textures_loaded += 1;
-                            convert::dds_multiply_to_bevy_image(&bytes, &grad_bytes)
+                            convert::dds_palette_remap_to_bevy_image(
+                                &bytes,
+                                &grad_bytes,
+                                palette_color,
+                                palette_alpha,
+                            )
                         }
                         // No gradient bytes: plain source (the
-                        // multiply also falls back on a bad
+                        // remap also falls back on a bad
                         // gradient file — a missing gradient must
                         // not lose the fog).
                         None => convert::dds_to_bevy_image(&bytes),
@@ -1965,6 +2101,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             roughness,
             reflectance,
             spec_tint,
+            uv_offset_anim,
+            uv_offset,
+            uv_scale,
         )
     }
 
@@ -2170,6 +2309,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     sub.unlit,
                     sub.emissive,
                     &sub.shader_material,
+                    &sub.effect_shader,
+                    &sub.uv_offset_anim,
+                    sub.uv_offset,
+                    sub.uv_scale,
                 )
                 .is_some();
             self.progress.material_ms += t_material.elapsed().as_secs_f64() * 1000.0;
@@ -2192,10 +2335,13 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 continue;
             }
             if let Some(d) = &sub.textures.diffuse {
-                let key = TextureKey::Color {
-                    diffuse: d.clone(),
-                    gradient: sub.textures.gradient.clone(),
-                };
+                // E1: the retry key must match try_material's
+                // exactly — same gate, same constructor — or
+                // the fast path checks a key that is never
+                // InFlight and spins through full pre-flights.
+                let (gradient, palette_color, palette_alpha) =
+                    palette_remap_for(&sub.effect_shader, &sub.textures.gradient);
+                let key = texture_color_key(d, &gradient, palette_color, palette_alpha);
                 if matches!(cache.get(&key), Some(TextureState::InFlight)) {
                     keys.push(key);
                 }
@@ -2316,6 +2462,17 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     .blade_local
                     .as_ref()
                     .map(|b| sawmill::sawmill_blade_spawn(&spawn_transform, b));
+                // E1: UV scroll — the cached animation plus
+                // this placement's material handle (cloned:
+                // the spawn below moves the original).
+                let scroll = entry.uv_offset_anim.as_ref().map(|a| {
+                    uvanim::uv_scroll_spawn(
+                        entry.material.clone(),
+                        a,
+                        entry.uv_offset,
+                        entry.uv_scale,
+                    )
+                });
                 // Bevy 0.20 has no Bundle impl for Option<T>, so
                 // panels spawn through the two-armed form; the
                 // mill wheel is inserted after the spawn.
@@ -2342,6 +2499,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 }
                 if let Some(blade) = blade {
                     entity.insert(blade);
+                }
+                if let Some(scroll) = scroll {
+                    entity.insert(scroll);
                 }
                 // Melee: every part of an actor carries the
                 // actor's ref, so the death system can find the
@@ -2549,6 +2709,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             sub.unlit,
                             sub.emissive,
                             &sub.shader_material,
+                            &sub.effect_shader,
+                            &sub.uv_offset_anim,
+                            sub.uv_offset,
+                            sub.uv_scale,
                         ) {
                             Some(handle) => handle,
                             None => {
@@ -2567,6 +2731,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     sub.unlit,
                                     sub.emissive,
                                     &sub.shader_material,
+                                    &sub.effect_shader,
+                                    &sub.uv_offset_anim,
+                                    sub.uv_offset,
+                                    sub.uv_scale,
                                 )
                             }
                         };
@@ -2589,7 +2757,15 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         // once the merged meshes exist.
                         let animated = hinge_local.is_some()
                             || spin_local.is_some()
-                            || blade_local.is_some();
+                            || blade_local.is_some()
+                            // E1: a UV-scrolled sub-mesh is
+                            // animated too — its material's
+                            // uv_transform changes per frame,
+                            // so it must never merge into a
+                            // static mesh (the flame Plane03
+                            // sheet is opaque and would
+                            // otherwise merge).
+                            || sub.uv_offset_anim.is_some();
                         let mergeable = crate::merge::mergeable(
                             sub.alpha_blend,
                             has_vertex_colors,
@@ -2618,6 +2794,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             angle_scale,
                             spin_local,
                             blade_local: blade_local.clone(),
+                            uv_offset_anim: sub.uv_offset_anim.clone(),
+                            uv_offset: sub.uv_offset,
+                            uv_scale: sub.uv_scale,
                             positions: Arc::new(positions),
                             indices: Arc::new(indices),
                             normals: Arc::new(normals),
@@ -2661,6 +2840,20 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         let blade = blade_local
                             .as_ref()
                             .map(|b| sawmill::sawmill_blade_spawn(&spawn_transform, b));
+                        // E1: UV scroll — the flame atlas
+                        // animation. The component carries the
+                        // material handle (cloned: the spawn
+                        // below moves the original into
+                        // MeshMaterial3d) so the animation
+                        // system can write its uv_transform.
+                        let scroll = sub.uv_offset_anim.as_ref().map(|a| {
+                            uvanim::uv_scroll_spawn(
+                                material.clone(),
+                                a,
+                                sub.uv_offset,
+                                sub.uv_scale,
+                            )
+                        });
                         let t_spawn = Instant::now();
                         let mut entity = if let Some(panel) = panel {
                             self.commands.spawn((
@@ -2684,6 +2877,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         }
                         if let Some(blade) = blade {
                             entity.insert(blade);
+                        }
+                        if let Some(scroll) = scroll {
+                            entity.insert(scroll);
                         }
                         // Melee: every part of an actor
                         // carries the actor's ref, so the
@@ -4708,6 +4904,140 @@ mod tests {
         assert_eq!(glow_texture_for(&shader(2, 0), &bad), None);
     }
 
+    /// E1: the palette gate — the gradient remaps only when
+    /// the effect shader sets a palette flag.
+    #[test]
+    fn palette_remap_for_applies_the_gate() {
+        let path = Some("textures\\effects\\gradients\\GradFireExplosion.dds".to_string());
+        let shader = |flags_1: u32| {
+            Some(dovah_nif::EffectShaderMaterial {
+                shader_flags_1: flags_1,
+                shader_flags_2: 0,
+                emissive: [0.22, 0.22, 0.22, 1.0],
+                emissive_multiple: 1.75,
+                soft_falloff_depth: 16.0,
+                falloff_start_angle: 0.17364822,
+                falloff_stop_angle: 0.087155804,
+                falloff_start_opacity: 1.0,
+                falloff_stop_opacity: 0.0,
+            })
+        };
+        // Both palette flags (the flame shader) → gated, both
+        // flags true.
+        assert_eq!(
+            palette_remap_for(&shader(0x30), &path),
+            (path.clone(), true, true)
+        );
+        // Color only → gated, alpha false.
+        assert_eq!(
+            palette_remap_for(&shader(0x10), &path),
+            (path.clone(), true, false)
+        );
+        // Alpha only → gated, color false.
+        assert_eq!(
+            palette_remap_for(&shader(0x20), &path),
+            (path.clone(), false, true)
+        );
+        // Neither flag → ungated.
+        assert_eq!(
+            palette_remap_for(&shader(0), &path),
+            (None, false, false)
+        );
+        // No effect shader → ungated.
+        assert_eq!(palette_remap_for(&None, &path), (None, false, false));
+        // Gate fires but no path → ungated.
+        assert_eq!(
+            palette_remap_for(&shader(0x30), &None),
+            (None, false, false)
+        );
+        // Gate fires + control-char path → ungated (P2).
+        let bad = Some("\x08ERR".to_string());
+        assert_eq!(
+            palette_remap_for(&shader(0x30), &bad),
+            (None, false, false)
+        );
+    }
+
+    /// E1: the material key includes the palette flags and the
+    /// UV animation — two materials differing only in either
+    /// must not collide on one handle.
+    #[test]
+    fn material_cache_key_includes_palette_flags_and_uv_anim() {
+        let effect = |flags_1: u32| {
+            Some(dovah_nif::EffectShaderMaterial {
+                shader_flags_1: flags_1,
+                shader_flags_2: 0,
+                emissive: [0.22, 0.22, 0.22, 1.0],
+                emissive_multiple: 1.75,
+                soft_falloff_depth: 16.0,
+                falloff_start_angle: 0.17364822,
+                falloff_stop_angle: 0.087155804,
+                falloff_start_opacity: 1.0,
+                falloff_stop_opacity: 0.0,
+            })
+        };
+        let anim = |duration: f32| {
+            Some(dovah_nif::UvOffsetAnim {
+                keys: vec![
+                    dovah_nif::FloatKey {
+                        time: 0.0,
+                        value: 0.0,
+                        fwd_tangent: 1.0,
+                        bwd_tangent: 0.0,
+                    },
+                    dovah_nif::FloatKey {
+                        time: duration,
+                        value: 1.0,
+                        fwd_tangent: 0.0,
+                        bwd_tangent: 1.0,
+                    },
+                ],
+                duration,
+                looped: true,
+                frequency: 1.0,
+                phase: 0.0,
+            })
+        };
+        let key_for = |effect: &Option<dovah_nif::EffectShaderMaterial>,
+                       anim: &Option<dovah_nif::UvOffsetAnim>| {
+            material_cache_key(
+                &Some("textures\\effects\\FXFireAtlas04.dds".to_string()),
+                &Some("textures\\effects\\gradients\\GradFireExplosion.dds".to_string()),
+                &None,
+                &None,
+                None,
+                AlphaTestFunction::Greater,
+                AlphaBlend::Blend,
+                true,
+                [0.22, 0.22, 0.22],
+                &None,
+                effect,
+                anim,
+            )
+            .0
+        };
+        // Gated vs ungated (same textures): different keys.
+        assert_ne!(key_for(&effect(0x30), &None), key_for(&None, &None));
+        // Color-only vs both flags: different keys.
+        assert_ne!(key_for(&effect(0x10), &None), key_for(&effect(0x30), &None));
+        // The two flame scrolls (5.6667 s vs 4.2667 s):
+        // different keys — each scrolls its own material.
+        assert_ne!(
+            key_for(&effect(0x30), &anim(5.666667)),
+            key_for(&effect(0x30), &anim(4.266667))
+        );
+        // Animated vs static: different keys.
+        assert_ne!(
+            key_for(&effect(0x30), &anim(5.666667)),
+            key_for(&effect(0x30), &None)
+        );
+        // Identical inputs: identical keys.
+        assert_eq!(
+            key_for(&effect(0x30), &anim(5.666667)),
+            key_for(&effect(0x30), &anim(5.666667))
+        );
+    }
+
     /// P9: the test-function → Bevy alpha-mode mapping.
     /// Bevy's Mask is GEQUAL (passes when alpha >= cutoff), so
     /// GREATER takes the next float above the threshold
@@ -5202,6 +5532,9 @@ mod tests {
             shader_type: 0,
             spec_tint_bits: (0, 0, 0),
             glow: None,
+            palette_color: false,
+            palette_alpha: false,
+            uv_anim_bits: 0,
         };
         let normal_in_diffuse: MaterialCacheKey = MaterialCacheKey {
             diffuse: Some("Stone\\StoneFloor01_n.dds".to_string()),
@@ -5217,6 +5550,9 @@ mod tests {
             shader_type: 0,
             spec_tint_bits: (0, 0, 0),
             glow: None,
+            palette_color: false,
+            palette_alpha: false,
+            uv_anim_bits: 0,
         };
         assert_ne!(normal_in_normal, normal_in_diffuse);
     }

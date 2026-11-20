@@ -519,29 +519,46 @@ fn reconstruct_normal_z(data: &mut [u8]) {
     }
 }
 
-/// Multiply two RGBA8 images channel-wise (c = a*b/255), sampling
-/// the second image bilinearly with WRAP at each first-image texel.
-/// The effect shader's gradient texture is smaller than the source
-/// (64x64 vs 256x256) and tiles with the same UVs, so the gradient
-/// must be resampled, not stretched 1:1. Pure, so the multiply is
+/// Remap an RGBA8 image through a greyscale (gradient) texture
+/// used as a palette LUT (E1) — the `BSEffectShaderProperty`
+/// greyscale-to-palette mechanism. Per source texel, the
+/// gradient is sampled bilinearly (CLAMP) at
+/// U = source GREEN / 255, V = source ALPHA / 255:
+/// `remap_color` replaces the RGB with the gradient's RGB,
+/// `remap_alpha` replaces the alpha with the gradient's alpha;
+/// either flag off keeps the source channel. The green-channel
+/// input is nifxml issue #44 (tested and confirmed); the
+/// alpha-axis is the gradient's own layout (GradFireExplosion
+/// is 256 wide = the luminance ramp, 64 tall = the density
+/// axis) plus TES Alliance's note that PaletteAlpha
+/// "remap[s] / regenerate[s] alpha values". The LUT model is
+/// what vanilla does — the old multiply model (same UVs,
+/// channel-wise) stretched the gradient's blue bottom rows
+/// over the whole flame atlas and produced the round-1
+/// rainbow slabs; under the LUT, the flame atlas's max alpha
+/// (0.702) never reaches those rows. Pure, so the remap is
 /// unit-testable without a DDS in the room.
-pub fn multiply_rgba8(
+pub fn palette_remap_rgba8(
     src: &[u8],
     src_w: u32,
     src_h: u32,
     grad: &[u8],
     grad_w: u32,
     grad_h: u32,
+    remap_color: bool,
+    remap_alpha: bool,
 ) -> Vec<u8> {
     let mut out = vec![0u8; src.len()];
     let gw = grad_w as f32;
     let gh = grad_h as f32;
     for y in 0..src_h {
         for x in 0..src_w {
-            // Texel-centre UV, wrapped into [0,1).
-            let u = ((x as f32 + 0.5) / src_w as f32).rem_euclid(1.0);
-            let v = ((y as f32 + 0.5) / src_h as f32).rem_euclid(1.0);
-            // Bilinear sample of the gradient at (u,v), wrapping.
+            let idx = ((y * src_w + x) * 4) as usize;
+            // LUT lookup: U = green, V = alpha. Both are in
+            // [0,1] by construction, so CLAMP and mirrored
+            // repeat agree at the boundaries.
+            let u = src[idx + 1] as f32 / 255.0;
+            let v = src[idx + 3] as f32 / 255.0;
             let fx = u * gw - 0.5;
             let fy = v * gh - 0.5;
             let x0 = fx.floor() as i32;
@@ -549,11 +566,10 @@ pub fn multiply_rgba8(
             let tx = fx - x0 as f32;
             let ty = fy - y0 as f32;
             let sample = |ix: i32, iy: i32, c: usize| -> f32 {
-                let gx = ix.rem_euclid(grad_w as i32) as usize;
-                let gy = iy.rem_euclid(grad_h as i32) as usize;
+                let gx = ix.clamp(0, grad_w as i32 - 1) as usize;
+                let gy = iy.clamp(0, grad_h as i32 - 1) as usize;
                 grad[(gy * grad_w as usize + gx) * 4 + c] as f32
             };
-            let idx = ((y * src_w + x) * 4) as usize;
             for c in 0..4 {
                 let g00 = sample(x0, y0, c);
                 let g10 = sample(x0 + 1, y0, c);
@@ -561,26 +577,34 @@ pub fn multiply_rgba8(
                 let g11 = sample(x0 + 1, y0 + 1, c);
                 let g =
                     (g00 * (1.0 - tx) + g10 * tx) * (1.0 - ty) + (g01 * (1.0 - tx) + g11 * tx) * ty;
-                let s = src[idx + c] as f32;
-                out[idx + c] = ((s * g / 255.0).round() as u32).min(255) as u8;
+                let remap = if c == 3 { remap_alpha } else { remap_color };
+                out[idx + c] = if remap {
+                    (g.round() as u32).min(255) as u8
+                } else {
+                    src[idx + c]
+                };
             }
         }
     }
     out
 }
 
-/// Decode a source DDS multiplied by a gradient DDS into one Bevy
-/// image — the `BSEffectShaderProperty` two-texture combine. The
-/// game samples both textures with the same UVs and multiplies
-/// them (RGB and alpha); the gradient is the effect's own
-/// variation/falloff (GradCobWeb is a diagonal ramp, 78->194),
-/// and without it the waterfall fog sheet reads as a flat slab.
-/// Each mip level of the source is multiplied by the matching
-/// gradient level (clamped to the gradient's smallest); a source
-/// that fails to decode returns `None`, a gradient that fails
-/// falls back to the plain source (the old behavior — a missing
-/// gradient must not lose the fog).
-pub fn dds_multiply_to_bevy_image(source: &[u8], gradient: &[u8]) -> Option<Image> {
+/// Decode a source DDS remapped through a gradient DDS into one
+/// Bevy image — the `BSEffectShaderProperty` two-texture
+/// combine under the palette-LUT model (E1): the gradient is
+/// a palette indexed by the source's green channel (U) and
+/// alpha (V), gated on the shader's SLSF1 palette flags.
+/// Each mip level of the source is remapped through the
+/// matching gradient level (clamped to the gradient's
+/// smallest); a source that fails to decode returns `None`, a
+/// gradient that fails falls back to the plain source (a
+/// missing gradient must not lose the fog).
+pub fn dds_palette_remap_to_bevy_image(
+    source: &[u8],
+    gradient: &[u8],
+    remap_color: bool,
+    remap_alpha: bool,
+) -> Option<Image> {
     let src = dovah_dds::DdsImage::from_bytes(source).ok()?;
     let grad = match dovah_dds::DdsImage::from_bytes(gradient) {
         Ok(g) => g,
@@ -598,13 +622,15 @@ pub fn dds_multiply_to_bevy_image(source: &[u8], gradient: &[u8]) -> Option<Imag
         let Ok(grad_decoded) = grad.decode(grad_level) else {
             return dds_to_bevy_image(source);
         };
-        data.extend_from_slice(&multiply_rgba8(
+        data.extend_from_slice(&palette_remap_rgba8(
             &decoded.data,
             decoded.width,
             decoded.height,
             &grad_decoded.data,
             grad_decoded.width,
             grad_decoded.height,
+            remap_color,
+            remap_alpha,
         ));
         levels += 1;
     }
@@ -622,7 +648,7 @@ pub fn dds_multiply_to_bevy_image(source: &[u8], gradient: &[u8]) -> Option<Imag
 
 /// Build a Bevy image from concatenated RGBA8 mip levels (level 0
 /// first, tightly packed). Shared by `dds_to_bevy_image` and
-/// `dds_multiply_to_bevy_image` so the sampler rule lives in one
+/// `dds_palette_remap_to_bevy_image` so the sampler rule lives in one
 /// place.
 fn image_from_rgba_mips(
     width: u32,
@@ -712,6 +738,10 @@ mod tests {
             unlit: false,
             emissive: [0.0, 0.0, 0.0],
             shader_material: None,
+            effect_shader: None,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            uv_offset_anim: None,
             bounding_sphere: None,
             skinned: false,
             parent_node: String::new(),
@@ -970,28 +1000,46 @@ mod tests {
     }
 
     #[test]
-    fn multiply_rgba8_blends_and_wraps() {
-        // 2x1 source, 2x1 gradient: texel centres land exactly
-        // on gradient texels (u=0.25 -> grad 0, u=0.75 -> grad 1).
-        let src = [255u8, 0, 0, 255, 0, 255, 0, 128];
-        let grad = [128u8, 128, 128, 128, 255, 255, 255, 255];
-        let out = multiply_rgba8(&src, 2, 1, &grad, 2, 1);
-        assert_eq!(&out[0..4], &[128, 0, 0, 128]);
-        assert_eq!(&out[4..8], &[0, 255, 0, 128]);
-        // 1x1 source over the 2x1 gradient: the single texel
-        // centre (u=0.5) bilinearly averages both gradient
-        // texels — (128+255)/2 = 191.5 -> 192.
-        let out = multiply_rgba8(&[255, 255, 255, 255], 1, 1, &grad, 2, 1);
-        assert_eq!(&out[0..4], &[192, 192, 192, 192]);
-        // Wrap: a 4x1 source's last texel (u=0.875) samples
-        // between grad texel 1 and grad texel 0 (wrapped) —
-        // 75% x 255 + 25% x 128 = 223, not a clamp to 255. The
-        // first texel (u=0.125) wraps the other way: 25% x 255
-        // + 75% x 128 = 160.
-        let src = [255u8; 16];
-        let out = multiply_rgba8(&src, 4, 1, &grad, 2, 1);
-        assert_eq!(&out[12..16], &[223, 223, 223, 223]);
-        assert_eq!(&out[0..4], &[160, 160, 160, 160]);
+    fn palette_remap_rgba8_uses_green_and_alpha_as_lut_coords() {
+        // 2x2 gradient with a distinct corner per LUT position:
+        // (0,0)=(10,20,30,40), (1,0)=(50,60,70,80),
+        // (0,1)=(90,100,110,120), (1,1)=(130,140,150,160).
+        let grad = [
+            10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160,
+        ];
+        // G=0, A=0 -> (0,0) corner; G=255, A=255 -> (1,1)
+        // corner. The source R/B values (200/100) must NOT
+        // appear in the output — the LUT replaces them.
+        let src = [200u8, 0, 100, 0, 200, 255, 100, 255];
+        let out = palette_remap_rgba8(&src, 2, 1, &grad, 2, 2, true, true);
+        assert_eq!(&out[0..4], &[10, 20, 30, 40]);
+        assert_eq!(&out[4..8], &[130, 140, 150, 160]);
+        // G=128, A=128 -> the centre: the bilinear average of
+        // the four corners (70,80,90,100) — 128/255 is 0.502,
+        // so the exact value is 70.47 -> 70, etc.
+        let out = palette_remap_rgba8(&[0, 128, 0, 128], 1, 1, &grad, 2, 2, true, true);
+        assert_eq!(&out[0..4], &[70, 80, 90, 100]);
+        // The RED channel must not affect the lookup (nifxml
+        // #44: only the green channel is the LUT input) — two
+        // texels differing only in R remap identically.
+        let out = palette_remap_rgba8(&[0, 128, 0, 128, 255, 128, 255, 128], 2, 1, &grad, 2, 2, true, true);
+        assert_eq!(&out[0..4], &[70, 80, 90, 100]);
+        assert_eq!(&out[4..8], &[70, 80, 90, 100]);
+        // Color-only: RGB from the LUT, alpha kept from the
+        // source. (G=0, A=255) samples the (0,1) corner
+        // exactly; the kept alpha is the source's 255. Note
+        // the V coordinate ALWAYS comes from the source alpha
+        // — the flag only controls whether the OUTPUT alpha is
+        // replaced.
+        let out = palette_remap_rgba8(&[200, 0, 201, 255], 1, 1, &grad, 2, 2, true, false);
+        assert_eq!(&out[0..4], &[90, 100, 110, 255]);
+        // Alpha-only: RGB kept from the source, alpha from the
+        // LUT.
+        let out = palette_remap_rgba8(&[200, 255, 201, 255], 1, 1, &grad, 2, 2, false, true);
+        assert_eq!(&out[0..4], &[200, 255, 201, 160]);
+        // Neither flag: the source passes through untouched.
+        let out = palette_remap_rgba8(&[200, 0, 201, 77], 1, 1, &grad, 2, 2, false, false);
+        assert_eq!(&out[0..4], &[200, 0, 201, 77]);
     }
 
     /// Minimal uncompressed RGBA DDS, 1 mip level, `pixels` in
@@ -1023,28 +1071,44 @@ mod tests {
     }
 
     #[test]
-    fn dds_multiply_combines_source_and_gradient() {
-        // 2x2 white source x 2x2 gradient (one 128 texel, rest
-        // 255): the 128 corner multiplies to 128, the rest stay
-        // white. A garbage gradient falls back to the plain
-        // source instead of losing the fog.
-        let src = make_rgba_dds(2, 2, &[255u8; 16]);
-        let mut grad_px = [255u8; 16];
-        grad_px[0] = 128;
-        grad_px[1] = 128;
-        grad_px[2] = 128;
-        grad_px[3] = 128;
+    fn dds_palette_remap_combines_source_and_gradient() {
+        // 2x2 source whose texels hit the four LUT corners via
+        // (green, alpha): (0,0), (255,0), (0,255), (255,255).
+        // The gradient corners are (0,0,0,0), (255,0,0,255),
+        // (0,255,0,255), (0,0,255,255). NOTE: make_rgba_dds
+        // writes BGRA-order pixels (its masks put R at
+        // 0x00FF0000), so the input bytes are (B, G, R, A) —
+        // the decoder swaps back to RGBA.
+        let src_px = [
+            100u8, 0, 200, 0, // RGBA (200, 0, 100, 0) -> (0,0,0,0)
+            100, 255, 200, 0, // RGBA (200, 255, 100, 0) -> (255,0,0,255)
+            100, 0, 200, 255, // RGBA (200, 0, 100, 255) -> (0,255,0,255)
+            100, 255, 200, 255, // RGBA (200, 255, 100, 255) -> (0,0,255,255)
+        ];
+        let src = make_rgba_dds(2, 2, &src_px);
+        let grad_px = [
+            0u8, 0, 0, 0, // RGBA (0,0,0,0)
+            0, 0, 255, 255, // RGBA (255,0,0,255)
+            0, 255, 0, 255, // RGBA (0,255,0,255)
+            255, 0, 0, 255, // RGBA (0,0,255,255)
+        ];
         let grad = make_rgba_dds(2, 2, &grad_px);
-        let image = dds_multiply_to_bevy_image(&src, &grad).expect("multiply converts");
+        let image = dds_palette_remap_to_bevy_image(&src, &grad, true, true)
+            .expect("remap converts");
         let data = image.data.as_ref().unwrap();
-        assert_eq!(&data[0..4], &[128, 128, 128, 128]);
-        assert_eq!(&data[4..8], &[255, 255, 255, 255]);
-        // Garbage gradient: plain source, white throughout.
-        let image = dds_multiply_to_bevy_image(&src, b"not a dds file").expect("fallback converts");
+        assert_eq!(&data[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&data[4..8], &[255, 0, 0, 255]);
+        assert_eq!(&data[8..12], &[0, 255, 0, 255]);
+        assert_eq!(&data[12..16], &[0, 0, 255, 255]);
+        // Garbage gradient: plain source, the source RGBA
+        // texels throughout.
+        let image = dds_palette_remap_to_bevy_image(&src, b"not a dds file", true, true)
+            .expect("fallback converts");
         let data = image.data.as_ref().unwrap();
-        assert!(data.iter().all(|&b| b == 255));
+        assert_eq!(&data[0..4], &[200, 0, 100, 0]);
+        assert_eq!(&data[4..8], &[200, 255, 100, 0]);
         // Garbage source: None either way.
-        assert!(dds_multiply_to_bevy_image(b"not a dds file", &grad).is_none());
+        assert!(dds_palette_remap_to_bevy_image(b"not a dds file", &grad, true, true).is_none());
     }
 
     #[test]
