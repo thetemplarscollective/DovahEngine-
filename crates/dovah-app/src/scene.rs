@@ -654,31 +654,35 @@ struct CachedSubmesh {
     mergeable: bool,
 }
 
-/// Material cache key: (diffuse path, gradient path, normal
-/// path, alpha-cutoff bits, alpha-test function, blend mode,
-/// unlit, emissive bits).
-/// Every input to the material builders (`try_material` /
-/// `real_material_sync`, via `material_cache_key`) that changes
-/// the built material must be in the key, or two different
-/// materials collide on one handle.
-type MaterialCacheKey = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    u32,
-    u8,
-    AlphaBlend,
-    bool,
-    (u32, u32, u32),
+/// Material cache key: every input to the material builders
+/// (`try_material` / `real_material_sync`, via
+/// `material_cache_key`) that changes the built material must
+/// be in the key, or two different materials collide on one
+/// handle. A struct, not a tuple: std implements Hash/Eq/Debug
+/// for tuples only up to 12 elements, and the P4 glow path is
+/// the 13th field — a 13-tuple cannot be a HashMap key.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct MaterialCacheKey {
+    diffuse: Option<String>,
+    gradient: Option<String>,
+    normal: Option<String>,
+    alpha_cutoff_bits: u32,
+    alpha_test_function: u8,
+    alpha_blend: AlphaBlend,
+    unlit: bool,
+    emissive_bits: (u32, u32, u32),
     // M1b: the converted material properties — differently
     // authored NIF materials must not collapse into one cache
     // entry. (roughness bits, reflectance bits, shader type,
     // specular tint RGB bits.)
-    u32,
-    u32,
-    u32,
-    (u32, u32, u32),
-);
+    roughness_bits: u32,
+    reflectance_bits: u32,
+    shader_type: u32,
+    spec_tint_bits: (u32, u32, u32),
+    // P4: the POST-gate glow path — None when the gate doesn't
+    // fire, so non-gated shapes keep their current key.
+    glow: Option<String>,
+}
 
 /// P2: is this a texture path worth resolving? Any path
 /// containing a control character (Bethesda authoring
@@ -695,6 +699,30 @@ fn valid_texture_path(path: &str) -> bool {
     !normalized.is_empty() && !normalized.chars().any(|c| c.is_control())
 }
 
+/// P4: the glow-map path for a shape, or `None` when the glow
+/// gate does not fire. Vanilla binds the glow map (slot 2 of
+/// the texture set) only for Glow-shader shapes (shader_type 2)
+/// or shapes with SLSF2_GLOW_MAP set (shader_flags_2 bit 6) —
+/// Mudcrab's gate (`material.rs:1147`). The 18 inn shapes with
+/// a glow path but neither gate keep their current behaviour
+/// (vanilla ignores their slot 2 too). The path must also be
+/// valid (P2 control-char filter).
+fn glow_texture_for(
+    shader_material: &Option<dovah_nif::ShaderMaterial>,
+    glow: &Option<String>,
+) -> Option<String> {
+    let Some(shader) = shader_material else {
+        return None;
+    };
+    let gated = shader.shader_type == 2 || shader.shader_flags_2 & 0x40 != 0;
+    if !gated {
+        return None;
+    }
+    glow.as_ref()
+        .filter(|p| valid_texture_path(p))
+        .cloned()
+}
+
 /// The material-cache key + converted M1b properties for one
 /// sub-mesh (material round): factored out of `real_material`
 /// so the synchronous path (`real_material_sync`) and the
@@ -706,6 +734,7 @@ fn material_cache_key(
     diffuse: &Option<String>,
     gradient: &Option<String>,
     normal: &Option<String>,
+    glow: &Option<String>,
     alpha_cutoff: Option<f32>,
     alpha_test_function: AlphaTestFunction,
     alpha_blend: AlphaBlend,
@@ -733,31 +762,33 @@ fn material_cache_key(
             u32::MAX,
         ),
     };
-    let key = (
-        diffuse.clone(),
-        gradient.clone(),
-        normal.clone(),
-        alpha_cutoff.map_or(0, f32::to_bits),
+    let key = MaterialCacheKey {
+        diffuse: diffuse.clone(),
+        gradient: gradient.clone(),
+        normal: normal.clone(),
+        alpha_cutoff_bits: alpha_cutoff.map_or(0, f32::to_bits),
         // P9: the test function joins the key — two materials
         // differing only in it (GREATER vs GEQUAL) build
         // different alpha modes and must not collide.
-        alpha_test_function as u8,
+        alpha_test_function: alpha_test_function as u8,
         alpha_blend,
         unlit,
-        (
+        emissive_bits: (
             emissive[0].to_bits(),
             emissive[1].to_bits(),
             emissive[2].to_bits(),
         ),
-        roughness.to_bits(),
-        reflectance.to_bits(),
+        roughness_bits: roughness.to_bits(),
+        reflectance_bits: reflectance.to_bits(),
         shader_type,
-        (
+        spec_tint_bits: (
             spec_tint[0].to_bits(),
             spec_tint[1].to_bits(),
             spec_tint[2].to_bits(),
         ),
-    );
+        // P4: the POST-gate glow path.
+        glow: glow.clone(),
+    };
     (key, roughness, reflectance, spec_tint)
 }
 
@@ -1410,6 +1441,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         diffuse: &Option<String>,
         gradient: &Option<String>,
         normal: &Option<String>,
+        glow: &Option<String>,
         alpha_cutoff: Option<f32>,
         alpha_test_function: AlphaTestFunction,
         alpha_blend: AlphaBlend,
@@ -1429,10 +1461,15 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             .as_ref()
             .filter(|p| valid_texture_path(p))
             .cloned();
+        // P4: the glow gate (see glow_texture_for) — applied
+        // before the cache key so a gated and an ungated shape
+        // never share a material.
+        let glow = glow_texture_for(shader_material, glow);
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
             &diffuse,
             gradient,
             &normal,
+            &glow,
             alpha_cutoff,
             alpha_test_function,
             alpha_blend,
@@ -1449,6 +1486,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 &diffuse,
                 gradient,
                 &normal,
+                &glow,
                 alpha_cutoff,
                 alpha_test_function,
                 alpha_blend,
@@ -1549,10 +1587,55 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 }
             }
         }
+        // P4: resolve the glow map (slot 2) the same way as the
+        // diffuse — a glow map decodes exactly like a diffuse
+        // sRGB DDS, so it reuses the Color key with no gradient.
+        // Deferral on InFlight is REQUIRED: the key includes the
+        // glow path, so a glow-less material cached under a glow
+        // key would never rebuild.
+        let mut emissive_texture = None;
+        if let Some(path) = &glow {
+            let tex_key = TextureKey::Color {
+                diffuse: path.clone(),
+                gradient: None,
+            };
+            let state = self
+                .tex_cache
+                .as_mut()
+                .unwrap()
+                .get(&tex_key)
+                .cloned();
+            match state {
+                Some(TextureState::Ready(handle, _)) => {
+                    emissive_texture = Some(handle);
+                }
+                Some(TextureState::Missing) => {
+                    self.progress
+                        .summary
+                        .record_missing_texture(path);
+                }
+                Some(TextureState::InFlight) => return None,
+                None => {
+                    if workers.submit(tex_key.clone()) {
+                        self.tex_cache
+                            .as_mut()
+                            .unwrap()
+                            .mark_in_flight(tex_key);
+                    } else {
+                        self.tex_cache.as_mut().unwrap().mark_missing(tex_key);
+                        self.progress
+                            .summary
+                            .record_missing_texture(path);
+                    }
+                    return None;
+                }
+            }
+        }
         Some(self.assemble_material(
             key,
             base_color_texture,
             normal_map_texture,
+            emissive_texture,
             textured,
             alpha_cutoff,
             alpha_test_function,
@@ -1577,6 +1660,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         key: MaterialCacheKey,
         base_color_texture: Option<Handle<Image>>,
         normal_map_texture: Option<Handle<Image>>,
+        emissive_texture: Option<Handle<Image>>,
         textured: bool,
         alpha_cutoff: Option<f32>,
         alpha_test_function: AlphaTestFunction,
@@ -1589,6 +1673,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     ) -> Handle<StandardMaterial> {
         let mut material = StandardMaterial::default();
         material.base_color_texture = base_color_texture;
+        // P4: the glow map modulates the emissive color (Bevy
+        // multiplies emissive × emissive_texture) — the windows'
+        // [3,3,3] × the pane pattern instead of flat white.
+        // None for shapes without a gated glow path.
+        material.emissive_texture = emissive_texture;
         // Normal map (slot 1 of the texture set): the surface
         // relief under the sun. Skyrim's maps are DirectX
         // (green = down), so the material flips Y in the
@@ -1740,6 +1829,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         diffuse: &Option<String>,
         gradient: &Option<String>,
         normal: &Option<String>,
+        glow: &Option<String>,
         alpha_cutoff: Option<f32>,
         alpha_test_function: AlphaTestFunction,
         alpha_blend: AlphaBlend,
@@ -1760,10 +1850,14 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             .as_ref()
             .filter(|p| valid_texture_path(p))
             .cloned();
+        // P4: the glow gate (see glow_texture_for) — same gate
+        // as try_material, so both paths compute identical keys.
+        let glow = glow_texture_for(shader_material, glow);
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
             &diffuse,
             gradient,
             &normal,
+            &glow,
             alpha_cutoff,
             alpha_test_function,
             alpha_blend,
@@ -1837,10 +1931,31 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 }
             }
         }
+        // P4: glow map (slot 2) — sync-decodes like a diffuse
+        // sRGB DDS (no gradient). Bound as the emissive texture
+        // (see assemble_material).
+        let mut emissive_texture = None;
+        if let Some(path) = &glow {
+            let mut missing = false;
+            if let Some(bytes) = self.assets.read_file(path) {
+                if let Some(image) = convert::dds_to_bevy_image(&bytes) {
+                    emissive_texture = Some(self.images.add(image));
+                    self.progress.summary.textures_loaded += 1;
+                } else {
+                    missing = true;
+                }
+            } else {
+                missing = true;
+            }
+            if missing {
+                self.progress.summary.record_missing_texture(path);
+            }
+        }
         self.assemble_material(
             key,
             base_color_texture,
             normal_map_texture,
+            emissive_texture,
             textured,
             alpha_cutoff,
             alpha_test_function,
@@ -2048,6 +2163,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     &sub.textures.diffuse,
                     &sub.textures.gradient,
                     &sub.textures.normal,
+                    &sub.textures.glow,
                     sub.alpha_cutoff,
                     sub.alpha_test_function,
                     sub.alpha_blend,
@@ -2426,6 +2542,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             &sub.textures.diffuse,
                             &sub.textures.gradient,
                             &sub.textures.normal,
+                            &sub.textures.glow,
                             sub.alpha_cutoff,
                             sub.alpha_test_function,
                             sub.alpha_blend,
@@ -2443,6 +2560,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     &sub.textures.diffuse,
                                     &sub.textures.gradient,
                                     &sub.textures.normal,
+                                    &sub.textures.glow,
                                     sub.alpha_cutoff,
                                     sub.alpha_test_function,
                                     sub.alpha_blend,
@@ -4558,6 +4676,38 @@ mod tests {
         assert!(!valid_texture_path("skyrimhd\\build\\pc\\data\\"));
     }
 
+    /// P4: the glow gate — shader_type 2 OR SLSF2_GLOW_MAP
+    /// (shader_flags_2 bit 6) AND a valid glow path.
+    #[test]
+    fn glow_texture_for_applies_the_gate() {
+        let path = Some(
+            "textures\\architecture\\farmhouse\\FarmWindowInterior01_m.dds".to_string(),
+        );
+        let shader = |shader_type: u32, flags_2: u32| {
+            Some(dovah_nif::ShaderMaterial {
+                shader_type,
+                shader_flags_1: 0,
+                shader_flags_2: flags_2,
+                glossiness: 80.0,
+                specular_color: [1.0, 1.0, 1.0],
+                specular_strength: 1.0,
+            })
+        };
+        // Glow shader type (2) + path → Some.
+        assert_eq!(glow_texture_for(&shader(2, 0), &path), path);
+        // SLSF2_GLOW_MAP (bit 6) + path → Some.
+        assert_eq!(glow_texture_for(&shader(0, 0x40), &path), path);
+        // Neither gate → None (the 18 inn shapes).
+        assert_eq!(glow_texture_for(&shader(0, 0), &path), None);
+        // No shader material → None.
+        assert_eq!(glow_texture_for(&None, &path), None);
+        // Gate fires but no path → None.
+        assert_eq!(glow_texture_for(&shader(2, 0), &None), None);
+        // Gate fires + control-char path → None (P2).
+        let bad = Some("\x08ERR".to_string());
+        assert_eq!(glow_texture_for(&shader(2, 0), &bad), None);
+    }
+
     /// P9: the test-function → Bevy alpha-mode mapping.
     /// Bevy's Mask is GEQUAL (passes when alpha >= cutoff), so
     /// GREATER takes the next float above the threshold
@@ -5038,34 +5188,36 @@ mod tests {
         // slot is a different material from that path in the
         // diffuse slot — a normal map can never be mistaken
         // for a diffuse map by the cache.
-        let normal_in_normal: MaterialCacheKey = (
-            Some("Stone\\StoneFloor01.dds".to_string()),
-            None,
-            Some("Stone\\StoneFloor01_n.dds".to_string()),
-            0,
-            AlphaTestFunction::Greater as u8,
-            AlphaBlend::Opaque,
-            false,
-            (0, 0, 0),
-            0,
-            0,
-            0,
-            (0, 0, 0),
-        );
-        let normal_in_diffuse: MaterialCacheKey = (
-            Some("Stone\\StoneFloor01_n.dds".to_string()),
-            None,
-            Some("Stone\\StoneFloor01.dds".to_string()),
-            0,
-            AlphaTestFunction::Greater as u8,
-            AlphaBlend::Opaque,
-            false,
-            (0, 0, 0),
-            0,
-            0,
-            0,
-            (0, 0, 0),
-        );
+        let normal_in_normal: MaterialCacheKey = MaterialCacheKey {
+            diffuse: Some("Stone\\StoneFloor01.dds".to_string()),
+            gradient: None,
+            normal: Some("Stone\\StoneFloor01_n.dds".to_string()),
+            alpha_cutoff_bits: 0,
+            alpha_test_function: AlphaTestFunction::Greater as u8,
+            alpha_blend: AlphaBlend::Opaque,
+            unlit: false,
+            emissive_bits: (0, 0, 0),
+            roughness_bits: 0,
+            reflectance_bits: 0,
+            shader_type: 0,
+            spec_tint_bits: (0, 0, 0),
+            glow: None,
+        };
+        let normal_in_diffuse: MaterialCacheKey = MaterialCacheKey {
+            diffuse: Some("Stone\\StoneFloor01_n.dds".to_string()),
+            gradient: None,
+            normal: Some("Stone\\StoneFloor01.dds".to_string()),
+            alpha_cutoff_bits: 0,
+            alpha_test_function: AlphaTestFunction::Greater as u8,
+            alpha_blend: AlphaBlend::Opaque,
+            unlit: false,
+            emissive_bits: (0, 0, 0),
+            roughness_bits: 0,
+            reflectance_bits: 0,
+            shader_type: 0,
+            spec_tint_bits: (0, 0, 0),
+            glow: None,
+        };
         assert_ne!(normal_in_normal, normal_in_diffuse);
     }
 
