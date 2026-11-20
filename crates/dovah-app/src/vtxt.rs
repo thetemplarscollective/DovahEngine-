@@ -35,8 +35,13 @@ use std::sync::Arc;
 pub const BAKE_SIZE: usize = 1024;
 
 /// Texture tiling: one texture tile per N quads (vertex units).
-/// 4 quads = 512 Skyrim units = 7.3 m per tile; 8 tiles per cell.
-pub const TILE_QUADS: f32 = 4.0;
+/// Church F4.1 (CONFIRMED): Skyrim tiles 24x per cell
+/// (`fLandTextureTilingMult=3.0`, 12 repeats per quadrant —
+/// `docs/mudcrab-reference.md` §19), so one quad (1/32 of a
+/// cell edge) carries 32/24 = 1.333 tiles. The old 4.0 baked
+/// 8 tiles per cell — 3x too coarse, the ground's stretched
+/// look. 32/24 quads = 170.7 Skyrim units = 2.4 m per tile.
+pub const TILE_QUADS: f32 = 32.0 / 24.0;
 
 /// A decoded terrain texture (RGBA8, row-major), ready to sample.
 pub struct DecodedTexture {
