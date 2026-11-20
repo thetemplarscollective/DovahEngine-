@@ -99,6 +99,43 @@ pub enum TextureKey {
     },
 }
 
+impl TextureKey {
+    /// Canonical Color key: paths are normalized
+    /// (`assets::normalize`) so `textures\\...` and
+    /// `skyrimhd\\build\\pc\\data\\textures\\...` spellings of
+    /// the same file share one key and one decode (Fix 2 — the
+    /// census found 2 such duplicate pairs wasting 85 MB /
+    /// ~0.7 s per exterior build). Normalization is the file
+    /// resolution key too (the BSA index is keyed by normalized
+    /// path), so two paths that normalize equal resolve to the
+    /// same file by construction. NOTE: `normalize` lowercases
+    /// — a loose (non-BSA) file with uppercase characters in
+    /// its name would miss the loose-file fast path in
+    /// `read_file` and fall through to the archive index; no
+    /// loose texture files exist in the data, so this is a
+    /// documented edge case, not a live behavior change.
+    pub fn color(
+        diffuse: &str,
+        gradient: Option<&str>,
+        palette_color: bool,
+        palette_alpha: bool,
+    ) -> Self {
+        TextureKey::Color {
+            diffuse: crate::assets::normalize(diffuse),
+            gradient: gradient.map(crate::assets::normalize),
+            palette_color,
+            palette_alpha,
+        }
+    }
+
+    /// Canonical Normal key (same normalization as [`Self::color`]).
+    pub fn normal(path: &str) -> Self {
+        TextureKey::Normal {
+            path: crate::assets::normalize(path),
+        }
+    }
+}
+
 /// One decode job: read + decode one texture. The key IS the job
 /// (it names the files to read and the decode to run).
 pub struct DecodeJob {
@@ -820,5 +857,49 @@ mod tests {
         cache.evict_at_boundary();
         assert_eq!(cache.stats().evictions, 0);
         assert_eq!(cache.stats().ready, 0);
+    }
+
+    /// Fix 2: the two spellings of one file (game path vs
+    /// build-machine path) canonicalize to the SAME key, and
+    /// different files stay different keys.
+    #[test]
+    fn cache_keys_canonicalize_build_machine_paths() {
+        let game = TextureKey::color("textures\\trees\\pine.dds", None, false, false);
+        let build_machine = TextureKey::color(
+            "skyrimhd\\build\\pc\\data\\textures\\trees\\pine.dds",
+            None,
+            false,
+            false,
+        );
+        assert_eq!(game, build_machine, "same file, two spellings, one key");
+        let other = TextureKey::color("textures\\trees\\birch.dds", None, false, false);
+        assert_ne!(game, other, "different files stay different keys");
+        let game_n = TextureKey::normal("textures\\trees\\pine_n.dds");
+        let build_n = TextureKey::normal(
+            "skyrimhd\\build\\pc\\data\\textures\\trees\\pine_n.dds",
+        );
+        assert_eq!(game_n, build_n);
+        // The gradient is normalized too, and the palette flags
+        // still distinguish keys.
+        let grad_game = TextureKey::color(
+            "textures\\fx\\fire.dds",
+            Some("textures\\effects\\gradients\\grad.dds"),
+            true,
+            false,
+        );
+        let grad_build = TextureKey::color(
+            "textures\\fx\\fire.dds",
+            Some("skyrimhd\\build\\pc\\data\\textures\\effects\\gradients\\grad.dds"),
+            true,
+            false,
+        );
+        assert_eq!(grad_game, grad_build);
+        let grad_noflag = TextureKey::color(
+            "textures\\fx\\fire.dds",
+            Some("textures\\effects\\gradients\\grad.dds"),
+            false,
+            false,
+        );
+        assert_ne!(grad_game, grad_noflag, "palette flags still distinguish");
     }
 }
