@@ -640,3 +640,22 @@ if necessary.
 
 **10:30 deliverables:** a clean, reproducible build, test results,
 commit hashes, and an honest list of unresolved defects.
+
+## 9. Round complete — report + corrections (22:11 EST)
+
+Both builders landed inside the target (Cortana 22:01, Ultron 22:11).
+The round-completion record is
+`docs/implementation-round-report-20261119.md` (Jarvis-verified:
+suite re-run at HEAD `cb80409`, probe logs re-read, key renders
+viewed). HEAD `cb80409`, 25 commits since baseline (22 implementation
++ 3 Jarvis doc commits), tree clean, suite dovah-app 339/0/1 +
+dovah-nif 36/0 + 19/0 + dovah-esm baseline + dovah-dds 2/0 + 18/0,
+zero warnings.
+
+**Corrections to this document:**
+- **P8 (§7):** the date move is a SEPARATE commit (`8379645`), not
+  inside the P6 commit. Cortana's handoff records it as part of the
+  P6 change-set, which is the substance of the order; the commit
+  itself is separate.
+- **D1 count (§5/§6):** the true Riverwood (5,-11) count is 2 raw
+  LIGH refs (1 enabled), NOT the round-4 "13". Use 2/1.
