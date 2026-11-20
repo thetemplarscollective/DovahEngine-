@@ -317,9 +317,12 @@ fn main() {
     // ---- Part 5: room bounds vs door planes (Sven's house exit) ----
     // RoomBounds::from_cell is the min/max of object positions; the
     // player clamp holds the player 0.3 m inside it. A door whose
-    // plane sits at (or past) the bounds edge can never be crossed:
-    // the feet stop 0.3 m short of the plane and swinging_door_fires
-    // never sees a crossing. Check both cells.
+    // plane sits at (or past) the bounds edge can never be WALKED
+    // through: the feet stop 0.3 m short of the plane. That no
+    // longer blocks load-door transitions (Skyrim rule 2026-11-20:
+    // USE on a load door transitions with no crossing required),
+    // but it still matters for room doors and for reaching the
+    // doorway to USE it. Check both cells.
     println!("\n=== PART 5: ROOM BOUNDS VS DOOR PLANES ===");
     for (cell_id, door_id, name) in [
         (0x0001cb84u32, 0x0001cbafu32, "SvensHouse"),
@@ -365,7 +368,7 @@ fn main() {
                 if clamp_z > b[2] {
                     "CROSSABLE (clamp is past the plane)"
                 } else {
-                    "BLOCKED (clamp stops short of the plane)"
+                    "WALK-BLOCKED (clamp stops short of the plane; load-door USE transition unaffected)"
                 }
             );
         }

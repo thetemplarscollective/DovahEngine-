@@ -22,10 +22,12 @@
 //! transform), and Bevy position. Sorted by scaled volume.
 //! Part F: geometry simulation — walk from the exterior arrival
 //! spawn through the exterior doorway and test the exact
-//! predicate the game uses (`swinging_door_fires` from doors.rs
-//! — the probe's old local copy of the crossing test drifted,
-//! so Part F now builds a real DoorRuntime) at porch height and
-//! at terrain height.
+//! crossing geometry the game uses (`doorway_crossing` from
+//! doors.rs — the probe's old local copy of the crossing test
+//! drifted, so Part F now builds a real DoorRuntime) at porch
+//! height and at terrain height, plus the USE transition
+//! (`use_door_fires` — Skyrim rule 2026-11-20: USE on a load
+//! door transitions with no walk at all).
 //!
 //! Usage: cargo run -p dovah-app --example inn_door_probe
 
@@ -35,7 +37,7 @@ use dovah_app::assets::AssetProvider;
 use dovah_app::cell::{
     find_xtel_spawn, grid_of_position, load_cell, load_exterior, CellIndex, SceneTarget,
 };
-use dovah_app::doors::{swinging_door_fires, DoorAnim, DoorRuntime};
+use dovah_app::doors::{doorway_crossing, use_door_fires, DoorAnim, DoorRuntime};
 use dovah_bsa::BsaArchive;
 use dovah_esm::{Plugin, Record};
 use dovah_nif::NifFile;
@@ -528,7 +530,7 @@ fn main() {
             rotation: q,
             scale: Vec3::ONE,
         };
-        let door = DoorRuntime::new(
+        let mut door = DoorRuntime::new(
             o.ref_form_id,
             &transform,
             width,
@@ -573,7 +575,7 @@ fn main() {
                 }
                 was_inside = inside;
                 if let Some(pr) = prev {
-                    if swinging_door_fires(&door, Some(pr), p) {
+                    if doorway_crossing(&door, pr, p) {
                         crossed_at = Some(i);
                         break;
                     }
@@ -581,10 +583,21 @@ fn main() {
                 prev = Some(p);
             }
             println!(
-                "  {label}: crossing fires at step {:?} (of {steps}); proximity edge enters at step {:?}",
+                "  {label}: crossing at step {:?} (of {steps}); proximity edge enters at step {:?}",
                 crossed_at, entered_trigger_at
             );
         }
+        // The USE transition (Skyrim rule 2026-11-20): the door
+        // is open (starts_open) and a USE press requested it.
+        door.transition_requested = true;
+        println!(
+            "  USE transition: {}",
+            if use_door_fires(&mut door) {
+                "FIRES"
+            } else {
+                "NEVER FIRES (BUG)"
+            }
+        );
         // Also: does the straight walk pass within USE range?
         let dist_spawn_to_door = ((spawn_bevy.x - plane_point.x).powi(2)
             + (spawn_bevy.z - plane_point.z).powi(2))

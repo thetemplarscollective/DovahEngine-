@@ -2,15 +2,17 @@
 //! `cell::load_cell` (the same path the engine takes) and check
 //! the exit door 0x0001cbaf end to end — is it in data.objects,
 //! does its XTEL parse, is it in data.doors (the list the
-//! transition loop iterates), and does `swinging_door_fires`
-//! return true for the real walk from the XTEL arrival point
-//! through the plane? The inn door 0x00013419 is the control.
+//! transition loop iterates), does the real walk from the XTEL
+//! arrival point cross the plane inside the doorway
+//! (`doorway_crossing` — the geometry), and does the USE
+//! transition (`use_door_fires`) fire with the door open and a
+//! USE press requested? The inn door 0x00013419 is the control.
 //!
 //! Usage: cargo run -p dovah-app --example sven_door_probe
 
 use dovah_app::cell::{self, CellData};
 use dovah_app::coords;
-use dovah_app::doors::{swinging_door_fires, DoorAnim, DoorRuntime};
+use dovah_app::doors::{doorway_crossing, use_door_fires, DoorAnim, DoorRuntime};
 use dovah_esm::Plugin;
 use bevy::math::Vec3;
 
@@ -83,7 +85,9 @@ fn check(cell: &CellData, door_id: u32, name: &str) {
         );
         // Walk from the XTEL arrival point through the plane in
         // 0.1 m steps along the plane normal; report the first
-        // step where the predicate fires (if any).
+        // step where the walk crosses inside the doorway
+        // rectangle (the geometry — the transition itself no
+        // longer needs a crossing; the USE check follows).
         if let Some(x) = &o.xtel {
             let arrival = coords::to_bevy_position(x.pos);
             println!(
@@ -91,7 +95,7 @@ fn check(cell: &CellData, door_id: u32, name: &str) {
                 arrival.x, arrival.y, arrival.z
             );
             let mut prev: Option<Vec3> = None;
-            let mut fired_at: Option<f32> = None;
+            let mut crossed_at: Option<f32> = None;
             // Walk from 1.55 m inside to 1.5 m past the plane.
             // The 1.55 m start is deliberate: a 1.50 m start
             // lands EXACTLY on the plane at step 15 (s = 0.0 in
@@ -102,16 +106,30 @@ fn check(cell: &CellData, door_id: u32, name: &str) {
                 let feet = rt.plane_point + rt.plane_normal * s;
                 // Feet at the door's base height (the floor).
                 let feet = Vec3::new(feet.x, rt.base_y, feet.z);
-                if swinging_door_fires(&rt, prev, feet) {
-                    fired_at = Some(s);
-                    break;
+                if let Some(pr) = prev {
+                    if doorway_crossing(&rt, pr, feet) {
+                        crossed_at = Some(s);
+                        break;
+                    }
                 }
                 prev = Some(feet);
             }
-            match fired_at {
-                Some(s) => println!("  predicate FIRES at {s:+.2} m past the plane"),
-                None => println!("  predicate NEVER FIRES along the walk (BUG)"),
+            match crossed_at {
+                Some(s) => println!("  walk crosses the plane at {s:+.2} m (doorway geometry OK)"),
+                None => println!("  walk NEVER crosses the plane inside the doorway (geometry BUG)"),
             }
+            // The USE transition (Skyrim rule 2026-11-20): the
+            // door is open (angle set above) and a USE press
+            // requested it — it must fire with no walk at all.
+            rt.transition_requested = true;
+            println!(
+                "  USE transition: {}",
+                if use_door_fires(&mut rt) {
+                    "FIRES"
+                } else {
+                    "NEVER FIRES (BUG)"
+                }
+            );
         }
     }
 }

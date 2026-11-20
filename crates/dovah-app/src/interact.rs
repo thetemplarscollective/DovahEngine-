@@ -705,6 +705,7 @@ mod tests {
                         lateral: Vec3::X,
                         base_y: 0.0,
                         has_xtel: true,
+                        transition_requested: false,
                         angle: 0.0,
                         target_angle: 0.0,
                     },

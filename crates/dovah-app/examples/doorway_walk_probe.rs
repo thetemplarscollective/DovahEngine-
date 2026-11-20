@@ -1,6 +1,6 @@
 //! Doorway walk probe: can the player physically walk through
-//! each interior load door's plane, and does
-//! `swinging_door_fires` fire along that walk?
+//! each interior load door's plane, and does the USE transition
+//! (`use_door_fires`) fire for it?
 //!
 //! Dylan (2026-11-18 03:35 EST): ALL interior exits are broken
 //! except the inn — the door opens, but the transition never
@@ -10,18 +10,29 @@
 //! ObstacleGrid at the doorway) or the runtime predicate failing
 //! on real walked feet.
 //!
+//! 2026-11-20 rework: the transition no longer needs a walk
+//! (Skyrim rule — USE on a load door transitions immediately),
+//! so the probe now answers two separate questions: (1) the
+//! walk — can the player physically reach and cross the plane
+//! (`doorway_crossing` on real walked feet, with collision);
+//! (2) the USE transition — with the door open and a USE press
+//! requested, does `use_door_fires` fire? The walk still
+//! matters (the player must reach the door to USE it, and room
+//! doors still need walk-through), but a door whose walk never
+//! crosses can still transition on USE.
+//!
 //! Builds the REAL FloorGrid + ObstacleGrid for each cell
 //! (mirroring the scene build exactly — copied from
 //! collision_walk.rs), then walks 0.1 m steps from 2 m inside
 //! the door to 2 m past its plane, applying `walk_step`
-//! (keyboard_move's rule) and testing `swinging_door_fires` at
+//! (keyboard_move's rule) and testing `doorway_crossing` at
 //! every step with the door fully open.
 //!
 //! Cells: Sven's house (RiverwoodSvensHouse, door 0x0001cbaf),
 //! the inn (RiverwoodSleepingGiantInn, door 0x00013419, the
-//! WORKING control), Alvor's house + the trader if their EDIDs
-//! resolve (the parent asked which interiors the fix is verified
-//! against — this probe names them).
+//! WORKING control), and the Trader exit
+//! (RiverwoodRiverwoodTrader, door 0x00070e68 — the door Dylan
+//! could not exit through in v0.4.19 run #2).
 //!
 //! Usage: cargo run -p dovah-app --example doorway_walk_probe
 //! (run from the workspace root; reads test-data/)
@@ -50,9 +61,10 @@ const STEP: f32 = 0.1;
 /// (cell EDID, door ref, expected Bevy door position) — the
 /// position is a sanity check against the loaded data, not the
 /// walk input (the walk uses the loaded ref transform).
-const CASES: [(&str, u32); 2] = [
+const CASES: [(&str, u32); 3] = [
     ("RiverwoodSvensHouse", 0x0001cbaf),
     ("RiverwoodSleepingGiantInn", 0x00013419),
+    ("RiverwoodRiverwoodTrader", 0x00070e68),
 ];
 
 /// Pull positions + indices out of a converted Bevy mesh
@@ -318,7 +330,7 @@ fn main() {
             feet.x, feet.z, feet.y, dir.x, dir.z
         );
         let mut prev_feet: Option<Vec3> = None;
-        let mut fired = false;
+        let mut crossed = false;
         let mut blocked_at: Option<Vec3> = None;
         let mut steps = 0;
         while steps < 40 {
@@ -330,18 +342,25 @@ fn main() {
             let d_prev = prev_feet
                 .map(|p| (p - runtime.plane_point).dot(runtime.plane_normal));
             let d_now = (next - runtime.plane_point).dot(runtime.plane_normal);
-            if doors::swinging_door_fires(&runtime, prev_feet, next) {
-                println!(
-                    "  FIRED at step {} feet=({:.2},{:.2},{:.2}) d_prev={:.2} d_now={:.2}",
-                    steps,
-                    next.x,
-                    next.y,
-                    next.z,
-                    d_prev.unwrap_or(f32::NAN),
-                    d_now
-                );
-                fired = true;
-                break;
+            // The walk tests the PLANE GEOMETRY (does the walked
+            // path cross inside the doorway rectangle?) — the
+            // transition itself no longer needs a crossing (USE
+            // rule, checked below), but the player must be able
+            // to reach and stand at the doorway, and room doors
+            // still need walk-through.
+            if let Some(prev) = prev_feet {
+                if !crossed && doors::doorway_crossing(&runtime, prev, next) {
+                    println!(
+                        "  CROSSED at step {} feet=({:.2},{:.2},{:.2}) d_prev={:.2} d_now={:.2}",
+                        steps,
+                        next.x,
+                        next.y,
+                        next.z,
+                        d_prev.unwrap_or(f32::NAN),
+                        d_now
+                    );
+                    crossed = true;
+                }
             }
             // Log the crossing window (within 0.3 m of the plane)
             // so a near-miss is visible even if the predicate
@@ -382,9 +401,9 @@ fn main() {
                     obstacles.intervals_at(ahead_x, ahead_z)
                 );
             }
-            None if !fired => {
+            None if !crossed => {
                 println!(
-                    "  walk completed 40 steps to ({:.2},{:.2}) feet {:.2} m WITHOUT firing — predicate failed on real walked feet (plane d={:.2})",
+                    "  walk completed 40 steps to ({:.2},{:.2}) feet {:.2} m WITHOUT crossing the plane inside the doorway (plane d={:.2})",
                     feet.x,
                     feet.z,
                     feet.y,
@@ -393,12 +412,30 @@ fn main() {
             }
             None => {}
         }
-        if fired {
-            println!("  VERDICT: door works — walk crosses the plane and the predicate fires");
+        // The USE transition (Skyrim rule 2026-11-20): the door
+        // is open (angle = open_angle, set above) and a USE
+        // press requested the transition — the predicate must
+        // fire with no walk at all.
+        runtime.transition_requested = true;
+        let use_fires = doors::use_door_fires(&mut runtime);
+        println!(
+            "  USE transition: {}",
+            if use_fires {
+                "FIRES (request + open_enough + XTEL)"
+            } else {
+                "NEVER FIRES (BUG)"
+            }
+        );
+        if use_fires && crossed {
+            println!("  VERDICT: door works — walk crosses the plane and the USE transition fires");
+        } else if use_fires && blocked_at.is_some() {
+            println!("  VERDICT: USE transition fires, but the walk is BLOCKED — the player cannot reach the doorway (collision/floor)");
+        } else if use_fires {
+            println!("  VERDICT: USE transition fires — the walk never crossed the plane (doorway geometry note), but no crossing is required");
         } else if blocked_at.is_some() {
-            println!("  VERDICT: door BLOCKED — the player cannot reach the plane (collision/floor)");
+            println!("  VERDICT: door BLOCKED — the player cannot reach the plane (collision/floor), and the USE transition does not fire");
         } else {
-            println!("  VERDICT: predicate FAILED on walked feet — the plane geometry or the predicate is wrong");
+            println!("  VERDICT: predicate FAILED — the USE transition does not fire");
         }
     }
 }

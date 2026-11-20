@@ -241,6 +241,13 @@ pub struct DoorRuntime {
     /// Whether this door teleports (has an XTEL). Room doors do
     /// not — they swing, and the player walks through.
     pub has_xtel: bool,
+    /// A USE press asked this door to transition (set by
+    /// `door_use` on the opening press of an XTEL door, cleared
+    /// on the closing press, consumed by `use_door_fires` when
+    /// the transition fires). The request — not a doorway-plane
+    /// crossing — is what fires a load-door transition (Skyrim
+    /// rule, Dylan 2026-11-20).
+    pub transition_requested: bool,
     /// Current swing angle (radians). 0 = closed.
     pub angle: f32,
     /// Angle the swing is heading for (0 or `anim.open_angle`).
@@ -271,6 +278,7 @@ impl DoorRuntime {
             lateral: transform.rotation * Vec3::X,
             base_y: transform.translation.y,
             has_xtel,
+            transition_requested: false,
             angle,
             target_angle: angle,
         }
@@ -298,6 +306,10 @@ pub struct Doors {
 impl Doors {
     pub fn get(&self, ref_form_id: u32) -> Option<&DoorRuntime> {
         self.doors.get(&ref_form_id)
+    }
+
+    pub fn get_mut(&mut self, ref_form_id: u32) -> Option<&mut DoorRuntime> {
+        self.doors.get_mut(&ref_form_id)
     }
 }
 
@@ -355,22 +367,26 @@ pub fn door_blocks_move(door: &DoorRuntime, current: Vec3, next: Vec3) -> bool {
     !door.is_open_enough() && doorway_crossing(door, current, next)
 }
 
-/// Pure teleport decision for a swinging door (M15): the
-/// transition fires iff the door has an XTEL, is open enough to
-/// walk through, and the player's feet crossed its doorway plane
-/// this frame (`prev_feet` -> `feet`). A closed door never fires
-/// — even mid-crossing — and an open door never fires while the
-/// player stands still inside the trigger (no `prev_feet`, or no
-/// crossing). The arrival grace is applied by the caller, not
-/// here. Unit-tested.
-pub fn swinging_door_fires(door: &DoorRuntime, prev_feet: Option<Vec3>, feet: Vec3) -> bool {
-    if !door.has_xtel || !door.is_open_enough() {
+/// USE-transition decision for a swinging load door: the
+/// transition fires iff the door has an XTEL, is open enough,
+/// and a USE press requested it (`transition_requested`, set by
+/// `door_use` on the opening press). The request is CONSUMED on
+/// firing, so a second check cannot re-fire — the duplicate
+/// guard. A failed check leaves the request set: the door is
+/// still swinging open, and the transition fires the frame it
+/// reaches open_enough. No doorway-plane crossing is required:
+/// in Skyrim, USE on a load door transitions immediately (Dylan
+/// 2026-11-20) — the M15 crossing gate stranded the player in
+/// the Trader (v0.4.19 run #2: exit door open_enough twice, no
+/// transition, because the player never walked through the
+/// plane). Non-XTEL doors never request, so they are
+/// unaffected. Unit-tested.
+pub fn use_door_fires(door: &mut DoorRuntime) -> bool {
+    if !door.has_xtel || !door.is_open_enough() || !door.transition_requested {
         return false;
     }
-    let Some(prev) = prev_feet else {
-        return false;
-    };
-    doorway_crossing(door, prev, feet)
+    door.transition_requested = false;
+    true
 }
 
 /// Nearest door within USE range of the player's feet (horizontal
@@ -444,28 +460,51 @@ pub(crate) fn door_use(
     let Some(door) = doors.doors.get_mut(&ref_form_id) else {
         return;
     };
-    let opening = door.target_angle == 0.0;
-    door.target_angle = if opening { door.anim.open_angle } else { 0.0 };
-    if opening {
-        memory.open.insert(ref_form_id);
+    // Skyrim rule (Dylan 2026-11-20): USE on a load door
+    // transitions — the player never walks through it. The USE
+    // press requests the transition; `door_transition` fires it
+    // the frame the swing reaches open_enough
+    // (`use_door_fires` consumes the request). An already-open
+    // XTEL door takes the request now instead of toggling shut
+    // — USE on an open load door transitions in Skyrim, it
+    // never closes the door. A closing press clears the
+    // request, so a door closed before it opened enough never
+    // transitions. Non-XTEL doors never request.
+    let (verb, action) = if door.has_xtel && door.is_open_enough() {
+        door.transition_requested = true;
+        (
+            "used",
+            format!("door {ref_form_id:#010x} use -> transition requested (already open)"),
+        )
     } else {
-        memory.open.remove(&ref_form_id);
-    }
-    crate::startup_log::log(&format!(
-        "door {:#010x} {}",
-        ref_form_id,
-        if opening { "opening" } else { "closing" }
-    ));
+        let opening = door.target_angle == 0.0;
+        door.target_angle = if opening { door.anim.open_angle } else { 0.0 };
+        if opening {
+            memory.open.insert(ref_form_id);
+            if door.has_xtel {
+                door.transition_requested = true;
+            }
+        } else {
+            memory.open.remove(&ref_form_id);
+            door.transition_requested = false;
+        }
+        (
+            if opening { "opened" } else { "closed" },
+            format!(
+                "door {:#010x} {}",
+                ref_form_id,
+                if opening { "opening" } else { "closing" }
+            ),
+        )
+    };
+    crate::startup_log::log(&action);
     // Press log: `press: use #N -> opened door 0x...`.
     if let Some(log) = press_log.as_deref_mut() {
         if let Some(count) = log.claim(crate::touch::PressButton::Use) {
             crate::startup_log::log(&crate::touch::PressLog::format_line(
                 crate::touch::PressButton::Use,
                 count,
-                Some(&format!(
-                    "{} door 0x{ref_form_id:08x}",
-                    if opening { "opened" } else { "closed" }
-                )),
+                Some(&format!("{verb} door 0x{ref_form_id:08x}")),
             ));
         }
     }
@@ -495,8 +534,11 @@ pub fn door_swing(
         // predicate requires it, and the v0.4.13 phone log shows
         // doors opening with no transition following. One line
         // per opening; if the phone log shows open_enough=true
-        // and still no transition, the failure is in the
-        // crossing/feet side (door_transition), not the swing.
+        // with transition_requested=true and still no
+        // transition, the failure is in `door_transition` (or
+        // the arrival grace), not the swing — and if the request
+        // is false, `door_use` never asked (the door opened
+        // without a USE press, e.g. from memory).
         let was_open_enough = door.is_open_enough();
         let speed = door.anim.open_angle.abs() / door.anim.duration.max(0.05);
         let step = speed * dt;
@@ -508,11 +550,12 @@ pub fn door_swing(
         };
         if !was_open_enough && door.is_open_enough() {
             crate::startup_log::log(&format!(
-                "door {:#010x} open_enough (angle {:.2} / {:.2} rad, has_xtel={})",
+                "door {:#010x} open_enough (angle {:.2} / {:.2} rad, has_xtel={}, transition_requested={})",
                 door.ref_form_id,
                 door.angle,
                 door.anim.open_angle,
-                door.has_xtel
+                door.has_xtel,
+                door.transition_requested
             ));
         }
     }
@@ -543,6 +586,7 @@ mod tests {
             lateral: Vec3::X,
             base_y: 0.0,
             has_xtel: true,
+            transition_requested: false,
             angle: 0.0,
             target_angle: 0.0,
         }
@@ -703,83 +747,103 @@ mod tests {
     }
 
     #[test]
-    fn swinging_door_fires_closed_never_fires() {
+    fn use_door_fires_xtel_open_requested_fires() {
         let mut door = test_door();
-        let from = Vec3::new(0.0, 0.0, -1.0);
-        let to = Vec3::new(0.0, 0.0, 1.0);
-        // Closed + walking through the plane: no teleport.
-        assert!(!swinging_door_fires(&door, Some(from), to));
-        // A crack (less than half the 18 deg swing): still no
-        // teleport — the player is blocked (see
-        // door_blocks_move_closed_vs_open) and the transition
-        // must not fire under them either.
-        door.angle = -0.1;
-        assert!(!swinging_door_fires(&door, Some(from), to));
-    }
-
-    #[test]
-    fn swinging_door_fires_open_crossing_fires() {
-        let mut door = test_door();
-        let from = Vec3::new(0.0, 0.0, -1.0);
-        let to = Vec3::new(0.0, 0.0, 1.0);
-        // Past half swing + crossing: the teleport fires.
+        // Past half swing + a USE request: the transition fires
+        // — with no feet involved at all. Standing still in
+        // front of the door is exactly the Skyrim case (the
+        // Trader exit, v0.4.19 run #2).
         door.angle = -0.2;
-        assert!(swinging_door_fires(&door, Some(from), to));
-        // Fully open + crossing the other way: also fires
-        // (both directions work through the same code path).
+        door.transition_requested = true;
+        assert!(use_door_fires(&mut door));
+        // The request was consumed by the firing.
+        assert!(!door.transition_requested);
+        // Fully open + requested: also fires.
         door.angle = -0.31415927;
-        assert!(swinging_door_fires(&door, Some(to), from));
+        door.transition_requested = true;
+        assert!(use_door_fires(&mut door));
     }
 
     #[test]
-    fn swinging_door_fires_from_below_within_two_metres() {
-        // The inn-return defense-in-depth: the porch is 1.35 m
-        // above the street, so a player crossing the doorway
-        // plane from street level (feet at base_y - 1.35) must
-        // still fire. Beyond 2.0 m below, no fire.
+    fn use_door_fires_no_request_never_fires() {
+        let mut door = test_door();
+        // Open, but no USE press ever asked (a door left open
+        // from memory, or opened by the scene build): no
+        // transition — the player must USE the door.
+        door.angle = -0.31415927;
+        assert!(!use_door_fires(&mut door));
+        assert!(!door.transition_requested);
+    }
+
+    #[test]
+    fn use_door_fires_not_open_enough_never_fires() {
+        let mut door = test_door();
+        door.transition_requested = true;
+        // Closed + requested: no transition — the open_enough
+        // validation is preserved.
+        assert!(!use_door_fires(&mut door));
+        // A crack (less than half the 18 deg swing): still no
+        // transition.
+        door.angle = -0.1;
+        assert!(!use_door_fires(&mut door));
+        // A failed check leaves the request set: the door is
+        // still swinging open, and the transition fires the
+        // frame it reaches open_enough.
+        assert!(door.transition_requested);
+        door.angle = -0.2;
+        assert!(use_door_fires(&mut door));
+    }
+
+    #[test]
+    fn use_door_fires_no_xtel_never_fires() {
+        let mut door = test_door();
+        // A swinging room door (no XTEL) never transitions,
+        // however open — the player just walks through it.
+        // `door_use` never sets the request for one, but the
+        // predicate must not fire even if the flag were set.
+        door.has_xtel = false;
+        door.angle = -0.31415927;
+        door.transition_requested = true;
+        assert!(!use_door_fires(&mut door));
+    }
+
+    #[test]
+    fn use_door_fires_duplicate_never_fires() {
         let mut door = test_door();
         door.angle = -0.31415927;
-        // Street level: fires.
-        assert!(swinging_door_fires(
+        door.transition_requested = true;
+        // First check fires and consumes the request; a second
+        // check — the duplicate — does not fire.
+        assert!(use_door_fires(&mut door));
+        assert!(!use_door_fires(&mut door));
+    }
+
+    #[test]
+    fn doorway_crossing_from_below_within_two_metres() {
+        // The inn-return geometry (ex-crossing predicate test,
+        // kept on `doorway_crossing` where the window lives —
+        // it still gates `door_blocks_move`): the porch is
+        // 1.35 m above the street, so a player crossing the
+        // doorway plane from street level (feet at base_y -
+        // 1.35) must still cross. Beyond 2.0 m below, no cross.
+        let door = test_door();
+        // Street level: crosses.
+        assert!(doorway_crossing(
             &door,
-            Some(Vec3::new(0.0, -1.35, -1.0)),
+            Vec3::new(0.0, -1.35, -1.0),
             Vec3::new(0.0, -1.35, 1.0)
         ));
-        // Just inside the window: fires.
-        assert!(swinging_door_fires(
+        // Just inside the window: crosses.
+        assert!(doorway_crossing(
             &door,
-            Some(Vec3::new(0.0, -1.99, -1.0)),
+            Vec3::new(0.0, -1.99, -1.0),
             Vec3::new(0.0, -1.99, 1.0)
         ));
-        // Beyond the window: no fire.
-        assert!(!swinging_door_fires(
+        // Beyond the window: no cross.
+        assert!(!doorway_crossing(
             &door,
-            Some(Vec3::new(0.0, -2.01, -1.0)),
+            Vec3::new(0.0, -2.01, -1.0),
             Vec3::new(0.0, -2.01, 1.0)
-        ));
-    }
-
-    #[test]
-    fn swinging_door_fires_needs_crossing_and_xtel() {
-        let mut door = test_door();
-        door.angle = -0.31415927;
-        // Open but standing still inside the trigger: no
-        // crossing, no teleport — USE never teleports the player
-        // on the spot.
-        assert!(!swinging_door_fires(
-            &door,
-            Some(Vec3::new(0.0, 0.0, 0.5)),
-            Vec3::new(0.0, 0.0, 0.5)
-        ));
-        // No previous frame (just arrived): no teleport.
-        assert!(!swinging_door_fires(&door, None, Vec3::new(0.0, 0.0, 1.0)));
-        // A swinging room door (no XTEL) never teleports, however
-        // open: the player just walks through it.
-        door.has_xtel = false;
-        assert!(!swinging_door_fires(
-            &door,
-            Some(Vec3::new(0.0, 0.0, -1.0)),
-            Vec3::new(0.0, 0.0, 1.0)
         ));
     }
 

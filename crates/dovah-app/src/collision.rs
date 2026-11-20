@@ -371,7 +371,7 @@ fn clip_half_plane(
 
 /// The blocking predicate: do any obstacle intervals overlap the
 /// band `[band_lo, band_hi]`? Pure — the unit-tested core of
-/// horizontal collision (the `swinging_door_fires` pattern).
+/// horizontal collision (the `doorway_crossing` pattern).
 /// The overlap is STRICT at the boundaries: an interval that
 /// merely touches the band (a riser topping out exactly at
 /// `feet + STEP_HEIGHT`) does NOT block, matching the step-up

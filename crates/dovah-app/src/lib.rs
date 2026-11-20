@@ -1398,18 +1398,20 @@ fn build_windowed_app(
         .add_systems(Update, poll_load.run_if(in_state(AppState::Loading)))
         // v0.2.2: first-frame marker — logs on ticks 1 and 2.
         .add_systems(Update, log_frame_tick_system)
-        // M9: walking through a door loads the scene on the other
+        // M9: USE on a load door loads the scene on the other
         // side. Runs after movement so it sees this frame's
         // position, InGame only (never during a load). M15: USE
-        // toggles the nearest door, the swing animates toward its
-        // target, and only then does the transition check the
-        // crossing — chained in that order. M17: USE also picks
-        // up loose items and loots containers — after the door
-        // system, before the swing, and each skips the press when
-        // a higher-priority target is in range. M18: USE on an
-        // NPC opens dialogue — between doors and pickup (door >
-        // dialogue > pickup > container), so one press does one
-        // thing.
+        // toggles the nearest door and requests the transition
+        // for a load door; the swing animates toward its target,
+        // and the transition fires the frame it reaches
+        // open_enough — chained in that order (no doorway-plane
+        // crossing required, Skyrim rule 2026-11-20). M17: USE
+        // also picks up loose items and loots containers — after
+        // the door system, before the swing, and each skips the
+        // press when a higher-priority target is in range. M18:
+        // USE on an NPC opens dialogue — between doors and pickup
+        // (door > dialogue > pickup > container), so one press
+        // does one thing.
         .add_systems(
             Update,
             (
@@ -1972,11 +1974,6 @@ struct DoorState {
     /// grace expires, by which time the player is recorded as
     /// inside and must walk out and back in to trigger.
     grace_frames: u32,
-    /// The player's feet position last frame (M15): plane
-    /// crossings are computed from prev -> now. `None` until the
-    /// first frame after a transition — `reset_door_state` clears
-    /// it, so no stale crossing can fire on arrival.
-    prev_feet: Option<bevy::math::Vec3>,
 }
 
 /// Horizontal trigger radius around a door ref, in metres. The
@@ -1995,7 +1992,6 @@ const DOOR_GRACE_FRAMES: u32 = 30;
 fn reset_door_state(mut state: ResMut<DoorState>) {
     state.inside.clear();
     state.grace_frames = DOOR_GRACE_FRAMES;
-    state.prev_feet = None;
 }
 
 /// Everything a door transition despawns: the whole spawned
@@ -2016,27 +2012,33 @@ fn inside_door_trigger(trigger: bevy::math::Vec3, feet: bevy::math::Vec3) -> boo
     horizontal < DOOR_TRIGGER_RADIUS_M && vertical < DOOR_TRIGGER_HEIGHT_M
 }
 
-/// Walk through a door, load the scene on the other side (M9).
-/// Swinging doors (M15) fire on CROSSING the doorway plane while
-/// the door is open enough — never through a closed door, and
-/// never the moment USE is pressed (the player must walk through;
-/// a proximity edge + open-gate would teleport them while they
-/// still stood inside the 1.2 m radius). Doors with no swinging
-/// panel keep the M9 proximity edge: a transition fires only when
-/// the player ENTERS the trigger radius (was outside last frame,
-/// inside this frame), never while standing inside it — so
-/// arriving through a door never bounces the player straight
-/// back. On firing: the scene entities and the player/camera
-/// despawn, a worker thread loads the destination from the shared
-/// parsed plugin, the loading screen comes back, and the state
-/// flips to Loading. `poll_load` takes it from there.
+/// USE a door, load the scene on the other side (M9, M15
+/// reworked 2026-11-20). Swinging load doors fire on the USE
+/// request: `door_use` sets `transition_requested` on the
+/// opening press, and the transition fires the frame the swing
+/// reaches open_enough — no doorway-plane crossing is required.
+/// In Skyrim, USE on a load door transitions immediately; the
+/// old crossing gate stranded the player in the Trader (v0.4.19
+/// run #2: exit door open_enough twice, no transition). The
+/// request is consumed on firing, so a transition already in
+/// flight cannot re-fire; the state flip to Loading is the
+/// second guard (this system runs InGame-only). Doors with no
+/// swinging panel keep the M9 proximity edge: a transition
+/// fires only when the player ENTERS the trigger radius (was
+/// outside last frame, inside this frame), never while standing
+/// inside it — so arriving through a door never bounces the
+/// player straight back. On firing: the scene entities and the
+/// player/camera despawn, a worker thread loads the destination
+/// from the shared parsed plugin, the loading screen comes back,
+/// and the state flips to Loading. `poll_load` takes it from
+/// there.
 #[allow(clippy::too_many_arguments)]
 fn door_transition(
     mut commands: Commands,
     cell: Option<Res<cell::CellData>>,
     plugin: Option<Res<SharedPlugin>>,
     mut door_state: ResMut<DoorState>,
-    doors: Option<Res<doors::Doors>>,
+    doors: Option<ResMut<doors::Doors>>,
     player: Query<&Transform, With<Player>>,
     scene_entities: DespawnOnTransition<'_, '_>,
     mut next_state: ResMut<NextState<AppState>>,
@@ -2065,16 +2067,20 @@ fn door_transition(
     if door_state.grace_frames > 0 {
         door_state.grace_frames -= 1;
     }
-    let prev_feet = door_state.prev_feet;
     let mut fired: Option<(SceneTarget, SpawnPoint)> = None;
+    let mut doors = doors;
     for door in &cell.doors {
-        match doors.as_deref().and_then(|d| d.get(door.ref_form_id)) {
-            // M15 swinging door: cross the plane while open.
-            // The decision itself is the pure, unit-tested
-            // `swinging_door_fires` (doors.rs) — closed doors
-            // never fire, open doors fire only on a crossing.
+        match doors
+            .as_deref_mut()
+            .and_then(|d| d.get_mut(door.ref_form_id))
+        {
+            // M15 swinging door: USE-requested and open enough.
+            // The decision itself is the unit-tested
+            // `use_door_fires` (doors.rs) — it consumes the
+            // request on firing, so a duplicate check cannot
+            // re-fire. No doorway-plane crossing is required.
             Some(runtime) => {
-                if firing && doors::swinging_door_fires(runtime, prev_feet, feet) {
+                if firing && doors::use_door_fires(runtime) {
                     fired = Some((door.target.clone(), door.spawn));
                     break;
                 }
@@ -2096,7 +2102,6 @@ fn door_transition(
             }
         }
     }
-    door_state.prev_feet = Some(feet);
     let Some((target, spawn)) = fired else {
         return;
     };
