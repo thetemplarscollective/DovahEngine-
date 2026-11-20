@@ -942,16 +942,18 @@ fn append_objects(
         } else {
             base.field(b"MODL").map(|f| f.as_str())
         };
-        // M14: interior LIGH bases have no model — they are pure
-        // light sources. The inn's 8 candles/fire lights are ALL
+        // M14/D1: LIGH bases have no model — they are pure light
+        // sources. The inn's 8 candles/fire lights are ALL
         // model-less, so the no-model filter used to drop every
         // one of them before the light parse below, and the inn
         // shipped with zero real lights (M12 log: lights: 1 =
-        // the central fallback only). Exempt them — but only in
-        // interiors: M14 is an interior-only pass and the
-        // exterior must stay exactly as M11/M13 left it.
-        let is_interior_light = data.interior && base.type_str() == "LIGH";
-        if model_path.is_none() && !is_actor && !is_interior_light {
+        // the central fallback only). M14 exempted them in
+        // interiors only; D1 extends the exemption to exteriors
+        // (round-4 probe: 13 LIGH refs in the Riverwood 3x3
+        // block, all model-less, all dropped — 0 lights outdoors
+        // was a filter artifact, not Skyrim data).
+        let is_light = base.type_str() == "LIGH";
+        if model_path.is_none() && !is_actor && !is_light {
             data.skipped_no_model += 1;
             continue;
         }
@@ -1600,7 +1602,7 @@ mod tests {
     }
 
     #[test]
-    fn interior_ligh_refs_survive_without_a_model() {
+    fn ligh_refs_survive_without_a_model() {
         use dovah_esm::Field;
 
         // A model-less LIGH base (no MODL — pure light, like all
@@ -1655,12 +1657,18 @@ mod tests {
         assert_eq!(light.color, [0xc6, 0xa2, 0x64]);
         assert!(light.flickers());
 
-        // Exterior: the same ref is still dropped — M14 is
-        // interior-only, and the exterior must stay untouched.
+        // Exterior: D1 — the same ref survives too. M14 was
+        // interior-only; the round-4 probe showed 13 model-less
+        // LIGH refs in the Riverwood 3x3 being dropped by this
+        // filter, which is why the exterior reported 0 lights.
         let mut exterior = empty_cell_data("Tamriel".to_string(), 0x3c, false, None);
         append_objects(&[&refr], &by_form_id, &npc_index, &mut exterior);
-        assert_eq!(exterior.objects.len(), 0);
-        assert_eq!(exterior.skipped_no_model, 1);
+        assert_eq!(exterior.objects.len(), 1);
+        assert_eq!(exterior.skipped_no_model, 0);
+        let light = exterior.objects[0].light.expect("light parsed");
+        assert_eq!(light.radius, 512);
+        assert_eq!(light.color, [0xc6, 0xa2, 0x64]);
+        assert!(light.flickers());
     }
 
     #[test]
