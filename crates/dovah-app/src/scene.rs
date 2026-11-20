@@ -4932,6 +4932,9 @@ mod tests {
                     fade: 1.0,
                 }),
                 is_actor: false,
+                is_creature: false,
+                actor_models: Vec::new(),
+                xtel: None,
             }
         }
         let basement = light_object(0x0009dcf2, 504, true);
