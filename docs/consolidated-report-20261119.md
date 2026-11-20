@@ -1264,3 +1264,40 @@ with process + system swap — the telemetry the 1 GiB vs
 default** — the A/B decides that. Acceptance gate
 unchanged: sustained session + both door directions +
 crash reproduced or eliminated.
+
+## 15. v0.4.20 DELIVERED (2026-11-20 ~15:12 EST)
+
+- **Source commit:** `ef128f3` (bump on top of the verified
+  round HEAD `0b69118`; suite 378/0/1, zero warnings).
+- **APK:** `dovahengine-v0.4.20.apk`, 497,396,385 B,
+  SHA-256
+  `a393ac07725ba3f79ea7c4756e09bdec4a9774c03a68a12b20495558f27a559f`,
+  Drive
+  https://drive.google.com/file/d/1OMBglUhZTfibF1bok8Gd2WBQaD2zQSbk/view?usp=drivesdk
+- **Verified:** aapt badging versionCode **16778260**,
+  versionName **0.4.20**; apksigner v2+v3 true; Law B
+  string count 1; new-code strings present in the binary
+  (`texture cache snapshot:` ×1, `pickup detail:` ×1);
+  Cargo.lock byte-identical before/after the build
+  (`a7724612…`, CARGO_NET_OFFLINE=true).
+- **Build:** ~110 s, incremental from the v0.4.19
+  worktree's cached aarch64 artifacts (worktree updated to
+  ef128f3, source verified clean at that commit).
+- **In it:** the door fix (USE on an XTEL door
+  transitions — Trader exit testable), pickup/loot detail
+  lines, 5 s cache snapshots, the `mem:` heartbeat with
+  process + system swap.
+- **NOT in it:** no default-budget change (4 GiB stays;
+  the 1 GiB vs 4 GiB A/B decides), no onTrimMemory, no
+  D5/D6/D7/D8, no audit-gap work.
+- **Playtest (Dylan):** install over the old one, don't
+  uninstall first. Route: inn → exterior → Trader in +
+  Trader EXIT (the defect case) → Sven's house entry/exit
+  if the exit works. Then the 1 GiB vs 4 GiB A/B (same
+  route, `texture_cache_budget_mb = 1024` in
+  dovahengine.cfg for the 1 GiB arm, anisotropy held at
+  4×), a no-mace comparison run, and a bug report right
+  after any crash. Copy the log BEFORE relaunching.
+- **Acceptance gate (unchanged):** not playable until it
+  survives a sustained session, both load-door directions
+  work, and the crash is reproduced or eliminated.
