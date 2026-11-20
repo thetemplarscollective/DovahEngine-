@@ -296,22 +296,27 @@ pub enum TextureState {
     Missing,
 }
 
-/// D4 (2026-11-19, Dylan-approved): the texture cache's byte
-/// budget. The cache never evicted within a run — the v0.4.17
-/// phone log showed the cost (inn build-done RSS 1594 MB vs
-/// v0.4.16's 553 MB). 1 GiB covers ~2 scenes' working sets
-/// (inn 255 textures + exterior 201, heavy overlap, mostly
-/// ≤1024²) and bounds the leak across transitions (~8% of the
-/// phone's 12 GB). Eviction is safe (dropping the cache's
-/// handle frees the asset only if no live material holds one;
-/// otherwise the asset stays alive and the next request
-/// re-decodes via the workers) and re-decode is
-/// worker-overlapped. Err toward too-large on first
-/// implementation (no churn); tune down from telemetry. The
-/// budget bounds GROWTH across transitions — it does not shrink
-/// a single scene's peak (live materials hold their textures
-/// regardless of the cache).
-pub const TEXTURE_CACHE_BUDGET_BYTES: u64 = 1 << 30;
+/// Cache-budget design (D4, revised 2026-11-20 by the loading
+/// investigation — docs/loading-regression-investigation-20261120.md):
+/// the budget is a RUNTIME value (see [`TextureCache::new`]),
+/// read from `dovahengine.cfg` (`texture_cache_budget_mb`,
+/// `config.rs`) with a 4096 MB measurement default and a 1024 MB
+/// selectable baseline. The D4 1 GiB bound CAUSED the v0.4.18
+/// exterior regression (25 s -> 59 s): the inn+exterior working
+/// set is 3,879 MB, so the bound evicted textures mid-build and
+/// forced 307-366 re-decodes. The 1 GiB figure's design
+/// assumption ("covers ~2 scenes' working sets") was REFUTED by
+/// measurement — 56 keys >= 16 MB hold 68% of the bytes, and six
+/// 85.3 MB 4096^2 keys alone are half the old budget. (The
+/// mid-build eviction itself is removed by Fix 1, next commit;
+/// until then the runtime budget behaves exactly like the old
+/// const.) The budget bounds growth ACROSS transitions — it does
+/// not shrink a single scene's peak (live materials hold their
+/// textures regardless of the cache). 4 GiB is NOT approved as
+/// permanent (Dylan 03:27 EST) — the phone log decides
+/// between the measurement default and the baseline.
+pub const TEXTURE_CACHE_BUDGET_MB_DEFAULT: u64 = 4096;
+pub const TEXTURE_CACHE_BUDGET_MB_BASELINE: u64 = 1024;
 
 /// Cache telemetry for the phone log (D4).
 #[derive(Debug, Clone, Copy, Default)]
@@ -330,12 +335,12 @@ pub struct CacheStats {
 /// handle. A Bevy Resource, NOT per-scene: it lives across the
 /// inn -> exterior transition, so shared textures (WoodPost02,
 /// StoneFloor01, ...) decode once per RUN, not once per scene.
-/// D4: bounded by [`TEXTURE_CACHE_BUDGET_BYTES`], LRU eviction
-/// (a monotonic sequence counter; touched on `get` and
-/// `mark_ready`). Eviction drops the cache's handle only —
+/// Bounded by the runtime budget (see [`TextureCache::new`]),
+/// LRU eviction (a monotonic sequence counter; touched on `get`
+/// and `mark_ready`). Eviction drops the cache's handle only —
 /// Bevy's handle refcounting keeps any asset a live material
 /// holds, so eviction can never free a texture in use.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct TextureCache {
     map: HashMap<TextureKey, TextureState>,
     /// Decoded bytes held by Ready entries.
@@ -348,9 +353,42 @@ pub struct TextureCache {
     evictions: u64,
     /// Bytes freed by evictions so far this run.
     evicted_bytes: u64,
+    /// The eviction budget in bytes (runtime-configurable —
+    /// Fix 1b; `Default` is the 1 GiB baseline here — the 4 GiB
+    /// measurement default lands with Fix 1, when the budget
+    /// stops binding mid-build).
+    budget_bytes: u64,
+}
+
+impl Default for TextureCache {
+    fn default() -> Self {
+        Self::new(TEXTURE_CACHE_BUDGET_MB_BASELINE * 1024 * 1024)
+    }
 }
 
 impl TextureCache {
+    /// A cache with the given eviction budget in bytes. The app
+    /// constructs it from `dovahengine.cfg`
+    /// (`texture_cache_budget_mb`); tests use small budgets to
+    /// exercise eviction without real images.
+    pub fn new(budget_bytes: u64) -> Self {
+        TextureCache {
+            map: HashMap::new(),
+            bytes: 0,
+            last_used: HashMap::new(),
+            seq: 0,
+            evictions: 0,
+            evicted_bytes: 0,
+            budget_bytes,
+        }
+    }
+
+    /// The configured eviction budget in bytes (for the
+    /// startup log line).
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget_bytes
+    }
+
     /// Look up a texture's state (`None` = never requested).
     /// Touches Ready entries (refreshes their LRU position).
     pub fn get(&mut self, key: &TextureKey) -> Option<&TextureState> {
@@ -431,7 +469,7 @@ impl TextureCache {
     /// evictable — `keep` is never a victim). Only Ready entries
     /// hold bytes, so InFlight/Missing entries are untouched.
     fn evict_until_under_budget(&mut self, keep: &TextureKey) {
-        while self.bytes > TEXTURE_CACHE_BUDGET_BYTES {
+        while self.bytes > self.budget_bytes {
             let victim = self
                 .map
                 .iter()
@@ -684,13 +722,13 @@ mod tests {
         let big = TextureKey::Normal {
             path: "big.dds".to_string(),
         };
-        cache.mark_ready(big.clone(), Handle::default(), 2 * TEXTURE_CACHE_BUDGET_BYTES);
+        cache.mark_ready(big.clone(), Handle::default(), 2 * (1 << 30));
         assert!(matches!(
             cache.get(&big),
             Some(TextureState::Ready(..))
         ));
         assert_eq!(cache.stats().evictions, 0);
-        assert_eq!(cache.stats().bytes, 2 * TEXTURE_CACHE_BUDGET_BYTES);
+        assert_eq!(cache.stats().bytes, 2 * (1 << 30));
     }
 
     /// D4: re-marking a Ready key replaces its byte accounting
