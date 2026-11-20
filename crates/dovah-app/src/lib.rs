@@ -392,6 +392,14 @@ struct Args {
     /// diagnostic; the phone never sets this, and it is NOT
     /// enabled by default. See `scene::SunShadows`.
     mobile_sun_shadows: bool,
+    /// GPU occlusion culling (`--occlusion`, D6, OPT-IN
+    /// ONLY): the camera gets a `DepthPrepass` +
+    /// `OcclusionCulling` (Bevy's two-phase GPU culling,
+    /// no baking). A desktop-proof diagnostic; the phone
+    /// never sets this, and it is NOT enabled by default —
+    /// only enable it if the measurement shows a speedup.
+    /// See `scene::OcclusionOverride`.
+    occlusion: bool,
     only_light: Option<u32>,
     ambient: Option<f32>,
     /// Point-light shadow normal bias override
@@ -517,6 +525,7 @@ fn parse_args() -> Result<Args, String> {
         no_shadows: false,
         sun_shadows: false,
         mobile_sun_shadows: false,
+        occlusion: false,
         only_light: None,
         ambient: None,
         shadow_bias: None,
@@ -562,6 +571,7 @@ fn parse_args() -> Result<Args, String> {
             "--no-shadows" => args.no_shadows = true,
             "--sun-shadows" => args.sun_shadows = true,
             "--mobile-sun-shadows" => args.mobile_sun_shadows = true,
+            "--occlusion" => args.occlusion = true,
             "--only-light" => {
                 let raw = value(&mut it, "--only-light")?;
                 let hex = raw.strip_prefix("0x").unwrap_or(&raw);
@@ -960,6 +970,7 @@ fn run() -> Result<(), String> {
                 args.sun_shadows,
                 args.mobile_sun_shadows,
             ));
+            app.insert_resource(scene::OcclusionOverride(args.occlusion));
             app.insert_resource(scene::OnlyLight(args.only_light));
             app.insert_resource(scene::AmbientOverride(args.ambient));
             app.insert_resource(scene::ShadowBiasOverride(args.shadow_bias));

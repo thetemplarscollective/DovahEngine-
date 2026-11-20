@@ -933,6 +933,24 @@ impl SunShadows {
     }
 }
 
+/// Whether the camera gets GPU occlusion culling (D6,
+/// OPT-IN ONLY). Absent = off (the windowed path never
+/// inserts this — the phone keeps the uncapped camera).
+/// The screenshot path inserts it from `--occlusion`: the
+/// camera gets a `DepthPrepass` + `OcclusionCulling`
+/// (Bevy's two-phase GPU culling — the depth prepass
+/// splits into early/late, a hierarchical Z-buffer tests
+/// bounding boxes, fully occluded meshes skip vertex
+/// processing entirely; no baking, fully dynamic).
+/// Occlusion culling REQUIRES the depth prepass — without
+/// it the `OcclusionCulling` component is ignored — and is
+/// incompatible with deferred shading (we use forward, so
+/// fine). Only enable it if the measurement shows a
+/// speedup: the culling itself costs a depth pyramid +
+/// bounding-box tests. See `Args::occlusion`.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OcclusionOverride(pub bool);
+
 /// Spawn only this point light (by ref form ID). `None` = all
 /// lights. Absent = all lights (the windowed path never
 /// inserts this). The screenshot path inserts it from
@@ -4786,6 +4804,9 @@ pub fn spawn_camera(
     // defaults (Sample4 / TonyMcMapface).
     msaa_override: Option<Res<MsaaOverride>>,
     tonemapping_override: Option<Res<TonemappingOverride>>,
+    // D6 opt-in: GPU occlusion culling (`--occlusion`).
+    // Absent = off — the windowed path never inserts this.
+    occlusion: Option<Res<OcclusionOverride>>,
 ) {
     // Phase-boundary log (9/9 crash diagnosis): spawn_camera
     // is the first real work in the OnEnter(InGame) chain, so
@@ -4838,38 +4859,60 @@ pub fn spawn_camera(
         .map(|o| o.0)
         .unwrap_or(None)
         .unwrap_or_default();
-    match target {
+    let occlusion = occlusion.map(|o| o.0).unwrap_or(false);
+    // `.id()` on both arms: the entity is needed after the
+    // match for the D6 insert, and the EntityCommands borrow
+    // must end before `commands.entity()` is called (E0502
+    // otherwise — the same shape as D5's sun spawn).
+    let camera_entity = match target {
         Some(target) => {
-            commands.spawn((
-                bevy::camera::Camera3d::default(),
-                bevy::camera::RenderTarget::Image(target.image.clone().into()),
-                bevy::ui::IsDefaultUiCamera,
-                exposure,
-                msaa,
-                tonemapping,
-                projection,
-                transform,
-                PlayerCamera,
-                Player,
-                crate::player::PlayerPhysics::default(),
-                angles,
-            ));
+            commands
+                .spawn((
+                    bevy::camera::Camera3d::default(),
+                    bevy::camera::RenderTarget::Image(target.image.clone().into()),
+                    bevy::ui::IsDefaultUiCamera,
+                    exposure,
+                    msaa,
+                    tonemapping,
+                    projection,
+                    transform,
+                    PlayerCamera,
+                    Player,
+                    crate::player::PlayerPhysics::default(),
+                    angles,
+                ))
+                .id()
         }
         None => {
-            commands.spawn((
-                bevy::camera::Camera3d::default(),
-                bevy::ui::IsDefaultUiCamera,
-                exposure,
-                msaa,
-                tonemapping,
-                projection,
-                transform,
-                PlayerCamera,
-                Player,
-                crate::player::PlayerPhysics::default(),
-                angles,
-            ));
+            commands
+                .spawn((
+                    bevy::camera::Camera3d::default(),
+                    bevy::ui::IsDefaultUiCamera,
+                    exposure,
+                    msaa,
+                    tonemapping,
+                    projection,
+                    transform,
+                    PlayerCamera,
+                    Player,
+                    crate::player::PlayerPhysics::default(),
+                    angles,
+                ))
+                .id()
         }
+    };
+    // D6: opt-in GPU occlusion culling — the DepthPrepass
+    // is REQUIRED (OcclusionCulling is ignored without it).
+    // Both branches above share this insert, so the
+    // screenshot and windowed cameras behave identically
+    // when the flag is on. Off by default; the windowed
+    // path never inserts the resource.
+    if occlusion {
+        commands.entity(camera_entity).insert((
+            bevy::core_pipeline::prepass::DepthPrepass,
+            bevy::render::occlusion_culling::OcclusionCulling,
+        ));
+        crate::startup_log::log("camera: occlusion culling on (DepthPrepass + OcclusionCulling)");
     }
 }
 
