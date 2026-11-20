@@ -25,9 +25,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// in `image_from_rgba_mips`. A process-wide static because the
 /// texture decoders run on worker threads with no resource access
 /// (same pattern as the E1 emissive-scale override in dovah-nif).
-/// Default 1 (no anisotropy — the current behaviour). Set from
-/// `--anisotropy` before any texture is decoded; clamped to [1, 16].
-static ANISOTROPY_OVERRIDE: AtomicU32 = AtomicU32::new(1);
+/// Default 4 (Linear + 4x — the E2 measurement build, Dylan
+/// 2026-11-20). Set from `--anisotropy` (CLI) or `dovahengine.cfg`
+/// before any texture is decoded; clamped to [1, 16].
+static ANISOTROPY_OVERRIDE: AtomicU32 = AtomicU32::new(4);
 
 /// Set the sampler anisotropy level (1 = none, up to 16).
 /// Values outside [1, 16] are clamped.
@@ -35,30 +36,9 @@ pub fn set_anisotropy_override(level: u32) {
     ANISOTROPY_OVERRIDE.store(level.clamp(1, 16), Ordering::SeqCst);
 }
 
-/// The current sampler anisotropy level (1 when unset).
+/// The current sampler anisotropy level (4 when unset).
 pub fn anisotropy_override() -> u32 {
     ANISOTROPY_OVERRIDE.load(Ordering::SeqCst)
-}
-
-/// Linear-filter override (E2 control experiment): when true,
-/// `image_from_rgba_mips` uses Linear min/mag/mipmap filters
-/// even at anisotropy 1. Separates the filter effect from the
-/// anisotropy effect — the 4×/8×/16× A/B conflated them, because
-/// WebGPU requires Linear filters whenever anisotropy > 1.
-/// Default false (filters follow the anisotropy — the current
-/// behaviour). Set from `--linear-filter` before any texture is
-/// decoded.
-static LINEAR_FILTER_OVERRIDE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Force Linear sampler filters regardless of anisotropy.
-pub fn set_linear_filter_override(linear: bool) {
-    LINEAR_FILTER_OVERRIDE.store(linear, Ordering::SeqCst);
-}
-
-/// True when Linear filters are forced.
-pub fn linear_filter_override() -> bool {
-    LINEAR_FILTER_OVERRIDE.load(Ordering::SeqCst)
 }
 
 /// Roughness-curve override (implementation stage E3): when true,
@@ -684,24 +664,20 @@ fn image_from_rgba_mips(
     // site; UI PNGs load through Bevy's own loader, not here,
     // so they are untouched.
     // E2 experiment: anisotropy from the process-wide override
-    // (default 1 = none, the current behaviour). Vanilla
+    // (default 4 — the measurement build). Vanilla
     // Skyrim uses 8–16×; thin foliage needles thin 4–10× at
     // glancing angles without it (Church F2.2). WebGPU REQUIRES
     // linear min/mag/mipmap filters whenever anisotropy > 1 —
     // a Nearest filter + anisotropy 4 fails device validation
     // ("Invalid filter mode for minFilter: Nearest") and exits
-    // the app (seen 2026-11-20 00:15 UTC) — so the filters follow
-    // the anisotropy: Linear above 1, the current Nearest
-    // default at 1 (no behaviour change at the default). The
-    // `--linear-filter` control flag forces Linear even at 1,
-    // so the E2 control render can separate the filter effect
-    // from the anisotropy effect.
+    // the app (seen 2026-11-20 00:15 UTC). E2 verdict (round 1):
+    // Linear filtering is ~73% of the foliage gain, so the
+    // filters are Linear UNCONDITIONALLY now — even at
+    // anisotropy 1 (the Linear + 1x baseline) — and the
+    // `--linear-filter` control flag is gone (its experiment
+    // is complete).
     let aniso = anisotropy_override();
-    let filter = if aniso > 1 || linear_filter_override() {
-        ImageFilterMode::Linear
-    } else {
-        ImageFilterMode::Nearest
-    };
+    let filter = ImageFilterMode::Linear;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
@@ -1224,17 +1200,15 @@ mod tests {
     #[test]
     fn anisotropy_override_sets_sampler_clamp() {
         // E2: the override reaches the sampler built by
-        // image_from_rgba_mips. Guard resets the statics so the
-        // next test sees the defaults (1, no linear force).
-        // This test owns BOTH sampler statics — a second test
-        // flipping them in parallel would race (cargo test runs
-        // tests in parallel), so the linear-filter assertions
-        // live here, not in their own test.
+        // image_from_rgba_mips. Guard resets the static so the
+        // next test sees the default (4). This test owns the
+        // sampler static — a second test flipping it in
+        // parallel would race (cargo test runs tests in
+        // parallel), so all filter assertions live here.
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
-                set_anisotropy_override(1);
-                set_linear_filter_override(false);
+                set_anisotropy_override(4);
             }
         }
         let _guard = Reset;
@@ -1250,65 +1224,38 @@ mod tests {
                 ImageFilterMode::Nearest,
             ),
         };
+        let linear = (
+            ImageFilterMode::Linear,
+            ImageFilterMode::Linear,
+            ImageFilterMode::Linear,
+        );
         let tiny = vec![0u8; 4 * 4 * 4];
+        // The E2 default: 4x, Linear filters.
+        set_anisotropy_override(4);
+        let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(clamp_of(&img), 4);
+        assert_eq!(filters_of(&img), linear);
         set_anisotropy_override(8);
         let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
         assert_eq!(clamp_of(&img), 8);
         // WebGPU requires linear filters whenever anisotropy > 1
         // (Nearest + anisotropy fails device validation).
-        assert_eq!(
-            filters_of(&img),
-            (
-                ImageFilterMode::Linear,
-                ImageFilterMode::Linear,
-                ImageFilterMode::Linear
-            )
-        );
+        assert_eq!(filters_of(&img), linear);
         set_anisotropy_override(16);
         let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
         assert_eq!(clamp_of(&img), 16);
-        // At the default 1 the filters stay Nearest (current
-        // behaviour, no change).
+        assert_eq!(filters_of(&img), linear);
+        // At anisotropy 1 (the Linear + 1x baseline) the
+        // filters are STILL Linear — E2 made Linear
+        // unconditional (the Nearest path was the defect).
         set_anisotropy_override(1);
         let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
         assert_eq!(clamp_of(&img), 1);
-        assert_eq!(
-            filters_of(&img),
-            (
-                ImageFilterMode::Nearest,
-                ImageFilterMode::Nearest,
-                ImageFilterMode::Nearest
-            )
-        );
+        assert_eq!(filters_of(&img), linear);
         // Out-of-range clamps to [1, 16], never 0.
         set_anisotropy_override(0);
         assert_eq!(anisotropy_override(), 1);
         set_anisotropy_override(64);
         assert_eq!(anisotropy_override(), 16);
-        // E2 control: --linear-filter forces Linear filters at
-        // anisotropy 1 (and touches only the filters — the
-        // clamp stays 1). Off again -> Nearest at 1x.
-        set_anisotropy_override(1);
-        set_linear_filter_override(true);
-        let img = image_from_rgba_mips(4, 4, 1, tiny.clone(), TextureFormat::Rgba8UnormSrgb);
-        assert_eq!(clamp_of(&img), 1);
-        assert_eq!(
-            filters_of(&img),
-            (
-                ImageFilterMode::Linear,
-                ImageFilterMode::Linear,
-                ImageFilterMode::Linear
-            )
-        );
-        set_linear_filter_override(false);
-        let img = image_from_rgba_mips(4, 4, 1, tiny, TextureFormat::Rgba8UnormSrgb);
-        assert_eq!(
-            filters_of(&img),
-            (
-                ImageFilterMode::Nearest,
-                ImageFilterMode::Nearest,
-                ImageFilterMode::Nearest
-            )
-        );
     }
 }

@@ -77,6 +77,9 @@ pub mod character;
 /// drifts (collision_walk).
 pub mod collision;
 mod combat;
+/// Public so examples and the texture-cache budget reader share
+/// the one `dovahengine.cfg` parser (E2 + Cortana's loading fix).
+pub mod config;
 /// Public so examples (diagnostics) can use the REAL mesh/texture
 /// conversion path instead of a copy that drifts (pine_light_test).
 pub mod convert;
@@ -420,16 +423,10 @@ struct Args {
     /// Sampler anisotropy level (`--anisotropy`,
     /// implementation stage E2): the `anisotropy_clamp`
     /// applied to every DDS world texture's sampler (1, 2, 4,
-    /// 8 or 16). `None` = 1 (no anisotropy, the current
-    /// behaviour). The phone never sets this; the A/B decides
-    /// the shipped value.
+    /// 8 or 16). `None` = the `dovahengine.cfg` value, or 4
+    /// when the file is absent (the E2 measurement build).
+    /// Precedence: CLI flag > config file > default 4.
     anisotropy: Option<u32>,
-    /// Force Linear sampler filters (`--linear-filter`, E2
-    /// control): Linear min/mag/mipmap filters even at
-    /// anisotropy 1, so the control render separates the
-    /// filter effect from the anisotropy effect. `false` =
-    /// filters follow the anisotropy (the current behaviour).
-    linear_filter: bool,
     /// Roughness curve (`--roughness-curve`,
     /// implementation stage E3): `true` = Mudcrab's curve
     /// `(2/(g+2))^0.25`, `false` = ours (the ln map). The
@@ -520,7 +517,6 @@ fn parse_args() -> Result<Args, String> {
         doll: None,
         emissive_scale: None,
         anisotropy: None,
-        linear_filter: false,
         roughness_curve_mudcrab: false,
         screenshot_loading: false,
         save_test: false,
@@ -648,7 +644,6 @@ fn parse_args() -> Result<Args, String> {
                 }
                 args.anisotropy = Some(level);
             }
-            "--linear-filter" => args.linear_filter = true,
             "--roughness-curve" => {
                 match value(&mut it, "--roughness-curve")?.as_str() {
                     "mudcrab" => args.roughness_curve_mudcrab = true,
@@ -800,6 +795,22 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
+/// Resolve the effective sampler anisotropy (E2).
+/// Precedence: CLI flag > config file > default 4. Returns the
+/// level and where it came from (for the startup log). A config
+/// value equal to the default reports as "default" — the value
+/// is identical, and the config note line above already says
+/// whether the file was loaded.
+fn effective_anisotropy(cli: Option<u32>, cfg: &config::DovahConfig) -> (u32, &'static str) {
+    if let Some(level) = cli {
+        (level, "cli --anisotropy")
+    } else if cfg.anisotropy != config::DEFAULT_ANISOTROPY {
+        (cfg.anisotropy, "dovahengine.cfg")
+    } else {
+        (config::DEFAULT_ANISOTROPY, "default")
+    }
+}
+
 fn run() -> Result<(), String> {
     // M8: mutated only by the Android branch below; allow the
     // unused-mut warning on desktop.
@@ -812,21 +823,6 @@ fn run() -> Result<(), String> {
     if let Some(scale) = args.emissive_scale {
         dovah_nif::set_effect_emissive_scale_override(Some(scale));
         startup_log::log(&format!("effect emissive scale override: {scale}"));
-    }
-    // E2 experiment: apply the sampler anisotropy override
-    // before any texture is decoded (the decoders read the
-    // static at image-build time, on worker threads). Absent
-    // on Android (no CLI flags) — the default (1) applies.
-    if let Some(level) = args.anisotropy {
-        convert::set_anisotropy_override(level);
-        startup_log::log(&format!("sampler anisotropy override: {level}x"));
-    }
-    // E2 control: force Linear sampler filters even at
-    // anisotropy 1 (separates the filter effect from the
-    // anisotropy effect). Absent on Android (no CLI flags).
-    if args.linear_filter {
-        convert::set_linear_filter_override(true);
-        startup_log::log("sampler linear-filter override: on");
     }
     // E3 experiment: apply the roughness-curve override before
     // any material is built (material_cache_key reads the
@@ -871,6 +867,23 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    // E2 + loading fix: read dovahengine.cfg from the data dir
+    // (the Android branch above resolved args.data on the phone;
+    // on desktop it is the --data dir or the compile-time
+    // test-data path). MUST run before any texture is decoded —
+    // the decoders read the anisotropy static at image-build
+    // time, on worker threads. Precedence for anisotropy: CLI
+    // flag > config file > default 4. The notes record BOTH
+    // keys (anisotropy + texture_cache_budget_mb) as actually
+    // read, so the phone log is attributable to a config; the
+    // budget itself is consumed by the texture cache (Cortana).
+    let (cfg, notes) = config::load(&args.data);
+    for note in &notes {
+        startup_log::log(note);
+    }
+    let (level, source) = effective_anisotropy(args.anisotropy, &cfg);
+    convert::set_anisotropy_override(level);
+    startup_log::log(&format!("sampler anisotropy: {level}x ({source})"));
     if args.scripts {
         // M7 wiring: report the cell's scripts, no window.
         // Synchronous — no app, no loading screen. The report is
@@ -2129,6 +2142,13 @@ pub fn main() {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "<no writable log dir>".to_string())
     ));
+    // E2 measurement build: the phone log must name the exact
+    // build (git hash, embedded at build time by build.rs) and
+    // the device, alongside the config (logged in run() once
+    // the data dir resolves). Without these three, a phone log
+    // is not attributable to a config or a commit.
+    startup_log::log(&format!("build commit: {}", env!("DOVAH_GIT_HASH")));
+    startup_log::log(&format!("device: {}", device_info()));
     #[cfg(target_os = "android")]
     startup_log::log(&format!(
         "ANDROID_APP present: {}",
@@ -2141,9 +2161,61 @@ pub fn main() {
     }
 }
 
+/// Device info for the startup log (E2 measurement build).
+/// Android: model + release from /system/build.prop ("unknown"
+/// when the file is unreadable). Desktop: OS + arch from
+/// `std::env::consts`.
+fn device_info() -> String {
+    #[cfg(target_os = "android")]
+    {
+        let mut model = "unknown".to_string();
+        let mut release = "unknown".to_string();
+        if let Ok(prop) = std::fs::read_to_string("/system/build.prop") {
+            for line in prop.lines() {
+                if let Some(v) = line.strip_prefix("ro.product.model=") {
+                    model = v.trim().to_string();
+                }
+                if let Some(v) = line.strip_prefix("ro.build.version.release=") {
+                    release = v.trim().to_string();
+                }
+            }
+        }
+        format!("Android {release} ({model})")
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_anisotropy_precedence() {
+        // E2: CLI wins over the config file; the config file
+        // wins over the default; a config value equal to the
+        // default reports as "default" (value-identical).
+        let cfg_default = config::DovahConfig::default();
+        let cfg_1 = config::DovahConfig {
+            anisotropy: 1,
+            ..config::DovahConfig::default()
+        };
+        assert_eq!(effective_anisotropy(None, &cfg_default), (4, "default"));
+        assert_eq!(
+            effective_anisotropy(None, &cfg_1),
+            (1, "dovahengine.cfg")
+        );
+        assert_eq!(
+            effective_anisotropy(Some(8), &cfg_1),
+            (8, "cli --anisotropy")
+        );
+        assert_eq!(
+            effective_anisotropy(Some(1), &cfg_default),
+            (1, "cli --anisotropy")
+        );
+    }
 
     #[test]
     fn load_receiver_survives_a_poisoned_lock() {
