@@ -1429,6 +1429,19 @@ pub struct ShaderMaterial {
     pub specular_strength: f32,
 }
 
+impl ShaderMaterial {
+    /// SLSF1 bit 15 (Refraction) or bit 16 (Fire_Refraction):
+    /// vanilla renders the shape in the refraction pass — it
+    /// distorts the background instead of drawing a surface.
+    /// Refraction shapes WITH a diffuse still carry a visible
+    /// surface (flame atronach armor); only the no-diffuse
+    /// ones are distortion-only — see
+    /// [`Mesh::is_refraction_only`].
+    pub fn refraction(&self) -> bool {
+        self.shader_flags_1 & 0x8000 != 0 || self.shader_flags_1 & 0x10000 != 0
+    }
+}
+
 /// A shape's `BSEffectShaderProperty` material metadata (E1):
 /// the palette-remap flags, the emissive color + multiple, and
 /// the falloff parameters. `None` when the shape has no effect
@@ -2046,6 +2059,24 @@ impl Mesh {
     pub fn is_editor_geometry(&self) -> bool {
         is_editor_geometry_name(&self.name, &self.parent_node)
     }
+
+    /// A refraction-only distortion shape (E1): a lighting
+    /// shader with SLSF1 Refraction (bit 15) or Fire_Refraction
+    /// (bit 16) set and NO diffuse texture. Vanilla renders
+    /// these in the refraction pass (nearly invisible — they
+    /// distort the background); we have no refraction pass, so
+    /// rendering them as opaque lit slabs is worse than
+    /// skipping them. Census (Meshes0/1, 2026-11-20): 297 such
+    /// shapes, 0 with nonzero emissive — nothing visible is
+    /// lost. The 86 refraction shapes WITH a diffuse (flame
+    /// atronach armor) keep rendering — their visible surface
+    /// is the diffuse, only the refraction shimmer is lost.
+    pub fn is_refraction_only(&self) -> bool {
+        match &self.shader_material {
+            Some(m) => m.refraction() && self.textures.diffuse.is_none(),
+            None => false,
+        }
+    }
 }
 
 /// Name-based editor-geometry test (see `Mesh::
@@ -2515,6 +2546,7 @@ impl NifFile {
                         if !mesh.vertices.is_empty()
                             && !mesh.indices.is_empty()
                             && !mesh.is_editor_geometry()
+                            && !mesh.is_refraction_only()
                         {
                             found.push((idx, mesh));
                         }
@@ -2536,6 +2568,7 @@ impl NifFile {
                 if !mesh.vertices.is_empty()
                     && !mesh.indices.is_empty()
                     && !mesh.is_editor_geometry()
+                    && !mesh.is_refraction_only()
                 {
                     found.push((idx, mesh));
                 }
@@ -7018,6 +7051,133 @@ mod tests {
             t.normal.as_deref(),
             Some("textures\\clutter\\woodfires\\WoodFires01_n.dds")
         );
+    }
+
+    /// Root node -> one BSTriShape ("Plane03:0") -> a lighting
+    /// shader carrying Plane03's exact flags (0x82418309:
+    /// Refraction + Fire_Refraction set) -> a texture set.
+    /// Blocks: 0 node, 1 shape, 2 shader, 3 set.
+    fn refraction_nif(slots: Vec<String>) -> NifFile {
+        let node = Block::Node(NodeBlock {
+            av: AvObject {
+                net: ObjectNet {
+                    name: "Scene Root".to_string(),
+                    extra_data: Vec::new(),
+                    controller: -1,
+                },
+                flags: 0,
+                translation: [0.0; 3],
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                scale: 1.0,
+                collision_object: -1,
+            },
+            children: vec![1],
+            effects: vec![],
+        });
+        let vertex = |x: f32, y: f32, u: f32, v: f32| BsVertex {
+            position: Some([x, y, 0.0]),
+            bitangent_x: None,
+            uv: Some([u, v]),
+            normal: None,
+            bitangent_y: None,
+            tangent: None,
+            bitangent_z: None,
+            color: None,
+            eye_data: None,
+        };
+        let shape = Block::BsTriShape(Box::new(BsTriShapeBlock {
+            av: AvObject {
+                net: ObjectNet {
+                    name: "Plane03:0".to_string(),
+                    extra_data: Vec::new(),
+                    controller: -1,
+                },
+                flags: 0,
+                translation: [0.0; 3],
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                scale: 1.0,
+                collision_object: -1,
+            },
+            bounding_sphere: ([0.0, 0.0, 0.0], 1.0),
+            skin: -1,
+            shader_property: 2,
+            alpha_property: -1,
+            vertex_desc: 0,
+            num_triangles: 1,
+            num_vertices: 3,
+            vertices: vec![
+                vertex(0.0, 0.0, 0.0, 0.0),
+                vertex(1.0, 0.0, 1.0, 0.0),
+                vertex(0.0, 1.0, 0.0, 1.0),
+            ],
+            triangles: vec![[0, 1, 2]],
+            particle_vertices: vec![],
+            particle_normals: vec![],
+            particle_triangles: vec![],
+        }));
+        let shader = Block::LightingShaderProperty(LightingShaderPropertyBlock {
+            net: ObjectNet {
+                name: "Plane03:0".to_string(),
+                extra_data: Vec::new(),
+                controller: -1,
+            },
+            shader_type: 0,
+            shader_flags_1: 0x82418309,
+            shader_flags_2: 0,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            texture_set: 3,
+            emissive_color: [0.0, 0.0, 0.0],
+            emissive_multiple: 1.0,
+            texture_clamp_mode: 0,
+            alpha: 1.0,
+            refraction_strength: 0.0,
+            glossiness: 80.0,
+            specular_color: [1.0, 1.0, 1.0],
+            specular_strength: 1.0,
+            lighting_effect_1: 0.0,
+            lighting_effect_2: 0.0,
+            extra: ShaderTypeExtra::None,
+        });
+        let set = Block::ShaderTextureSet(ShaderTextureSetBlock { textures: slots });
+        NifFile {
+            version: 0x1402_0007,
+            user_version: 12,
+            bs_version: 100,
+            header_string: String::new(),
+            author: String::new(),
+            process_script: String::new(),
+            export_script: String::new(),
+            strings: Vec::new(),
+            blocks: vec![node, shape, shader, set],
+            root_indices: vec![0],
+        }
+    }
+
+    #[test]
+    fn meshes_skips_refraction_only_shapes() {
+        // Plane03's exact texture set: _n.dds in slots 0 AND
+        // 1, so the diffuse comes back empty — the refraction
+        // shape is distortion-only and meshes() drops it.
+        let nif = refraction_nif(vec![
+            "textures\\effects\\VaporTileNormal_n.dds".to_string(),
+            "textures\\effects\\VaporTileNormal_n.dds".to_string(),
+        ]);
+        assert_eq!(nif.meshes().len(), 0);
+    }
+
+    #[test]
+    fn meshes_keeps_refraction_shape_with_diffuse() {
+        // Same refraction flags, but a real diffuse texture
+        // (the flame atronach armor case): the visible surface
+        // is the diffuse, so the shape keeps rendering.
+        let nif = refraction_nif(vec![
+            "textures\\clutter\\woodfires\\WoodFires01.dds".to_string(),
+            "textures\\clutter\\woodfires\\WoodFires01_n.dds".to_string(),
+        ]);
+        let meshes = nif.meshes();
+        assert_eq!(meshes.len(), 1);
+        assert!(!meshes[0].is_refraction_only());
     }
 
     #[test]
