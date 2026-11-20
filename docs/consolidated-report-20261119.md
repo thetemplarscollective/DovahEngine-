@@ -1084,3 +1084,76 @@ work, and the crash is reproduced or eliminated.
 **Preserve the progress.** The exterior performance and
 loading improvements are real. Fix the interaction and
 stability problems without giving them back.
+
+## 13. Crash verdict — lmkd killed the game (bugreport, 2026-11-20 14:11 EST)
+
+**VERDICT: Android's low-memory killer (lmkd) killed the
+game. Not a code crash — no panic, no native signal, no
+tombstone, no ANR.** Dylan took a bug report at 14:11:48
+EST after a third crash (run launched 14:09:38, killed
+14:11:26 — this one died OUTDOORS, 1.5 s after the
+exterior build completed, not in the Trader). Evidence:
+`~/workspace/dovahengine/bugreport-20261120/FINDINGS.md`
+(+ `filtered-dovah.txt`, `filtered-kills.txt`); the zip is
+at `~/workspace/user/files/bugreport-pa3quew-CP2A.260605.016-2026-11-20-14-11-48_1_bn2a.zip`
+(61 MB; `dumpstate.txt` analysed by streaming grep, never
+extracted). Jarvis verified the kill line himself.
+
+**The exact line (dumpstate.txt:224137):**
+
+```
+11-20 14:11:26.103 lmkd: Reclaim 'com.dovahengine.inntest'
+(5586), uid 10932, oom_score_adj 0, state 7(0) to free
+587076kB rss, 269672kB anon rss, 1629492kB swap, 51060kB
+dmabuf_pss, 68080kB dmabuf_rss; reason: min watermark is
+breached and swap is low; level: 1
+```
+
+- `oom_score_adj 0` = FOREGROUND app. lmkd kills a
+  foreground app only as a last resort.
+- Footprint at death: RSS 587 MB + swap 1,629 MB + dmabuf
+  ~68 MB ≈ **2.2 GB total**. The 1.6 GB in swap means
+  sustained pressure during the run, not a spike.
+- Timeline: launched 14:09:38; exterior build done
+  14:11:24.6 (+106 s) with the texture cache at 3,726 MB
+  (444 textures, 0 evictions); killed 1.5 s later. The
+  engine's own RSS self-report was ~418 MB — it
+  UNDERSTATES the footprint because it doesn't count swap.
+  (All RSS samples in §§10–11 carry this caveat.)
+- Preceding storm: lmkd killed ~15 cached apps
+  14:10:19–14:10:27 ("min watermark is breached even after
+  kill") before escalating to the game.
+- ActivityManager confirms the death 0.7 s later
+  (14:11:26.778): `Process com.dovahengine.inntest (pid
+  5586) has died: fg TPSL(870,1012)` + `Force removing
+  ActivityRecord ... app died, no saved state`.
+- Ruled out: no tombstone dated 11-20 (newest is 11-19
+  00:58), no ANR file dated 11-20, no fatal-signal line
+  for dovah, no kernel OOM killer, no ActivityManager kill
+  of pid 5586.
+- Aftermath: Dylan relaunched at 14:11:56 (pid 19888,
+  killed 3 s later by Samsung AL_Kill "over 1 slots") and
+  14:12:03 (pid 20380, killed 0.3 s later by "remove task"
+  — he swiped it away).
+
+**The 13:20 / 13:26 Trader deaths are NOT in this
+bugreport** — log buffers rotated (event log starts
+14:03:45). Same signature and the qkei cache figure
+(3,934 MB after the Trader, 96% of budget) strongly
+indicate the same mechanism, but it is NOT directly proven
+for those two. Recorded as SUSPECTED for those, CONFIRMED
+for the 14:11 death. Do not claim otherwise.
+
+**Implications for the fix.** The 4 GiB cache budget is
+the prime suspect, and the 1 GiB vs 4 GiB comparison Dylan
+ordered is now the critical test. Boundary-only eviction
+did NOT help here — the kill came right AFTER a scene
+build completed with the cache UNDER budget (3,726 <
+4,096 MB). Candidates to evaluate: onTrimMemory-driven
+eviction and/or a lower default budget. The falling-fps
+lead (§11.2) now has a mechanism candidate: memory
+pressure → swap thrashing → degrading frame times
+(to be tested against the desktop Trader repro). Ultron's
+investigation has been pivoted accordingly (swap must be
+captured in the memory instrumentation — RSS alone hides
+the pressure).
