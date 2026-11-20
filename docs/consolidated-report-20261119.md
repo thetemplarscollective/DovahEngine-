@@ -1450,3 +1450,107 @@ Notes for the diagnosis:
   arrival pos/rot), the exterior door `0x00070e69`'s XTEL,
   marker-like objects in the cell, and the object Z range.
   Result pending at the time of writing.
+
+## 18. Sven's first entry + crash #5 + door-targeting defect found (2026-11-20 ~18:43 EST)
+
+### vc7d — Sven's house, crashed leaving it
+
+Log: `~/workspace/user/files/dovahengine-startup_0_vc7d.log`
+(805 lines, v0.4.20 commit ef128f3, no cfg file → 4 GiB /
+4× defaults). Route: inn → exterior → Sven's → exterior
+rebuild → crash.
+
+- USE #1 (+52.241 s) inn door `0x00013419` → transition
+  +52.524 s (Riverwood 5,-11).
+- USE #2 (+95.237 s) Sven's entry door `0x0001cbb0` →
+  transition +95.494 s (RiverwoodSvensHouse). **SVEN'S
+  HOUSE ENTERED FOR THE FIRST TIME** (133 real-mesh
+  objects, 2 actors, 6 lights, 26 textures, 1 door;
+  objects wall 2,017 ms — cache reuse).
+- USE #3 (+110.323 s) Sven's exit door `0x0001cbaf` →
+  transition +110.540 s (Riverwood 5,-12). **The exit
+  transition FIRED.**
+- **CRASH #5 — died DURING the exterior rebuild** (~17 s
+  after the exit USE). The build got through objects
+  (940/940, wall 13,066 ms, stages 8,872 ms, gap 4,194
+  ms), dressing start, rasterize, `materials deferred 2
+  objects, 2 worker decodes (21 MB), max stall 1328ms` —
+  then the log STOPS at +127.422 s. No `scene build
+  done`, no cache line, no InGame, no panic/error.
+- **New crash location:** this one died while LOADING,
+  not mid-scene. FPS was steady beforehand (Sven's 16.8 /
+  15.9 / 15.8 — NOT falling; exterior 15.4 / 20.9 / 21.0 /
+  23.3; inn 14.1). No falling-fps pattern in this run.
+- Memory at the last sample (+109.190 s, just before the
+  exit USE): RSS 467 MB (peak 1,843 MB), swap 1,556 MB,
+  sys avail 1,036 MB, sys swap free 11,400/16,383 MB,
+  faults 4,628,700/155,010, cache 470 ready / 3,872 MB
+  held (94% of budget), 0 evictions. Swap grew across the
+  run: 87 → 567 → 1,060 → 1,521 → 1,331 → 1,366 → 1,556
+  MB. The pressure was already severe at the exit press,
+  and the rebuild needs more memory on top. **lmkd
+  SUSPECTED, not proven** (no bugreport).
+- Loading gates: inn wall 14,060 ms (back to ~14 s — the
+  zri1 27.5 s looks like variance/pressure, not a v0.4.20
+  regression); exterior #1 wall 16,300 ms, door-to-outside
+  ~27.4 s; Sven's 2,017 ms; exterior #2 objects wall
+  13,066 ms, then death. 0 re-decodes, 0 evictions all run.
+- Actions: 3 USE presses (all doors), 2 jumps. No
+  pickups/attacks/talks. No errors in the log (only the
+  wgpu-handlers-installed line).
+
+### Trader door probe — results (trader_door_probe.rs)
+
+- Trader cell (0x000133c9): 216 objects, **2 doors**.
+  Object Z range -156.7..549.4; median Z 107.3. The main
+  shop floor is at Z≈240 (chandelier 549.4, lights
+  407–447 hang 2–4 m above it); Z≈0 is a lower level.
+- Door `0x00070e68`: trigger (-191.4,-449.7,240.0),
+  target **Exterior grid (5,-12)**, spawn
+  (21953.8,-45643.8,105.0) yaw -0.819. Raw XTEL: dest
+  `0x00070e69`, arrival pos matches. **Correct.**
+- Door `0x000133e9`: trigger (-191.3,-516.9,-0.0), target
+  **Exterior grid (5,-12)**, spawn (21950.0,-45679.8,
+  -118.3) yaw -0.783. Raw XTEL: dest `0x0001341f`
+  ('RiverwoodTraderExteriorDoor'). **Correct.**
+- Exterior door `0x00070e69`'s XTEL: dest `0x00070e68`,
+  arrival (-197.0,-403.2,240.8) — the shop floor. Correct.
+- **CORRECTION:** `0x000133e9` DOES have an XTEL. The
+  v0.4.19 record (§11, "tried door 0x000133e9 (no XTEL —
+  no transition expected)") was WRONG.
+- **Player-start-marker hypothesis REFUTED:** the only
+  marker-like object in the cell is a fireplace MSTT. No
+  player-start marker exists in the Trader cell.
+- The two doors are stacked: ~1 m apart horizontally,
+  3.4 m apart vertically (Z=240 vs Z=0).
+
+### CONFIRMED DEFECT — door targeting is horizontal-only
+
+`nearest_door_in_range` (doors.rs:394) picks the USE
+target by horizontal distance ONLY (dx, dz — no vertical
+component). With the Trader's doors ~1 m apart
+horizontally and 3.4 m apart vertically, a USE press on
+one floor can target the door on the other floor. The
+item/container path (`interact.rs` `in_use_range`)
+already has the vertical rule (≤ 2.0 m from the EYE,
+feet + 1.7 m); the door path never got it. **Fix
+(briefed to Cortana, agent 0b27a06e):** add the vertical
+gate (same 2.0 m-from-eye rule) AND rank candidates by
+3D distance — the vertical gate alone is not enough,
+because from the ground floor the upper door is 1.73 m
+above the eye (inside 2.0 m); 3D ranking is what makes
+the bottom door win. Unit tests with the Trader's real
+stacked geometry. doors.rs + tests only; suite green
+before reporting done.
+
+### "Upstairs" landing — still UNEXPLAINED
+
+The probe proves the doors resolve correctly and the
+spawn chain (XTEL → SpawnPoint → `to_bevy_position` +
+eye height, scene.rs `spawn_viewpoint`) is verified in
+code. The targeting defect explains a WRONG-DOOR
+transition, but the exact "upstairs" landing is not fully
+explained by it. **What settles it:** a phone log of the
+actual exit press — the `press: use` line names the ref
+that opened, the transition line names the target loaded.
+Dylan's next Trader-exit run is the evidence.
