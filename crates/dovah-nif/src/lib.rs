@@ -3035,8 +3035,26 @@ impl NifFile {
                     return textures;
                 };
                 let get = |slot: usize| set.textures.get(slot).filter(|s| !s.is_empty()).cloned();
-                textures.diffuse = get(0);
-                textures.normal = get(1);
+                // E1: a `_n.dds` path in the diffuse slot is a
+                // normal map, never a color texture (Bethesda's
+                // suffix convention) — Plane03's texture set
+                // carries VaporTileNormal_n.dds in slots 0 AND
+                // 1, and rendering slot 0 as color painted the
+                // hearth smoke plane as rainbow noise. Drop it
+                // from the diffuse slot; when the normal slot is
+                // empty it IS the normal map, so it fills that
+                // slot instead of being lost.
+                let slot0 = get(0);
+                let slot1 = get(1);
+                match slot0 {
+                    Some(d) if d.to_lowercase().ends_with("_n.dds") => {
+                        textures.normal = slot1.or(Some(d));
+                    }
+                    other => {
+                        textures.diffuse = other;
+                        textures.normal = slot1;
+                    }
+                }
                 textures.glow = get(2);
                 textures.height = get(3);
                 textures.environment = get(4);
@@ -6918,6 +6936,88 @@ mod tests {
             data.keys.truncate(1);
         }
         assert!(nif.uv_offset_anim(0).is_none());
+    }
+
+    fn lighting_nif_with_texset(slots: Vec<String>) -> NifFile {
+        let shader = Block::LightingShaderProperty(LightingShaderPropertyBlock {
+            net: ObjectNet {
+                name: "Plane03:0".to_string(),
+                extra_data: Vec::new(),
+                controller: -1,
+            },
+            shader_type: 0,
+            shader_flags_1: 0x82418309,
+            shader_flags_2: 0,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            texture_set: 1,
+            emissive_color: [0.0, 0.0, 0.0],
+            emissive_multiple: 1.0,
+            texture_clamp_mode: 0,
+            alpha: 1.0,
+            refraction_strength: 0.0,
+            glossiness: 80.0,
+            specular_color: [1.0, 1.0, 1.0],
+            specular_strength: 1.0,
+            lighting_effect_1: 0.0,
+            lighting_effect_2: 0.0,
+            extra: ShaderTypeExtra::None,
+        });
+        let set = Block::ShaderTextureSet(ShaderTextureSetBlock { textures: slots });
+        NifFile {
+            version: 0x1402_0007,
+            user_version: 12,
+            bs_version: 100,
+            header_string: String::new(),
+            author: String::new(),
+            process_script: String::new(),
+            export_script: String::new(),
+            strings: Vec::new(),
+            blocks: vec![shader, set],
+            root_indices: vec![0],
+        }
+    }
+
+    #[test]
+    fn shader_textures_never_uses_a_normal_map_as_diffuse() {
+        // Plane03's texture set: VaporTileNormal_n.dds in slots
+        // 0 AND 1 — the diffuse slot must come back empty and
+        // the normal slot keeps the path.
+        let nif = lighting_nif_with_texset(vec![
+            "textures\\effects\\VaporTileNormal_n.dds".to_string(),
+            "textures\\effects\\VaporTileNormal_n.dds".to_string(),
+        ]);
+        let t = nif.shader_textures(0);
+        assert_eq!(t.diffuse, None);
+        assert_eq!(
+            t.normal.as_deref(),
+            Some("textures\\effects\\VaporTileNormal_n.dds")
+        );
+        // Slot 0 _n.dds with an EMPTY slot 1: the path moves to
+        // the normal slot instead of being lost.
+        let nif = lighting_nif_with_texset(vec![
+            "textures\\effects\\VaporTileNormal_n.dds".to_string(),
+        ]);
+        let t = nif.shader_textures(0);
+        assert_eq!(t.diffuse, None);
+        assert_eq!(
+            t.normal.as_deref(),
+            Some("textures\\effects\\VaporTileNormal_n.dds")
+        );
+        // Ordinary texture sets are untouched.
+        let nif = lighting_nif_with_texset(vec![
+            "textures\\clutter\\woodfires\\WoodFires01.dds".to_string(),
+            "textures\\clutter\\woodfires\\WoodFires01_n.dds".to_string(),
+        ]);
+        let t = nif.shader_textures(0);
+        assert_eq!(
+            t.diffuse.as_deref(),
+            Some("textures\\clutter\\woodfires\\WoodFires01.dds")
+        );
+        assert_eq!(
+            t.normal.as_deref(),
+            Some("textures\\clutter\\woodfires\\WoodFires01_n.dds")
+        );
     }
 
     #[test]
