@@ -175,6 +175,115 @@ pub fn rss_mb() -> Option<u64> {
     Some(resident_pages * 4 / 1024)
 }
 
+// ---------------------------------------------------------------------------
+// Continuous memory telemetry (crash investigation, v0.4.19+).
+// The Trader crashes left no panic and no error, so memory is the
+// missing axis: RSS growth, system-wide pressure, and page faults
+// distinguish a memory-pressure death from a driver/thermal one.
+// Every reader is best-effort (`None` when its /proc file is
+// absent) and every parser is pure + unit-tested on fixtures, so
+// the log omits what it cannot read instead of faking a 0.
+
+/// System memory from `/proc/meminfo`: (total MB, available MB).
+/// `MemAvailable` is the kernel's estimate of memory available
+/// for new allocations without swapping — the system-wide
+/// pressure signal. `None` off Linux/Android.
+pub fn meminfo_mb() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    parse_meminfo(&text)
+}
+
+fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
+    let mut total = None;
+    let mut avail = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("MemTotal:") => total = parts.next()?.parse::<u64>().ok(),
+            Some("MemAvailable:") => avail = parts.next()?.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    Some((total? / 1024, avail? / 1024))
+}
+
+/// Peak resident set size (VmHWM) in MB, from
+/// `/proc/self/status`. The high-water mark survives transient
+/// frees, so a crash preceded by a spike still shows it.
+pub fn peak_rss_mb() -> Option<u64> {
+    let text = fs::read_to_string("/proc/self/status").ok()?;
+    parse_status_kb(&text, "VmHWM:").map(|kb| kb / 1024)
+}
+
+/// Swapped-out memory (VmSwap) in MB, from `/proc/self/status`.
+/// On Android the swap device is zram (compressed RAM) — a
+/// non-zero value means the kernel has already pushed this
+/// process's pages out under pressure.
+pub fn swap_mb() -> Option<u64> {
+    let text = fs::read_to_string("/proc/self/status").ok()?;
+    parse_status_kb(&text, "VmSwap:").map(|kb| kb / 1024)
+}
+
+/// One `Key: <kB>` field from `/proc/self/status` text.
+fn parse_status_kb(text: &str, key: &str) -> Option<u64> {
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if parts.next() == Some(key) {
+            return parts.next()?.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+/// Memory pressure (PSI) from `/proc/pressure/memory`: (some
+/// avg10, full avg10) — the percentage of the last 10 s in which
+/// at least one task (some) or ALL non-idle tasks (full) stalled
+/// on memory. Present on Android 10+ (kernel 4.20+); `None` on
+/// older kernels.
+pub fn memory_pressure() -> Option<(f32, f32)> {
+    let text = fs::read_to_string("/proc/pressure/memory").ok()?;
+    parse_pressure(&text)
+}
+
+fn parse_pressure(text: &str) -> Option<(f32, f32)> {
+    let mut some = None;
+    let mut full = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let which = parts.next()?;
+        // Fields look like "avg10=0.18"; find the avg10 one.
+        let avg10 = parts.find_map(|f| f.strip_prefix("avg10=")?.parse::<f32>().ok());
+        match which {
+            "some" => some = avg10,
+            "full" => full = avg10,
+            _ => {}
+        }
+    }
+    Some((some?, full?))
+}
+
+/// Page faults from `/proc/self/stat`: (minor, major). Major
+/// faults mean the page had to be read back from disk/swap — a
+/// rising major-fault count under memory pressure is the kernel
+/// paging the process back in.
+pub fn page_faults() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/self/stat").ok()?;
+    parse_stat_faults(&text)
+}
+
+fn parse_stat_faults(text: &str) -> Option<(u64, u64)> {
+    // The comm field is parenthesised and may itself contain
+    // spaces or parens — split after the LAST ')'.
+    let after = text.rsplit_once(')')?.1;
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    // After comm: state(3) ppid(4) pgrp(5) session(6) tty_nr(7)
+    // tpgid(8) flags(9) minflt(10) cminflt(11) majflt(12) — so
+    // minflt is index 7 and majflt index 9 of the post-paren list.
+    let minflt = fields.get(7)?.parse::<u64>().ok()?;
+    let majflt = fields.get(9)?.parse::<u64>().ok()?;
+    Some((minflt, majflt))
+}
+
 /// Frame counter for the first-frame marker. Call once per Update
 /// tick: logs on tick 1 ("first update tick") and tick 2 ("second
 /// update tick — first frame rendered", since Update 2 only runs
@@ -375,5 +484,71 @@ mod tests {
         let mb = rss_mb();
         assert!(mb.is_some(), "statm unreadable on this platform");
         assert!(mb.unwrap() > 0);
+    }
+
+    #[test]
+    fn parse_meminfo_reads_total_and_available() {
+        let text = "MemTotal:       12288000 kB\nMemFree:          123456 kB\nMemAvailable:    4200000 kB\n";
+        assert_eq!(parse_meminfo(text), Some((12000, 4101)));
+        // A missing field is None, not a faked 0.
+        assert_eq!(parse_meminfo("MemTotal: 12288000 kB\n"), None);
+        assert_eq!(parse_meminfo(""), None);
+    }
+
+    #[test]
+    fn parse_status_kb_reads_vmhwm_and_vmswap() {
+        let text = "Name:\tdovah-app\nVmRSS:\t  642000 kB\nVmHWM:\t 1519000 kB\nVmSwap:\t       0 kB\n";
+        assert_eq!(parse_status_kb(text, "VmHWM:"), Some(1519000));
+        assert_eq!(parse_status_kb(text, "VmSwap:"), Some(0));
+        assert_eq!(parse_status_kb(text, "VmRSS:"), Some(642000));
+        assert_eq!(parse_status_kb(text, "NoSuchKey:"), None);
+    }
+
+    #[test]
+    fn parse_pressure_reads_some_and_full_avg10() {
+        let text = "some avg10=0.18 avg60=0.08 avg300=0.11 total=13027498\nfull avg10=0.00 avg60=0.07 avg300=0.09 total=11714465\n";
+        let (some, full) = parse_pressure(text).expect("both lines parse");
+        assert!((some - 0.18).abs() < 1e-6);
+        assert!((full - 0.00).abs() < 1e-6);
+        assert_eq!(parse_pressure("some avg10=0.18 avg60=0.08 total=1\n"), None);
+        assert_eq!(parse_pressure(""), None);
+    }
+
+    #[test]
+    fn parse_stat_faults_reads_min_and_maj() {
+        // Fields after comm: state ppid pgrp session tty_nr
+        // tpgid flags minflt cminflt majflt ... — the comm
+        // itself contains spaces and parens, so the split must
+        // use the LAST ')'.
+        let text = "12345 (my app (test)) R 1 1 1 0 -1 4194304 109 0 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0";
+        assert_eq!(parse_stat_faults(text), Some((109, 2)));
+        assert_eq!(parse_stat_faults("no parens here"), None);
+        assert_eq!(parse_stat_faults("(x) R 1"), None);
+    }
+
+    #[test]
+    fn meminfo_and_status_and_faults_read_on_linux() {
+        let (total, avail) = meminfo_mb().expect("meminfo readable on Linux");
+        assert!(total > 0 && avail > 0 && avail <= total);
+        let peak = peak_rss_mb().expect("status readable on Linux");
+        assert!(peak > 0);
+        // Swap reads (usually 0 on this box — the read must
+        // succeed, the value is whatever the kernel says).
+        assert!(swap_mb().is_some());
+        let (min, maj) = page_faults().expect("stat readable on Linux");
+        assert!(min > 0);
+        let _ = maj;
+    }
+
+    #[test]
+    fn pressure_reads_when_the_kernel_exposes_it() {
+        // PSI exists on this box (kernel 4.20+) and on Android
+        // 10+; the test asserts the parse, not the presence —
+        // a kernel without PSI returns None, which the memory
+        // line omits rather than faking.
+        if let Some((some, full)) = memory_pressure() {
+            assert!(some >= 0.0 && some <= 100.0);
+            assert!(full >= 0.0 && full <= 100.0);
+        }
     }
 }
