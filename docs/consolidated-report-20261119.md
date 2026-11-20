@@ -1301,3 +1301,100 @@ crash reproduced or eliminated.
 - **Acceptance gate (unchanged):** not playable until it
   survives a sustained session, both load-door directions
   work, and the crash is reproduced or eliminated.
+
+## 16. v0.4.20 phone verdict — run #1 (log zri1, 2026-11-20 18:15 EST)
+
+Log: `gameplay/dovahengine-startup-v0420-zri1-20261120.log`
+(894 lines, +214.4 s run, 4 GiB / 4× defaults, no config
+file). Jarvis verified the key lines himself.
+
+### DOOR FIX VERIFIED ON THE PHONE
+
+- USE #1 (+122.360 s) opened inn door `0x00013419`;
+  open_enough +122.636 s (`has_xtel=true,
+  transition_requested=true`); `door transition: loading
+  Riverwood (5, -11)` +122.638 s. **USE fired the
+  transition with no doorway-plane crossing.**
+- USE #2 (+183.534 s) opened Trader door `0x00070e69`;
+  open_enough +183.829 s; transition +183.832 s. Trader
+  entry via USE works.
+- **Trader EXIT (`0x00070e68`) STILL UNTESTED** — the run
+  ended inside the Trader. Still the priority test.
+
+### Loading (vs v0.4.19 qkei/faqz)
+
+- Inn: objects wall **27.5 s** (stages 4.5 s, gap 23.0 s),
+  start-to-done 30.4 s — SLOWER than v0.4.19's 15.6 s
+  wall. Gap-dominated (decode wait). Swap was already
+  1,069 MB at inn entry with sys avail 1,927 MB — decode
+  workers under swap pressure is a CANDIDATE cause, not a
+  conclusion.
+- Exterior: objects wall **15.5 s** (stages 6.3 s, gap
+  9.2 s) — best yet (v0.4.19: 26.3 s / 18.3 s).
+  Door-to-outside (USE → scene build done): **30.8 s**
+  (v0.4.19: 47.2 s / 30.4 s) — matches the best run.
+- Trader: objects wall 4.7 s, start-to-done 4.8 s (36
+  worker decodes, 207 MB — cache reuse).
+- **0 re-decodes, 0 evictions** all run. Cache: 1,872 MB
+  after inn → 3,726 MB after exterior → 3,934 MB after
+  Trader (96% of budget).
+
+### FPS (still short of 30 everywhere)
+
+- Inn windows 2–12: 19.2, 19.7, 20.6, 18.5, 20.0, 18.7,
+  19.2, 17.8, 17.8, 17.3, 17.2 — steady ~17–20, slightly
+  better than v0.4.19's ~15–17.
+- Exterior: 16.8, 20.4, 11.4, 13.4, 22.7 (best), 17.7.
+- Trader: 17.7, 13.4, 15.0, 8.6, 6.6 — FALLING steadily;
+  final window 30/32 frames >100 ms. Same falling pattern
+  as v0.4.19 crash #2 (15.1 → 7.7). Perf phase window 20:
+  update avg 114.2 ms max 315.3 ms, render avg 152.5 ms
+  max 354.4 ms — both ballooning.
+
+### End of log — silent death again, cause UNPROVEN
+
+- Log ends abruptly at +214.394 s mid-Trader with a
+  cluster diag line. No panic, no error, no exit line.
+- Final mem line (window 21, +211.3 s): RSS 516 MB (peak
+  1,779 MB), swap 1,806 MB, sys avail 886/11,113 MB,
+  **sys swap free 11,906/16,383 MB**, faults
+  5,483,140/472,904, cache 3,934 MB held. Sys avail fell
+  1,927 → 1,117 → 886 MB across the run.
+- **Major faults 472,904** — heavy page-in activity,
+  consistent with swap thrashing (the mechanism Ultron
+  ranked first in §14).
+- **Nuance vs the 14:11 kill:** zram was NOT exhausted
+  here (sys swap free still ~73%), unlike the proven
+  kill where lmkd cited "swap is low". RAM was critically
+  low (886 MB avail) but swap headroom remained. The
+  leading explanation is still another lmkd kill (same
+  silent-death signature), but it is NOT proven without a
+  bugreport. Dylan was asked whether it died on him or he
+  closed it — answer pending.
+- **The instrumentation worked:** 22 cache snapshots +
+  the mem: heartbeat cover the whole Trader stay; the last
+  snapshot (window 21, +211.314 s) lands ~3 s before the
+  log ends. The `sys swap` segment appeared on the phone
+  for the first time (unit-test-verified only until now).
+
+### Dylan's actions this run
+
+One jump press (+119.457 s), two USE presses (the doors).
+No pickups, no attacks, no NPC talks, no container opens
+— the new pickup/loot detail lines never fired, and the
+Iron Mace pickup (last event before v0.4.19 crash #2) was
+not repeated. Water: `water done (6 cells)` at +152.742 s
+— code ran, NOT a water-done claim (Dylan's correction
+stands). Ruffle HUD settled at +61.2 s; dialogue/quest/
+magic/skill indexes all built; starting outfit seeded.
+
+### What stays open
+
+Trader exit (still the priority test); the death's cause
+(needs Dylan's answer + a bugreport if it died); the
+1 GiB vs 4 GiB A/B (now MORE urgent — this run's
+inn slowdown under early swap pressure and the Trader
+falling fps both point at the budget); the no-mace run
+(this run accidentally WAS a no-pickup run — and the fps
+still fell, which weakens the pickup-trigger hypothesis
+further, though the death itself is unconfirmed).
