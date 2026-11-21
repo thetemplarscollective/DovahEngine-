@@ -2354,3 +2354,164 @@ the upper floor); (c) `render_diag=flame-opaque` in
 dovahengine.cfg (decisive fire test); (d) the A/B can
 also run on v0.4.21 (with the P1/P4 residency counters
 live).
+
+## §29 — v0.4.21 phone verdict, run #1 (log nrjv, 2026-11-21 ~00:34 EST)
+
+**Log:** `gameplay/dovahengine-startup-v0421-nrjv-20261121.log`
+(1,135 lines, +219.6 s run; original in
+`~/workspace/user/files/dovahengine-startup_0_nrjv.log`).
+Build commit fad43a0 confirmed, v0.4.21, no
+dovahengine.cfg → defaults 4096 MB / 4×. Route: inn →
+exterior (5,-11) → Trader → exterior (5,-12) → Sven's
+house → **died during the exterior rebuild after
+Sven's exit** (~1.0 s after the exit USE, ~0.7 s after
+worker start — earlier in the rebuild than crash #5,
+which died ~17 s after the exit USE, after objects
+done). Same transition, same crash location as #5.
+Actions: 6 USE (1 pickup + 5 doors), 3 menu, 1 jump,
+1 sprint. One pickup (Cast Iron Pot, +61 s, pickup
+detail fired — second phone firing; the run continued
+~158 s past it, so the pickup is NOT implicated in
+this death). No errors in the log (0 failed NIF
+parses; 2 "not in data" mesh files in the exteriors,
+pre-existing).
+
+**ORDER 2 WORKS — and it already settles deaths.**
+The startup log carries 5 previous exit records,
+low-memory-kill reporting supported: true. Timestamps
+converted to EST:
+- [0] 21:42:50 SIGNALED (2), status 9, rss 0 kB —
+  SIGKILL, NOT the low-memory killer (LMK reporting is
+  supported, so an lmkd kill would have shown
+  LOW_MEMORY). Mechanism UNKNOWN.
+- [1] 18:58:44 LOW_MEMORY (3), rss 83,244 kB —
+  system-reported low-memory kill. 21 s after [2]:
+  a RELAUNCH that died in startup (rss only 83 MB).
+  An unlogged 8th death, CONFIRMED LMKD.
+- [2] 18:58:23 LOW_MEMORY (3), rss 432,752 kB —
+  crash #6 (salmon run). **CONFIRMED LMKD.**
+- [3] 18:41:09 LOW_MEMORY (3), rss 413,920 kB —
+  crash #5 (Sven's-exit rebuild). **CONFIRMED LMKD.**
+- [4] 18:38:30 OTHER (13), rss 0 kB, desc "AL_Kill :
+  over 1 slots" — a Samsung policy kill, NOT lmkd.
+  Mapping: the post-zri1 "upstairs" run (crash #4's
+  log was received 18:15, so #4 predates this record
+  and has rotated out of the 5-record window).
+Crashes #1/#2/#4 are NOT in the records (rotated out
+— only 5 kept); their causes stay unproven. **Death
+tally is now 10 known:** the six logged crashes plus
+the 18:38:30 AL_Kill run, the 18:58:44 relaunch death,
+the 21:42:50 SIGKILL, and this run. Of the 10: #3
+proven lmkd (bugreport); #5, #6, and the relaunch
+confirmed lmkd (exit info); the AL_Kill run is a
+Samsung policy kill; the 21:42:50 SIGKILL is not
+lmkd, mechanism unknown; #1/#2/#4 unproven; this run
+pending (the NEXT launch's exit info names its
+killer — Dylan just needs to launch again and send
+the log).
+
+**TRADER EXIT VERIFIED ON THE PHONE (Order 8).**
+The complete chain, all three lines:
+- USE targeted **0x000133e9** (the GROUND-floor door)
+  from the ground floor: horizontal 2.17 m, vertical
+  (eye) 1.70 m, vertical (feet) 0.00 m, 3D 2.17 m.
+  The targeting fix (95aa155) picked the right
+  floor's door.
+- Transition: 0x000133e9 → Exterior (5,-12), spawn
+  (21950.0, -45679.8, -118.3) yaw -0.783 — matches
+  the probe's expected values exactly.
+- Player spawn: feet (313.57, -1.69, 652.57) —
+  OUTSIDE. He then walked ~13 s in the exterior and
+  entered Sven's. **The "upstairs" bug is fixed for
+  the ground-floor door.** The upper door (0x00070e68)
+  from the upper floor is still untested on the
+  phone. Trader ENTRY also logged cleanly
+  (0x0001341f → feet Y 0.00, ground floor).
+
+**ORDER 6 PHASES + GPT P1 CHECKPOINTS — all fired.**
+`progress replaced` + `progress applied` appear at
+every transition. **The asset counts do NOT drop at
+the replacement moment** — at all four completed
+transitions the counts at "progress applied" are
+identical to "load received" (e.g. inn→exterior:
+299/308 both; Trader entry: 487/697 both). The drop
+happens later (by objects done). This answers the
+GPT P1 checkpoint question from phone data: the
+release lags the replacement, consistent with P3's
+overlap-by-construction finding.
+
+**LOADING GATES:** inn wall 17.8 s (gap 12.9 s);
+exterior (5,-11) wall 20.1 s (gap 12.2 s),
+door-to-outside ~36.1 s; Trader wall 4.0 s;
+exterior (5,-12) wall 8.7 s (cache reuse, 3 new
+textures); Sven's wall 4.8 s. 0 re-decodes, 0
+evictions everywhere. Cache at death: 499 ready,
+4087 MB decoded/uploaded (99.8% of budget). The P1
+relabel is live in the log.
+
+**FPS BY SCENE:** inn windows 3–8: 16.6, 18.0,
+22.3, **23.6**, 22.7, 23.5 — the best inn fps yet.
+Exterior (5,-11): 18.6, 18.7. Trader: 10.4, 11.7 —
+WORSE than v0.4.20's Trader (13–17 steady). Exterior
+(5,-12): 12.7. Sven's: 9.3, 4.8, 6.6 — MUCH worse
+than v0.4.20's Sven's (~16 steady). The decline
+tracks the swap/fault growth (see below). Note this
+run did MORE transitions (5 scenes) than the v0.4.20
+runs, so the later-scene numbers are not a clean
+regression claim — report them as observed, with the
+longer route in mind.
+
+**MEMORY (new counters live on the phone):**
+- RSS falls as swap rises: RSS 1152 → 364–479 MB
+  while swap grows 560 → 1885 MB. RSS + swap ≈
+  2.2 GB total throughout — consistent with Order 4's
+  ~2.1 GB CPU measurement. Peak RSS 1853 MB (same as
+  v0.4.20 runs).
+- Major faults jump AT transitions: +99k across the
+  inn→exterior build, +86k across the Trader entry,
+  +149k across the Trader exit → exterior rebuild;
+  nearly flat within a scene (56k → 59k over ~40 s
+  in the inn). Final: 531,390.
+- **Thermal peaked at 89.6 C** (w13, during the
+  exterior (5,-12) build; cpu 2918 MHz at that
+  sample). First thermal data from the phone. Whether
+  throttling contributed to the fps decline is NOT
+  established — the decline tracks the fault growth
+  more cleanly.
+- img cpu 9–21 MB (small — EDI's Order 4 finding
+  visible in the log). img gpu est 4101 MB vs img
+  extracted 4216 MB at death: est is LIVE, extracted
+  is CUMULATIVE — the 115 MB gap is released
+  textures. They track exactly within a scene.
+- Mesh counters behave the same way (live vs
+  cumulative): mesh gpu 2 MB vs mesh extracted 55 MB
+  at death (Sven's has few meshes live). NOT a
+  defect — the P4 split works as designed.
+- Sys avail 1910 → 913–979 MB at the end (low-water
+  870 MB at Sven's build done). Sys swap free stayed
+  10.6–12.8 GB of 16.4 GB — zram NOT exhausted.
+- At the fatal transition: swap 1693 MB, sys avail
+  916 MB, cache 99.8% full, img gpu est 4101 MB.
+
+**SWAPIO ABSENT — follow-up for Ultron.** The Order 5
+`swapio` segment (pswpin/pswpout) appears ZERO times
+in the log. Likely cause: /proc/vmstat unreadable on
+Android (SELinux) or the fields absent, and the
+formatter omits None segments. The pswpin/pswpout
+distinction (swap faults vs file-backed faults) was
+Order 5's key deliverable — check whether the read
+fails and whether any alternative source exists. Do
+NOT claim the counter works on the phone until a log
+shows it.
+
+**P0 GATE STATUS after this run:** (1) ordinary
+interior→exterior transition ✓ (full phase lines);
+(2) Sven's exit route — transition FIRED, rebuild did
+NOT complete (same crash location as #5); (3)
+Trader ground-floor exit ✓ VERIFIED (landed outside,
+targeting fix works); (4) full logs preserved ✓.
+Still outstanding: the upper Trader door from the
+upper floor; `render_diag=flame-opaque` (no config
+file this run, 0 render-diag lines); the Order 3/P5
+A/B; the P2 bug report during a long session; this
+run's exit info (next launch).
