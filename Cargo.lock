@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "dovah-app"
-version = "0.4.21"
+version = "0.4.22"
 dependencies = [
  "android-activity",
  "bevy",
