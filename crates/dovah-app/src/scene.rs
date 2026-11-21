@@ -4615,6 +4615,37 @@ pub(crate) fn spawn_chunk(
                 stats.misses
             ));
         }
+        // Persistent disk cache (rev2 §3.3): the companion line
+        // — one per scene build, alongside the texture-cache
+        // line above. The counters are cumulative since the
+        // cache opened; package 6 makes them per-build and adds
+        // the four timers (extract+hash, cache read, BCn decode,
+        // bake load/blend). Emitted even when the cache is off
+        // so the A/B arms are distinguishable in the log.
+        match crate::diskcache::disk_cache() {
+            Some(cache) => {
+                let stats = cache.stats();
+                crate::startup_log::log(&format!(
+                    "disk cache: enabled, budget {} MB, used {} MB, entries {}",
+                    cache.budget_bytes() / (1024 * 1024),
+                    cache.accounted_bytes() / (1024 * 1024),
+                    cache.entry_count()
+                ));
+                crate::startup_log::log(&format!(
+                    "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, evictions {}, corrupt {}, stale {}",
+                    stats.hits,
+                    stats.misses,
+                    stats.bytes_read / (1024 * 1024),
+                    stats.bytes_written / (1024 * 1024),
+                    stats.evictions,
+                    stats.corrupt,
+                    stats.stale
+                ));
+            }
+            None => {
+                crate::startup_log::log("disk cache: off");
+            }
+        }
         // Order 6: scene completion — the end of the transition
         // (sample captured above, before the `materials` shadow).
         crate::startup_log::log(&transition_phase_line("build done", &completion_sample));

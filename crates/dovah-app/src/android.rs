@@ -49,10 +49,12 @@
 //! call ever runs on the Rust thread now — see
 //! [`apply_immersive_mode`].
 
-// Everything here is only called from the `#[cfg(target_os =
-// "android")]` branch in `lib.rs`, so on desktop it would all read
-// as dead code. The allow is desktop-only: on Android, genuinely
-// dead code in this module still warns.
+// Most things here are only called from the `#[cfg(target_os
+// = "android")]` branch in `lib.rs` — except
+// `disk_cache_dir`, which `run()` calls on every target
+// (desktop is the A/B test path) — so on desktop the rest
+// would all read as dead code. The allow is desktop-only: on
+// Android, genuinely dead code in this module still warns.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use bevy::app::{App, Startup, Update};
@@ -67,7 +69,7 @@ use bevy::ui::{AlignItems, FlexDirection, JustifyContent, Node, PositionType, Va
 #[cfg(target_os = "android")]
 use bevy::window::WindowFocused;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The plugin file the test needs.
 pub const ESM_FILE_NAME: &str = "Skyrim.esm";
@@ -295,6 +297,124 @@ pub fn find_esm() -> EsmSearch {
     EsmSearch::NotFound { checked }
 }
 
+/// The persistent disk cache's directory (rev2 §1.5), resolved
+/// in order: (1) JNI `getExternalCacheDir()` on Android, (2)
+/// the hardcoded external-cache path, (3) the desktop temp dir.
+/// The returned path INCLUDES the data-dir namespace
+/// (`dovahcache-<xxhash64 of canonical data-dir path>/`), so a
+/// different data dir gets a different cache directory and
+/// stale entries can never leak across data dirs (§2.11.6).
+/// Never Download (would orphan ~4 GB on uninstall).
+pub fn disk_cache_dir(data_dir: &Path) -> PathBuf {
+    let base = external_cache_dir().unwrap_or_else(|| {
+        #[cfg(target_os = "android")]
+        {
+            PathBuf::from("/storage/emulated/0/Android/data")
+                .join(PACKAGE_NAME)
+                .join("cache")
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            std::env::temp_dir().join("dovahengine-diskcache")
+        }
+    });
+    base.join(cache_namespace(data_dir))
+}
+
+/// The data-dir namespace (§2.11.6):
+/// `dovahcache-<xxhash64 of the canonical data-dir path>`, 16
+/// lowercase hex chars. The path is canonicalized when
+/// possible (a symlinked data dir and its target share one
+/// namespace); on canonicalization failure the path as given
+/// is hashed (a namespace is still better than none).
+pub fn cache_namespace(data_dir: &Path) -> String {
+    let canonical = data_dir
+        .canonicalize()
+        .unwrap_or_else(|_| data_dir.to_path_buf());
+    format!(
+        "dovahcache-{:016x}",
+        crate::diskcache::hash64(canonical.as_os_str().as_encoded_bytes())
+    )
+}
+
+/// Step 1 of the §1.5 resolution: `Context.getExternalCacheDir()`
+/// via JNI, on the calling thread (a plain Context method — no
+/// View/Window involvement, so the UI thread is not required;
+/// the v0.2.0 lesson was about Window calls specifically).
+/// `None` on ANY failure (no ANDROID_APP, null VM/activity,
+/// JNI error, null return, Java exception) — the caller falls
+/// through to the hardcoded path. Wrapped in `catch_unwind`: a
+/// JNI bug must never crash startup.
+#[cfg(target_os = "android")]
+fn external_cache_dir() -> Option<PathBuf> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        external_cache_dir_jni()
+    }));
+    result.ok().flatten()
+}
+
+/// The JNI call itself (Android only): the activity's
+/// `getExternalCacheDir()`, then `File.getAbsolutePath()`.
+/// Hardening (same as `exit_info::query_exit_info`): null
+/// VM/activity/file/string bail out instead of calling into a
+/// null object, and a pending Java exception is described
+/// (logcat) and cleared before this returns, on the error path
+/// as well as the success path.
+#[cfg(target_os = "android")]
+fn external_cache_dir_jni() -> Option<PathBuf> {
+    use jni::{
+        objects::{JObject, JString},
+        JavaVM,
+    };
+    let app = bevy::android::ANDROID_APP.get()?;
+    let vm_ptr = app.vm_as_ptr();
+    let activity_ptr = app.activity_as_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return None;
+    }
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let outcome = (|| -> Option<PathBuf> {
+        let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
+        let file = env
+            .call_method(&activity, "getExternalCacheDir", "()Ljava/io/File;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        if file.is_null() {
+            // No external storage mounted (or the app has no
+            // external cache dir) — fall through to the
+            // hardcoded path, which names the same directory.
+            return None;
+        }
+        let path_obj = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        if path_obj.is_null() {
+            return None;
+        }
+        let java_str = JString::from(path_obj);
+        // Bind the String first: `Some(...?.into())` as the
+        // block's tail expression leaves a `?` temporary
+        // borrowing `java_str` past the block's end (E0597).
+        let text: String = env.get_string(&java_str).ok()?.into();
+        Some(PathBuf::from(text))
+    })();
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    outcome
+}
+
+/// Desktop has no external cache dir — step 1 does not apply.
+#[cfg(not(target_os = "android"))]
+fn external_cache_dir() -> Option<PathBuf> {
+    None
+}
+
 /// Why the message screen is showing.
 #[derive(Resource)]
 pub enum MissingReason {
@@ -473,5 +593,34 @@ mod tests {
         assert_eq!(IMMERSIVE_UI_FLAGS, 0x1706);
         // WindowManager.LayoutParams.FLAG_FULLSCREEN.
         assert_eq!(FLAG_FULLSCREEN, 0x400);
+    }
+
+    #[test]
+    fn disk_cache_namespace_is_stable_and_data_dir_scoped() {
+        // Same data dir → same namespace; a different data dir
+        // → a different namespace (§2.11.6). The format is
+        // `dovahcache-<16 lowercase hex>`.
+        let a = PathBuf::from("/data/dir-a");
+        let b = PathBuf::from("/data/dir-b");
+        let ns_a = cache_namespace(&a);
+        assert_eq!(ns_a, cache_namespace(&a), "deterministic");
+        assert_ne!(ns_a, cache_namespace(&b), "data-dir scoped");
+        assert!(ns_a.starts_with("dovahcache-"), "{ns_a}");
+        assert_eq!(ns_a.len(), "dovahcache-".len() + 16, "{ns_a}");
+        assert!(ns_a["dovahcache-".len()..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn disk_cache_dir_is_namespaced_under_desktop_temp() {
+        let data_dir = PathBuf::from("/data/dir-a");
+        let dir = disk_cache_dir(&data_dir);
+        assert!(dir.starts_with(std::env::temp_dir().join("dovahengine-diskcache")));
+        assert_eq!(
+            dir.file_name().unwrap().to_str().unwrap(),
+            cache_namespace(&data_dir)
+        );
     }
 }

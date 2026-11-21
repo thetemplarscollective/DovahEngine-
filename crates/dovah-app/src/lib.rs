@@ -1026,6 +1026,38 @@ fn run() -> Result<(), String> {
         "texture cache budget: {} MB (dovahengine.cfg texture_cache_budget_mb)",
         cfg.texture_cache_budget_mb
     ));
+    // Persistent disk cache (rev2 §1.4): set the process-wide
+    // static here, after the pool creation, from the same `cfg`
+    // binding — one site covers both the screenshot and the
+    // windowed/phone paths. Off by default; budget 0 disables
+    // it even when the toggle is on ("until set, the toggle
+    // does nothing", §3.1). When off, the cache dir is never
+    // created, never read, never written. The startup line
+    // records the effective state (enabled/disabled, directory,
+    // budget, entries found, bytes on disk, format versions) —
+    // the phone-log gate for the A/B.
+    if cfg.persistent_cache && cfg.persistent_cache_budget_mb > 0 {
+        let dir = android::disk_cache_dir(&args.data);
+        let budget = cfg.persistent_cache_budget_bytes();
+        let cache = std::sync::Arc::new(diskcache::DiskCache::open(dir.clone(), budget));
+        let entries = cache.entry_count();
+        let used_mb = cache.accounted_bytes() / (1024 * 1024);
+        if diskcache::set_disk_cache(cache) {
+            startup_log::log(&format!(
+                "disk cache: enabled, budget {} MB, dir {}, entries {entries}, used {used_mb} MB, texture format v{}, bake format v{}",
+                cfg.persistent_cache_budget_mb,
+                dir.display(),
+                diskcache::TEXTURE_CACHE_FORMAT_VERSION,
+                diskcache::BAKE_CACHE_FORMAT_VERSION
+            ));
+        }
+    } else if cfg.persistent_cache {
+        startup_log::log(
+            "disk cache: off (persistent_cache is on but persistent_cache_budget_mb is 0 — set a budget to enable)",
+        );
+    } else {
+        startup_log::log("disk cache: off");
+    }
     // UI milestone 1: saves + settings live in a subdir of the
     // data dir (the phone's Downloads on Android, test-data on
     // desktop) — never in the repo.

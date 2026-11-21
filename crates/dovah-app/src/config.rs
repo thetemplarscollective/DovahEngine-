@@ -29,6 +29,16 @@
 //!   parsed by the caller (`effective_render_diag` in lib.rs);
 //!   an unknown value is ignored with a note. The CLI flag
 //!   `--render-diag` wins over this key.
+//! - `persistent_cache` — the persistent disk cache toggle:
+//!   `on` / `off`. Default `off` (the cache is off by default
+//!   behind this toggle throughout; rev2 §3.1). Until the
+//!   budget key below is also set, the toggle does nothing.
+//! - `persistent_cache_budget_mb` — the disk cache's byte
+//!   budget in MiB. Default 0 = disabled (no default disk
+//!   budget number is set anywhere — rev2 §3.1; the owner
+//!   sets it from the free-space measurement). Clamped to
+//!   [0, 16384] (the ceiling is a typo guard: 16 GiB is the
+//!   largest sane budget on a 512 GB phone).
 //!
 //! This module is std-only on purpose: it has no Bevy or
 //! crate dependencies, so the parser is unit-testable in
@@ -60,6 +70,12 @@ pub const DEFAULT_ANISOTROPY: u32 = 4;
 pub const MIN_ANISOTROPY: u32 = 1;
 pub const MAX_ANISOTROPY: u32 = 16;
 
+/// Typo guard for the disk-cache budget: 16 GiB is the largest
+/// sane budget on a 512 GB phone. There is NO default disk
+/// budget — the config default is 0 (disabled), and the owner
+/// sets the budget from the free-space measurement (rev2 §3.1).
+pub const MAX_PERSISTENT_CACHE_BUDGET_MB: u64 = 16384;
+
 /// The parsed configuration. Missing keys take the defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DovahConfig {
@@ -70,6 +86,10 @@ pub struct DovahConfig {
     /// Order 7 render diagnostic, raw as read (default none).
     /// Parsed by the caller — this module stays std-only.
     pub render_diag: Option<String>,
+    /// Persistent disk cache toggle (default off).
+    pub persistent_cache: bool,
+    /// Disk cache budget in MiB (default 0 = disabled).
+    pub persistent_cache_budget_mb: u64,
 }
 
 impl Default for DovahConfig {
@@ -78,6 +98,8 @@ impl Default for DovahConfig {
             texture_cache_budget_mb: DEFAULT_TEXTURE_CACHE_BUDGET_MB,
             anisotropy: DEFAULT_ANISOTROPY,
             render_diag: None,
+            persistent_cache: false,
+            persistent_cache_budget_mb: 0,
         }
     }
 }
@@ -86,6 +108,11 @@ impl DovahConfig {
     /// The cache budget in bytes.
     pub fn texture_cache_budget_bytes(&self) -> u64 {
         self.texture_cache_budget_mb * 1024 * 1024
+    }
+
+    /// The disk cache budget in bytes (0 = disabled).
+    pub fn persistent_cache_budget_bytes(&self) -> u64 {
+        self.persistent_cache_budget_mb * 1024 * 1024
     }
 }
 
@@ -148,6 +175,31 @@ pub fn parse_contents(contents: &str) -> (DovahConfig, Vec<String>) {
             "render_diag" => {
                 config.render_diag = Some(value.to_string());
             }
+            // The disk-cache toggle: on/off only. Anything else
+            // is noted and the default (off) is kept — a typo
+            // must not silently enable the cache.
+            "persistent_cache" => match value {
+                "on" => config.persistent_cache = true,
+                "off" => config.persistent_cache = false,
+                _ => notes.push(format!(
+                    "config: persistent_cache '{value}' is not on/off, keeping off"
+                )),
+            },
+            "persistent_cache_budget_mb" => match value.parse::<u64>() {
+                Ok(mb) => {
+                    let clamped = mb.clamp(0, MAX_PERSISTENT_CACHE_BUDGET_MB);
+                    if clamped != mb {
+                        notes.push(format!(
+                            "config: persistent_cache_budget_mb {mb} clamped to {clamped}"
+                        ));
+                    }
+                    config.persistent_cache_budget_mb = clamped;
+                }
+                Err(_) => notes.push(format!(
+                    "config: persistent_cache_budget_mb '{value}' is not a number, keeping default {}",
+                    config.persistent_cache_budget_mb
+                )),
+            },
             _ => notes.push(format!("config: unknown key '{key}' ignored")),
         }
     }
@@ -169,13 +221,19 @@ pub fn load(data_dir: &Path) -> (DovahConfig, Vec<String>) {
                 .as_deref()
                 .map(|d| format!(", render_diag={d}"))
                 .unwrap_or_default();
+            let disk = if config.persistent_cache {
+                "on"
+            } else {
+                "off"
+            };
             notes.insert(
                 0,
                 format!(
-                    "config: loaded {} (texture_cache_budget_mb={}, anisotropy={}{diag})",
+                    "config: loaded {} (texture_cache_budget_mb={}, anisotropy={}, persistent_cache={disk}, persistent_cache_budget_mb={}{diag})",
                     path.display(),
                     config.texture_cache_budget_mb,
-                    config.anisotropy
+                    config.anisotropy,
+                    config.persistent_cache_budget_mb
                 ),
             );
             (config, notes)
@@ -183,7 +241,7 @@ pub fn load(data_dir: &Path) -> (DovahConfig, Vec<String>) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
             DovahConfig::default(),
             vec![format!(
-                "config: no {} (defaults: texture_cache_budget_mb={}, anisotropy={})",
+                "config: no {} (defaults: texture_cache_budget_mb={}, anisotropy={}, persistent_cache=off, persistent_cache_budget_mb=0)",
                 path.display(),
                 DEFAULT_TEXTURE_CACHE_BUDGET_MB,
                 DEFAULT_ANISOTROPY
@@ -210,11 +268,48 @@ mod tests {
         assert_eq!(config.anisotropy, 4);
         assert_eq!(config.render_diag, None, "no diagnostic by default");
         assert_eq!(config.texture_cache_budget_bytes(), 4096 * 1024 * 1024);
+        assert!(!config.persistent_cache, "disk cache off by default");
+        assert_eq!(config.persistent_cache_budget_mb, 0, "no default disk budget");
+        assert_eq!(config.persistent_cache_budget_bytes(), 0);
         assert_eq!(
             BASELINE_TEXTURE_CACHE_BUDGET_MB * 1024 * 1024,
             1u64 << 30,
             "the 1024 MB baseline is exactly the old 1 GiB bound"
         );
+    }
+
+    #[test]
+    fn parse_persistent_cache_keys() {
+        let (config, notes) = parse_contents(
+            "persistent_cache=on\npersistent_cache_budget_mb=4096\n",
+        );
+        assert!(config.persistent_cache);
+        assert_eq!(config.persistent_cache_budget_mb, 4096);
+        assert_eq!(config.persistent_cache_budget_bytes(), 4096 * 1024 * 1024);
+        assert!(notes.is_empty(), "a clean file yields no notes");
+        let (config, _) = parse_contents("persistent_cache=off\n");
+        assert!(!config.persistent_cache);
+    }
+
+    #[test]
+    fn parse_persistent_cache_rejects_bad_values() {
+        // A typo must not silently enable the cache.
+        let (config, notes) = parse_contents("persistent_cache=yes\n");
+        assert!(!config.persistent_cache, "bad toggle keeps off");
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("not on/off"));
+        let (config, notes) =
+            parse_contents("persistent_cache_budget_mb=lots\n");
+        assert_eq!(config.persistent_cache_budget_mb, 0, "default kept");
+        assert_eq!(notes.len(), 1);
+        // The ceiling is a typo guard; 0 is valid (disabled).
+        let (config, notes) =
+            parse_contents("persistent_cache_budget_mb=99999\n");
+        assert_eq!(config.persistent_cache_budget_mb, 16384, "clamped to the ceiling");
+        assert_eq!(notes.len(), 1);
+        let (config, notes) = parse_contents("persistent_cache_budget_mb=0\n");
+        assert_eq!(config.persistent_cache_budget_mb, 0, "0 is valid (disabled)");
+        assert!(notes.is_empty(), "0 needs no clamp note");
     }
 
     #[test]
