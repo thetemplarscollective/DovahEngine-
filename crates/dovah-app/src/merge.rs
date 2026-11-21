@@ -38,12 +38,20 @@
 //! the Bevy mesh's data is extracted to the RenderWorld after
 //! the first frame and cannot be re-read). The Finish phase
 //! flushes the set into one entity per key, before InGame, and
-//! frees the individual mesh assets for merged sub-meshes (a
+//! removes the individual mesh assets for merged sub-meshes (a
 //! later NPC placement of the same model needs the handle
 //! during the build, so the assets are created, then removed
-//! once the merged meshes exist — the merge never doubles the
-//! steady-state geometry memory). Mergeability is a STATIC
-//! property of the sub-mesh; the per-placement npc_ref check
+//! once the merged meshes exist). NOTE (P3, 2026-11-20): the
+//! removal frees only the CPU-side main-world asset. The GPU
+//! buffers are NOT freed — Bevy's render world ignores
+//! `AssetEvent::Removed` for unloading (only `Unused`, the
+//! last handle dropping, unloads), and `mesh_cache` retains
+//! the sub-mesh handles, so the merged mesh AND its source
+//! sub-meshes both occupy GPU memory for the scene's lifetime.
+//! The old claim that the merge "never doubles the
+//! steady-state geometry memory" was wrong for GPU memory.
+//! Mergeability is a STATIC property of the sub-mesh; the
+//! per-placement npc_ref check
 //! happens at record time, because the mesh cache is shared
 //! between ground models (static, mergeable) and worn parts
 //! (moving, never merged).
