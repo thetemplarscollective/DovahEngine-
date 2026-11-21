@@ -25,6 +25,7 @@
 
 #[cfg(test)]
 use std::time::Duration;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use bevy::pbr::StandardMaterial;
@@ -482,10 +483,14 @@ pub fn phase_mark_render_end(
 //     kill) + PSI (some/full avg10).
 //   - engine: asset-store counts (Images/Meshes/Materials — the
 //     GPU-side proxy: every Image is one GPU texture) + the
-//     texture cache's own accounting (ready/held/evictions).
-// GPU memory itself is NOT available: wgpu 30.0.2 exposes no
+//     texture cache's own accounting (ready/decoded-uploaded/
+//     evictions).
+// GPU memory itself is NOT measured: wgpu 30.0.2 exposes no
 // memory-usage query (VK_EXT_memory_budget is not surfaced by
-// wgpu), so no GPU counter is printed. See the handoff doc.
+// wgpu). The mem: line's `img gpu est` / `mesh gpu` segments
+// are ESTIMATES from the upload mirror (Order 5 + P4) —
+// inferred payload, never labelled as measured physical GPU
+// allocation. See the handoff doc.
 
 /// One memory sample: every field is `Option` — a missing /proc
 /// file or resource omits its segment from the line instead of
@@ -505,11 +510,26 @@ pub struct MemorySample {
     pub psi_full_avg10: Option<f32>,
     pub min_faults: Option<u64>,
     pub maj_faults: Option<u64>,
+    /// Swap I/O counters from /proc/vmstat (Order 5):
+    /// (pswpin, pswpout) pages since boot. SYSTEM-wide, not
+    /// per-process — the swap-activity side of the fault
+    /// story (/proc/self/status does not separate file-backed
+    /// faults from swap faults).
+    pub pswpin: Option<u64>,
+    pub pswpout: Option<u64>,
+    /// Hottest thermal zone in °C (Order 5).
+    pub thermal_max_c: Option<f32>,
+    /// cpu0's current frequency in MHz (Order 5).
+    pub cpu_freq_mhz: Option<u64>,
     pub images: Option<usize>,
     pub meshes: Option<usize>,
     pub materials: Option<usize>,
     pub cache_ready: Option<usize>,
-    pub cache_held_mb: Option<u64>,
+    /// The cache's decoded-byte accounting in MB — HISTORICAL
+    /// decoded/uploaded bytes, NOT memory currently held (the
+    /// CPU Vec is freed at extraction; EDI's Order 4 finding).
+    /// Named `decoded`, never `held`, for exactly that reason.
+    pub cache_decoded_mb: Option<u64>,
     pub cache_evictions: Option<u64>,
 }
 
@@ -557,15 +577,33 @@ pub fn format_memory_line(sample: &MemorySample) -> String {
         parts.push(format!("assets {}", assets.join(" ")));
     }
     if let Some(ready) = sample.cache_ready {
-        let held = sample
-            .cache_held_mb
-            .map(|m| format!(" {m} MB held"))
+        // P1(a) (Order 4 follow-up): the cache's MB figure is
+        // HISTORICAL decoded bytes, not current RAM (the CPU
+        // Vec is freed at extraction — EDI's Order 4 finding).
+        // "held" claimed otherwise; "decoded/uploaded" says
+        // what it is. Same wording as CacheStats::summary
+        // (9a4a8a3). The number is unchanged.
+        let decoded = sample
+            .cache_decoded_mb
+            .map(|m| format!(" {m} MB decoded/uploaded"))
             .unwrap_or_default();
         let evict = sample
             .cache_evictions
             .map(|e| format!(" {e} evict"))
             .unwrap_or_default();
-        parts.push(format!("cache {ready} ready{held}{evict}"));
+        parts.push(format!("cache {ready} ready{decoded}{evict}"));
+    }
+    // Order 5 additions, appended AFTER the last pre-existing
+    // segment so the old prefix compares byte-for-byte with
+    // prior phone logs.
+    if let (Some(pin), Some(pout)) = (sample.pswpin, sample.pswpout) {
+        parts.push(format!("swapio {pin}/{pout}"));
+    }
+    if let Some(c) = sample.thermal_max_c {
+        parts.push(format!("thermal {c:.1} C"));
+    }
+    if let Some(mhz) = sample.cpu_freq_mhz {
+        parts.push(format!("cpu {mhz} MHz"));
     }
     if parts.is_empty() {
         "(no memory data)".to_string()
@@ -596,7 +634,11 @@ pub fn capture_memory_sample(
         Some((min, maj)) => (Some(min), Some(maj)),
         None => (None, None),
     };
-    let (cache_ready, cache_held_mb, cache_evictions) = match cache {
+    let (pswpin, pswpout) = match crate::startup_log::vmstat_swap() {
+        Some((pin, pout)) => (Some(pin), Some(pout)),
+        None => (None, None),
+    };
+    let (cache_ready, cache_decoded_mb, cache_evictions) = match cache {
         Some(c) => {
             let s = c.stats();
             (
@@ -618,11 +660,15 @@ pub fn capture_memory_sample(
         psi_full_avg10,
         min_faults,
         maj_faults,
+        pswpin,
+        pswpout,
+        thermal_max_c: crate::startup_log::thermal_max_c(),
+        cpu_freq_mhz: crate::startup_log::cpu_freq_mhz(),
         images: images.map(|a| a.len()),
         meshes: meshes.map(|a| a.len()),
         materials: materials.map(|a| a.len()),
         cache_ready,
-        cache_held_mb,
+        cache_decoded_mb,
         cache_evictions,
     }
 }
@@ -678,6 +724,7 @@ pub fn log_memory(
     meshes: Option<Res<Assets<Mesh>>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
     cache: Option<Res<crate::texdecode::TextureCache>>,
+    mirror: Option<Res<AssetUploadMirror>>,
 ) {
     let now = Instant::now();
     if !stats.window_due(now) {
@@ -690,11 +737,11 @@ pub fn log_memory(
         materials.as_deref(),
         cache.as_deref(),
     );
-    crate::startup_log::log(&format!(
-        "mem: window {}: {}",
-        index,
-        format_memory_line(&sample)
-    ));
+    log_sample(
+        &format!("window {index}"),
+        &sample,
+        mirror.as_deref(),
+    );
 }
 
 /// Log one `mem:` line immediately on entering InGame — the
@@ -706,6 +753,7 @@ pub fn log_memory_on_enter(
     meshes: Option<Res<Assets<Mesh>>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
     cache: Option<Res<crate::texdecode::TextureCache>>,
+    mirror: Option<Res<AssetUploadMirror>>,
 ) {
     let now = Instant::now();
     stats.reset(now);
@@ -715,12 +763,364 @@ pub fn log_memory_on_enter(
         materials.as_deref(),
         cache.as_deref(),
     );
-    crate::startup_log::log(&format!("mem: entry: {}", format_memory_line(&sample)));
+    log_sample("entry", &sample, mirror.as_deref());
+}
+
+/// Bytes of one asset's GPU payload, split the way
+/// `GpuMesh::byte_len` splits them (P4): vertex buffers,
+/// index buffers, and "other" (morph-target textures).
+/// For images the payload is the whole pixel `Vec`, carried
+/// in the vertex slot (the image formatter prints it as one
+/// number, so the split is only visible for meshes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MirrorEntry {
+    vtx_bytes: u64,
+    idx_bytes: u64,
+    other_bytes: u64,
+    /// True once the main-world copy's data has been moved
+    /// out by extraction (image `data` is None / mesh
+    /// `try_attributes` errors). The entry then counts
+    /// toward the GPU estimate instead of the CPU-resident
+    /// total, until the asset is removed.
+    extracted: bool,
+}
+
+impl MirrorEntry {
+    fn total(&self) -> u64 {
+        self.vtx_bytes + self.idx_bytes + self.other_bytes
+    }
+}
+
+/// Snapshot of the upload mirror's aggregates, in bytes.
+/// `gpu` figures are ESTIMATES (see the module docs on
+/// `AssetUploadMirror`); `extracted` figures are exact
+/// cumulative counts of payload the main world handed off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadSnapshot {
+    pub img_cpu_bytes: u64,
+    pub img_gpu_est_bytes: u64,
+    pub img_extracted_cum_bytes: u64,
+    pub mesh_gpu_vtx_bytes: u64,
+    pub mesh_gpu_idx_bytes: u64,
+    pub mesh_gpu_other_bytes: u64,
+    pub mesh_extracted_cum_bytes: u64,
+}
+
+/// Main-world mirror of asset extraction (P1(b) + P4).
+///
+/// Bevy moves each asset's pixel/vertex data out of the main
+/// world on the first extraction (`take_gpu_data`), so a
+/// 5 s-cadence scan sees everything already extracted. The
+/// mirror runs every frame in `Last` — after all `Update`
+/// adds, before extraction — and watches each asset's data
+/// disappear: the frame an asset's data goes from present to
+/// absent is the frame it was extracted, and its bytes join
+/// the cumulative extracted total. Assets removed from the
+/// store drop out of the current GPU estimate (the cumulative
+/// totals keep them — they were uploaded once).
+///
+/// Honest labels: the mirror measures cumulative EXTRACTED,
+/// not uploaded. Upload lags extraction by the pending queue
+/// (unknown depth; the budget limiter drains 16 MiB/frame),
+/// so during a build `extracted` leads the GPU-resident
+/// payload; after the queue drains they converge. The pending
+/// queue itself is NOT measurable from outside bevy_render
+/// (`PrepareNextFrameAssets.assets` is private with no
+/// accessor) — pending counts/bytes are the known P1(b)
+/// limitation, documented in the handoff with the design to
+/// close it.
+#[derive(Debug, Default, Resource)]
+pub struct AssetUploadMirror {
+    images: HashMap<AssetId<Image>, MirrorEntry>,
+    meshes: HashMap<AssetId<Mesh>, MirrorEntry>,
+    img_extracted_cum_bytes: u64,
+    mesh_extracted_cum_bytes: u64,
+}
+
+/// GPU payload split for one mesh: (vertex bytes, index
+/// bytes, other bytes). `None` when the mesh has already
+/// been extracted (its data moved to the render world).
+///
+/// The vertex+index sum mirrors `GpuMesh::byte_len`
+/// exactly: Σ attribute format sizes × vertex count, plus
+/// the index buffer's byte length. "Other" is the
+/// morph-target payload: 9 f32 per vertex per target
+/// (`MorphAttributes::COMPONENT_COUNT`, bevy_mesh::morph),
+/// unpadded — the GPU texture adds row padding on top, so
+/// this slightly UNDERSTATES a morphed mesh. Our converter
+/// never creates morph targets, so other is 0 in practice.
+pub fn mesh_byte_split(mesh: &Mesh) -> Option<(u64, u64, u64)> {
+    // try_attributes is the only non-panicking probe:
+    // attributes()/count_vertices()/get_index_buffer_bytes()/
+    // morph_targets() all PANIC on an extracted mesh.
+    // Extraction moves all extractable data at once, so a
+    // successful try_attributes means the other accessors
+    // are safe in this same call.
+    let attrs = mesh.try_attributes().ok()?;
+    let mut vertex_count: Option<u64> = None;
+    let mut vertex_size: u64 = 0;
+    for (attribute, values) in attrs {
+        vertex_size += attribute.format.size();
+        let len = values.len() as u64;
+        vertex_count = Some(match vertex_count {
+            Some(prev) => prev.min(len),
+            None => len,
+        });
+    }
+    let vtx = vertex_size * vertex_count.unwrap_or(0);
+    let idx = mesh
+        .get_index_buffer_bytes()
+        .map(|b| b.len() as u64)
+        .unwrap_or(0);
+    // 9 f32 (position + normal + tangent diffs) per vertex
+    // per morph target.
+    let other = mesh
+        .morph_targets()
+        .map(|t| t.len() as u64 * 9 * 4)
+        .unwrap_or(0);
+    Some((vtx, idx, other))
+}
+
+impl AssetUploadMirror {
+    /// One frame's mirror pass over the current asset stores.
+    /// `None` for a store means the resource is absent (a
+    /// headless test app) — that side is skipped entirely,
+    /// not pruned.
+    pub fn update(
+        &mut self,
+        images: Option<&Assets<Image>>,
+        meshes: Option<&Assets<Mesh>>,
+    ) {
+        if let Some(images) = images {
+            for (id, image) in images.iter() {
+                let (has_data, bytes) = match &image.data {
+                    Some(data) => (true, data.len() as u64),
+                    None => (false, 0),
+                };
+                self.observe_image(id, has_data, bytes);
+            }
+            self.images
+                .retain(|id, _| images.get(*id).is_some());
+        }
+        if let Some(meshes) = meshes {
+            for (id, mesh) in meshes.iter() {
+                match mesh_byte_split(mesh) {
+                    Some((vtx, idx, other)) => {
+                        self.observe_mesh(id, true, vtx, idx, other);
+                    }
+                    None => {
+                        self.observe_mesh(id, false, 0, 0, 0);
+                    }
+                }
+            }
+            self.meshes.retain(|id, _| meshes.get(*id).is_some());
+        }
+    }
+
+    fn observe_image(&mut self, id: AssetId<Image>, has_data: bool, bytes: u64) {
+        let entry = self.images.entry(id).or_default();
+        if has_data {
+            // New asset, or a re-upload cycle after the data
+            // came back (a replaced asset).
+            entry.vtx_bytes = bytes;
+            entry.extracted = false;
+        } else if !entry.extracted {
+            // Data vanished: extracted this frame (or the
+            // asset arrived already extracted — same count).
+            self.img_extracted_cum_bytes += entry.total();
+            entry.extracted = true;
+        }
+    }
+
+    fn observe_mesh(
+        &mut self,
+        id: AssetId<Mesh>,
+        has_data: bool,
+        vtx: u64,
+        idx: u64,
+        other: u64,
+    ) {
+        let entry = self.meshes.entry(id).or_default();
+        if has_data {
+            entry.vtx_bytes = vtx;
+            entry.idx_bytes = idx;
+            entry.other_bytes = other;
+            entry.extracted = false;
+        } else if !entry.extracted {
+            self.mesh_extracted_cum_bytes += entry.total();
+            entry.extracted = true;
+        }
+    }
+
+    /// Aggregate the current maps into one snapshot.
+    pub fn snapshot(&self) -> UploadSnapshot {
+        let mut snap = UploadSnapshot {
+            img_extracted_cum_bytes: self.img_extracted_cum_bytes,
+            mesh_extracted_cum_bytes: self.mesh_extracted_cum_bytes,
+            ..Default::default()
+        };
+        for entry in self.images.values() {
+            if entry.extracted {
+                snap.img_gpu_est_bytes += entry.total();
+            } else {
+                snap.img_cpu_bytes += entry.total();
+            }
+        }
+        for entry in self.meshes.values() {
+            if entry.extracted {
+                snap.mesh_gpu_vtx_bytes += entry.vtx_bytes;
+                snap.mesh_gpu_idx_bytes += entry.idx_bytes;
+                snap.mesh_gpu_other_bytes += entry.other_bytes;
+            }
+        }
+        snap
+    }
+}
+
+/// The mirror system: runs in `Last` so it sees every asset
+/// added during the frame before extraction moves the data
+/// out. Cheap (~1300 HashMap ops/frame at Riverwood scale).
+pub fn mirror_asset_uploads(
+    mut mirror: ResMut<AssetUploadMirror>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+) {
+    mirror.update(images.as_deref(), meshes.as_deref());
+}
+
+/// The mirror's mem: line segments, in bytes→MB. Always
+/// emits all five segments when called: a 0 is a measured
+/// 0 (notably `img cpu 0 MB` at steady state — the proof
+/// that no image data sits in the main world).
+pub fn format_mirror_segments(snapshot: &UploadSnapshot) -> String {
+    let mb = |b: u64| b / (1024 * 1024);
+    format!(
+        "img cpu {} MB, img gpu est {} MB, img extracted {} MB, \
+         mesh gpu vtx {} MB idx {} MB other {} MB, mesh extracted {} MB",
+        mb(snapshot.img_cpu_bytes),
+        mb(snapshot.img_gpu_est_bytes),
+        mb(snapshot.img_extracted_cum_bytes),
+        mb(snapshot.mesh_gpu_vtx_bytes),
+        mb(snapshot.mesh_gpu_idx_bytes),
+        mb(snapshot.mesh_gpu_other_bytes),
+        mb(snapshot.mesh_extracted_cum_bytes),
+    )
+}
+
+/// The full mem: line: the base format plus the mirror
+/// segments when the mirror resource exists. The mirror
+/// segments are appended (never interleaved) so the base
+/// prefix stays comparable with prior logs. When the base
+/// sample has no data at all but the mirror does, the mirror
+/// segments stand alone instead of following "(no memory
+/// data)".
+pub fn format_memory_line_with_mirror(
+    sample: &MemorySample,
+    mirror: Option<&AssetUploadMirror>,
+) -> String {
+    let base = format_memory_line(sample);
+    let Some(mirror) = mirror else {
+        return base;
+    };
+    let segments = format_mirror_segments(&mirror.snapshot());
+    if base == "(no memory data)" {
+        segments
+    } else {
+        format!("{base}, {segments}")
+    }
+}
+
+/// One mem: line through the startup log, with the mirror
+/// segments when the mirror is present.
+fn log_sample(label: &str, sample: &MemorySample, mirror: Option<&AssetUploadMirror>) {
+    crate::startup_log::log(&format!(
+        "mem: {label}: {}",
+        format_memory_line_with_mirror(sample, mirror)
+    ));
+}
+
+/// 1 s cadence during scene builds (Order 5). Cortana's
+/// Order 6 `transition phase:` lines already sample the exact
+/// boundaries (despawn start/queued, worker start/done,
+/// despawn executed, load received, spawn start, objects
+/// done, build done) — this cadence fills the trend BETWEEN
+/// them, which is where crash #5 died (mid-build, after
+/// objects done, no build-done line). No OnEnter(Spawning)
+/// line: Order 6's "spawn start" phase line already covers
+/// that instant. Same Instant-based shape as `MemoryStats`.
+#[derive(Debug, Resource)]
+pub struct TransitionMemoryStats {
+    window_start: Instant,
+    window_index: u32,
+}
+
+impl Default for TransitionMemoryStats {
+    fn default() -> Self {
+        Self {
+            window_start: Instant::now(),
+            window_index: 0,
+        }
+    }
+}
+
+impl TransitionMemoryStats {
+    pub fn window_due(&self, now: Instant) -> bool {
+        now.duration_since(self.window_start).as_secs_f64() >= SPAWNING_MEM_WINDOW_SECS as f64
+    }
+
+    pub fn next_window(&mut self, now: Instant) -> u32 {
+        let index = self.window_index;
+        self.window_index += 1;
+        self.window_start = now;
+        index
+    }
+
+    pub fn reset(&mut self, now: Instant) {
+        self.window_start = now;
+    }
+}
+
+pub const SPAWNING_MEM_WINDOW_SECS: f32 = 1.0;
+
+/// Restart the 1 s cadence on entering Spawning, so the
+/// first line lands 1 s into the build (mirrors
+/// `log_memory_on_enter`'s reset of the 5 s cadence).
+pub fn reset_transition_memory(mut stats: ResMut<TransitionMemoryStats>) {
+    stats.reset(Instant::now());
+}
+
+pub fn log_memory_spawning(
+    mut stats: ResMut<TransitionMemoryStats>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+    cache: Option<Res<crate::texdecode::TextureCache>>,
+    mirror: Option<Res<AssetUploadMirror>>,
+) {
+    let now = Instant::now();
+    if !stats.window_due(now) {
+        return;
+    }
+    let index = stats.next_window(now);
+    let sample = capture_memory_sample(
+        images.as_deref(),
+        meshes.as_deref(),
+        materials.as_deref(),
+        cache.as_deref(),
+    );
+    log_sample(
+        &format!("spawning {index}"),
+        &sample,
+        mirror.as_deref(),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::asset::RenderAssetUsages;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
     #[test]
     fn flush_reports_avg_fps_max_and_buckets() {
@@ -881,11 +1281,15 @@ mod tests {
             psi_full_avg10: Some(0.00),
             min_faults: Some(123456),
             maj_faults: Some(789),
+            pswpin: Some(1111),
+            pswpout: Some(2222),
+            thermal_max_c: Some(61.25),
+            cpu_freq_mhz: Some(2841),
             images: Some(480),
             meshes: Some(812),
             materials: Some(166),
             cache_ready: Some(480),
-            cache_held_mb: Some(3934),
+            cache_decoded_mb: Some(3934),
             cache_evictions: Some(0),
         };
         let line = format_memory_line(&sample);
@@ -897,8 +1301,48 @@ mod tests {
         assert!(line.contains("faults 123456/789"), "line was: {line}");
         assert!(line.contains("assets img 480 mesh 812 mat 166"), "line was: {line}");
         assert!(
-            line.contains("cache 480 ready 3934 MB held 0 evict"),
+            line.contains("cache 480 ready 3934 MB decoded/uploaded 0 evict"),
             "line was: {line}"
+        );
+        // Order 5 segments, appended after the cache segment.
+        assert!(line.contains("swapio 1111/2222"), "line was: {line}");
+        assert!(line.contains("thermal 61.2 C"), "line was: {line}");
+        assert!(line.contains("cpu 2841 MHz"), "line was: {line}");
+    }
+
+    #[test]
+    fn memory_line_without_order5_fields_matches_old_format() {
+        // Comparability guard: with every Order 5 field None,
+        // the line is byte-identical to the pre-Order 5 format
+        // except the intentional P1(a) label change
+        // ("MB held" -> "MB decoded/uploaded").
+        let sample = MemorySample {
+            rss_mb: Some(642),
+            peak_rss_mb: Some(1519),
+            swap_mb: Some(0),
+            sys_total_mb: Some(12000),
+            sys_avail_mb: Some(4200),
+            sys_swap_mb: Some((8000, 1200)),
+            psi_some_avg10: Some(0.18),
+            psi_full_avg10: Some(0.00),
+            min_faults: Some(123456),
+            maj_faults: Some(789),
+            pswpin: None,
+            pswpout: None,
+            thermal_max_c: None,
+            cpu_freq_mhz: None,
+            images: Some(480),
+            meshes: Some(812),
+            materials: Some(166),
+            cache_ready: Some(480),
+            cache_decoded_mb: Some(3934),
+            cache_evictions: Some(0),
+        };
+        assert_eq!(
+            format_memory_line(&sample),
+            "RSS 642 MB (peak 1519 MB), swap 0 MB, sys avail 4200/12000 MB, \
+             sys swap free 1200/8000 MB, psi some 0.18 full 0.00, faults 123456/789, \
+             assets img 480 mesh 812 mat 166, cache 480 ready 3934 MB decoded/uploaded 0 evict"
         );
     }
 
@@ -964,6 +1408,17 @@ mod tests {
         assert!(swap_free <= swap_total);
         assert!(sample.min_faults.is_some_and(|f| f > 0));
         assert!(sample.maj_faults.is_some());
+        // Order 5: /proc/vmstat is readable on any Linux.
+        assert!(sample.pswpin.is_some());
+        assert!(sample.pswpout.is_some());
+        // Thermal/frequency may be absent on the VM — but if
+        // present they must be sane (the 150 C sensor cap).
+        if let Some(c) = sample.thermal_max_c {
+            assert!((-40.0..=150.0).contains(&c), "thermal {c}");
+        }
+        if let Some(mhz) = sample.cpu_freq_mhz {
+            assert!(mhz > 0, "cpu freq {mhz}");
+        }
         // No resources: the engine half is None, not faked.
         assert!(sample.images.is_none());
         assert!(sample.cache_ready.is_none());
@@ -985,7 +1440,179 @@ mod tests {
         assert_eq!(sample.meshes, Some(0));
         assert_eq!(sample.materials, Some(0));
         assert_eq!(sample.cache_ready, Some(0));
-        assert_eq!(sample.cache_held_mb, Some(0));
+        assert_eq!(sample.cache_decoded_mb, Some(0));
         assert_eq!(sample.cache_evictions, Some(0));
+    }
+
+    /// One triangle with position + normal + uv and a u16
+    /// index buffer: vtx (12+12+8)*3 = 96, idx 3*2 = 6.
+    fn triangle_mesh() -> Mesh {
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_NORMAL,
+            vec![[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]],
+        );
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        );
+        mesh.insert_indices(Indices::U16(vec![0, 1, 2]));
+        mesh
+    }
+
+    #[test]
+    fn mesh_byte_split_matches_gpu_mesh_byte_len_formula() {
+        let mesh = triangle_mesh();
+        let (vtx, idx, other) = mesh_byte_split(&mesh).expect("data present");
+        // Re-derived independently from the attribute formats
+        // + index bytes (the GpuMesh::byte_len formula):
+        // (12 + 12 + 8) * 3 verts, 3 * 2 index bytes, no morphs.
+        assert_eq!((vtx, idx, other), (96, 6, 0));
+        assert_eq!(vtx + idx, 102);
+    }
+
+    #[test]
+    fn mesh_byte_split_is_none_after_extraction() {
+        let mut mesh = triangle_mesh();
+        assert!(mesh_byte_split(&mesh).is_some());
+        // take_gpu_data is what extraction does to the
+        // main-world copy.
+        let _ = mesh.take_gpu_data().expect("take_gpu_data");
+        assert_eq!(mesh_byte_split(&mesh), None);
+    }
+
+    #[test]
+    fn mirror_tracks_extraction_and_removal() {
+        let mut mirror = AssetUploadMirror::default();
+        let mut images = Assets::<Image>::default();
+        let mut meshes = Assets::<Mesh>::default();
+        // Exactly 1 MiB of pixel data (512x512 RGBA8).
+        // new_fill, NOT new_uninit: new_uninit leaves
+        // data None (uninitialized on the GPU).
+        let img = images.add(Image::new_fill(
+            Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[0u8; 4],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        ));
+        let mesh = meshes.add(triangle_mesh());
+
+        // Data present: the image is CPU-resident, nothing
+        // extracted yet.
+        mirror.update(Some(&images), Some(&meshes));
+        let snap = mirror.snapshot();
+        assert_eq!(snap.img_cpu_bytes, 1024 * 1024);
+        assert_eq!(snap.img_gpu_est_bytes, 0);
+        assert_eq!(snap.img_extracted_cum_bytes, 0);
+        assert_eq!(snap.mesh_gpu_vtx_bytes, 0);
+        assert_eq!(snap.mesh_extracted_cum_bytes, 0);
+
+        // Simulate extraction: image data moved out, mesh
+        // GPU data taken.
+        images.get_mut(&img).expect("image").data = None;
+        let _ = meshes
+            .get_mut(&mesh)
+            .expect("mesh")
+            .take_gpu_data()
+            .expect("take_gpu_data");
+        mirror.update(Some(&images), Some(&meshes));
+        let snap = mirror.snapshot();
+        assert_eq!(snap.img_cpu_bytes, 0);
+        assert_eq!(snap.img_gpu_est_bytes, 1024 * 1024);
+        assert_eq!(snap.img_extracted_cum_bytes, 1024 * 1024);
+        assert_eq!(snap.mesh_gpu_vtx_bytes, 96);
+        assert_eq!(snap.mesh_gpu_idx_bytes, 6);
+        assert_eq!(snap.mesh_gpu_other_bytes, 0);
+        assert_eq!(snap.mesh_extracted_cum_bytes, 102);
+
+        // Removal: the GPU estimate drops the asset, but the
+        // cumulative extracted total keeps it (it was
+        // uploaded once).
+        images.remove(&img);
+        meshes.remove(&mesh);
+        mirror.update(Some(&images), Some(&meshes));
+        let snap = mirror.snapshot();
+        assert_eq!(snap.img_gpu_est_bytes, 0);
+        assert_eq!(snap.img_extracted_cum_bytes, 1024 * 1024);
+        assert_eq!(snap.mesh_gpu_vtx_bytes, 0);
+        assert_eq!(snap.mesh_extracted_cum_bytes, 102);
+    }
+
+    #[test]
+    fn mirror_update_with_no_stores_is_a_noop() {
+        let mut mirror = AssetUploadMirror::default();
+        mirror.update(None, None);
+        assert_eq!(mirror.snapshot(), UploadSnapshot::default());
+    }
+
+    #[test]
+    fn mirror_segments_format_in_mb() {
+        let snap = UploadSnapshot {
+            img_cpu_bytes: 3 * 1024 * 1024,
+            img_gpu_est_bytes: 2048 * 1024 * 1024,
+            img_extracted_cum_bytes: 3072 * 1024 * 1024,
+            mesh_gpu_vtx_bytes: 40 * 1024 * 1024,
+            mesh_gpu_idx_bytes: 7 * 1024 * 1024,
+            mesh_gpu_other_bytes: 0,
+            mesh_extracted_cum_bytes: 51 * 1024 * 1024,
+        };
+        assert_eq!(
+            format_mirror_segments(&snap),
+            "img cpu 3 MB, img gpu est 2048 MB, img extracted 3072 MB, \
+             mesh gpu vtx 40 MB idx 7 MB other 0 MB, mesh extracted 51 MB"
+        );
+    }
+
+    #[test]
+    fn memory_line_with_mirror_appends_segments() {
+        let sample = MemorySample {
+            rss_mb: Some(642),
+            ..MemorySample::default()
+        };
+        // No mirror: the base line, unchanged.
+        assert_eq!(
+            format_memory_line_with_mirror(&sample, None),
+            "RSS 642 MB"
+        );
+        // Mirror present: segments appended after the base.
+        let mirror = AssetUploadMirror::default();
+        let line = format_memory_line_with_mirror(&sample, Some(&mirror));
+        assert!(
+            line.starts_with("RSS 642 MB, img cpu 0 MB"),
+            "line was: {line}"
+        );
+        // Empty sample + mirror: the mirror segments stand
+        // alone, not after "(no memory data)".
+        let empty = MemorySample::default();
+        let line = format_memory_line_with_mirror(&empty, Some(&mirror));
+        assert!(
+            line.starts_with("img cpu 0 MB"),
+            "line was: {line}"
+        );
+    }
+
+    #[test]
+    fn transition_memory_cadence_is_one_second() {
+        let mut stats = TransitionMemoryStats::default();
+        let t0 = Instant::now();
+        assert!(!stats.window_due(t0 + Duration::from_millis(999)));
+        assert!(stats.window_due(t0 + Duration::from_secs(1)));
+        assert_eq!(stats.next_window(t0 + Duration::from_secs(1)), 0);
+        assert_eq!(stats.next_window(t0 + Duration::from_secs(2)), 1);
+        stats.reset(t0 + Duration::from_secs(2));
+        assert!(!stats.window_due(t0 + Duration::from_millis(2999)));
+        assert!(stats.window_due(t0 + Duration::from_secs(3)));
     }
 }

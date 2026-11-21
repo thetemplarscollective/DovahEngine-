@@ -350,9 +350,90 @@ pub fn no_immersive_flag() -> bool {
 /// The directory the startup log lives in (its parent folder),
 /// for sidecar files like the exit-info record (Order 2).
 /// `None` before `init()` runs or when no directory worked.
+/// Android-or-test only: the only caller is the Android
+/// exit-info path (plus its unit test) — a desktop non-test
+/// build would warn it as dead code.
+#[cfg(any(test, target_os = "android"))]
 pub fn log_dir() -> Option<PathBuf> {
     let path = state().lock().ok().and_then(|g| g.path.clone())?;
     path.parent().map(|p| p.to_path_buf())
+}
+
+/// Swap I/O counters from `/proc/vmstat`: (pswpin, pswpout) —
+/// pages swapped in / out since boot. SYSTEM-wide (all
+/// processes), not per-process: they show swap ACTIVITY, not
+/// this process's swap faults. Paired with the process's own
+/// major faults (page_faults) and VmSwap (swap_mb), a rising
+/// pswpin alongside rising major faults is the thrash
+/// signature; /proc/self/status does NOT separate file-backed
+/// faults from swap faults, so this is the closest the kernel
+/// offers. `None` off Linux/Android.
+pub fn vmstat_swap() -> Option<(u64, u64)> {
+    let text = fs::read_to_string("/proc/vmstat").ok()?;
+    parse_vmstat_swap(&text)
+}
+
+fn parse_vmstat_swap(text: &str) -> Option<(u64, u64)> {
+    let mut pswpin = None;
+    let mut pswpout = None;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        match parts.next() {
+            Some("pswpin") => pswpin = parts.next()?.parse::<u64>().ok(),
+            Some("pswpout") => pswpout = parts.next()?.parse::<u64>().ok(),
+            _ => {}
+        }
+    }
+    Some((pswpin?, pswpout?))
+}
+
+/// Hottest thermal zone in °C, from
+/// `/sys/class/thermal/thermal_zone*/temp` (millidegrees C).
+/// The max across zones is the thermal signal: a phone
+/// throttling under sustained load shows up here before it
+/// shows up in frame times. Zones reporting above 150 °C are
+/// discarded as broken sensors (silicon is dead long before
+/// that). `None` when no zone reads (desktops/VMs without
+/// thermal zones, or Android builds without sysfs access).
+pub fn thermal_max_c() -> Option<f32> {
+    let mut max: Option<f32> = None;
+    let dir = fs::read_dir("/sys/class/thermal").ok()?;
+    for entry in dir.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("thermal_zone") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(entry.path().join("temp")) else {
+            continue;
+        };
+        if let Some(c) = parse_thermal_milli(&text) {
+            if c <= 150.0 {
+                max = Some(max.map_or(c, |m: f32| m.max(c)));
+            }
+        }
+    }
+    max
+}
+
+fn parse_thermal_milli(text: &str) -> Option<f32> {
+    text.trim().parse::<i64>().ok().map(|m| m as f32 / 1000.0)
+}
+
+/// cpu0's current frequency in MHz, from
+/// `/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq`
+/// (kHz). cpu0 is a little core on the S25, so this is an
+/// indicative frequency, not the big-core max — a sustained
+/// drop under load still reads as throttling. `None` when
+/// cpufreq is not exposed.
+pub fn cpu_freq_mhz() -> Option<u64> {
+    let text =
+        fs::read_to_string("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").ok()?;
+    parse_cpu_freq_khz(&text)
+}
+
+fn parse_cpu_freq_khz(text: &str) -> Option<u64> {
+    text.trim().parse::<u64>().ok().map(|khz| khz / 1000)
 }
 
 /// The last `n` lines of the previous run's log, for the message
@@ -519,6 +600,37 @@ mod tests {
         point_logger_at(&dir);
         assert_eq!(log_dir(), Some(dir.clone()));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vmstat_swap_parses_pswpin_pswpout() {
+        let text = "nr_free_pages 12345\npswpin 678\npswpout 9012\npgfault 345678\n";
+        assert_eq!(parse_vmstat_swap(text), Some((678, 9012)));
+        // Missing either counter: None, not a faked 0.
+        assert_eq!(parse_vmstat_swap("pswpin 1\n"), None);
+        assert_eq!(parse_vmstat_swap(""), None);
+    }
+
+    #[test]
+    fn vmstat_swap_reads_on_linux() {
+        // /proc/vmstat exists on any Linux (and Android).
+        let (pin, pout) = vmstat_swap().expect("vmstat readable on Linux");
+        let _ = (pin, pout);
+    }
+
+    #[test]
+    fn thermal_parses_millidegrees() {
+        assert_eq!(parse_thermal_milli("61250\n"), Some(61.25));
+        assert_eq!(parse_thermal_milli("45000"), Some(45.0));
+        assert_eq!(parse_thermal_milli("not a number"), None);
+        assert_eq!(parse_thermal_milli(""), None);
+    }
+
+    #[test]
+    fn cpu_freq_parses_khz_to_mhz() {
+        assert_eq!(parse_cpu_freq_khz("2841600\n"), Some(2841));
+        assert_eq!(parse_cpu_freq_khz("300000"), Some(300));
+        assert_eq!(parse_cpu_freq_khz("x"), None);
     }
 
     #[test]

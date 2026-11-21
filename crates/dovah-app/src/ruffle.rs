@@ -422,6 +422,26 @@ impl Plugin for RuffleHudPlugin {
                 OnEnter(AppState::InGame),
                 crate::perf::log_memory_on_enter,
             )
+            // Order 5 (+ P1/P4): the upload mirror watches
+            // every frame in Last (after all Update adds,
+            // before extraction) so the mem: line can report
+            // CPU-resident image bytes, the GPU payload
+            // estimate, and the cumulative extracted totals.
+            // No state gate: assets also load during Loading.
+            .init_resource::<crate::perf::AssetUploadMirror>()
+            .add_systems(Last, crate::perf::mirror_asset_uploads)
+            // Order 5: 1 s mem: cadence during scene builds —
+            // the trend between Order 6's boundary phase lines
+            // (crash #5 died mid-build, between them).
+            .init_resource::<crate::perf::TransitionMemoryStats>()
+            .add_systems(
+                Update,
+                crate::perf::log_memory_spawning.run_if(in_state(AppState::Spawning)),
+            )
+            .add_systems(
+                OnEnter(AppState::Spawning),
+                crate::perf::reset_transition_memory,
+            )
             // v0.4.9: exit on a forwarded wgpu device error — this
             // preserves Bevy's exit-on-render-error behaviour after
             // `install_wgpu_error_handlers` replaces its handlers

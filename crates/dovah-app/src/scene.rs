@@ -1252,6 +1252,12 @@ pub struct SpawnProgress {
     /// Last spawn-log line (heartbeat, Task 2): no 51 s silent
     /// gap — a line fires at least every 5 s during the build.
     last_spawn_log: Option<Instant>,
+    /// P1 lifetime checkpoint: the "progress applied" phase
+    /// line fires once, on the first `spawn_chunk` tick that
+    /// sees this progress (i.e. after the old progress was
+    /// dropped at the command flush). Log-only; set by
+    /// `spawn_chunk`, never read for build behaviour.
+    first_tick_logged: bool,
     /// Material-round counters for the objects-done line:
     /// objects deferred at least once, textures decoded on
     /// workers, sync-fallback fires (must stay 0 — a fire means
@@ -1352,6 +1358,7 @@ impl SpawnProgress {
             prefetch_cache: HashMap::new(),
             objects_wall_start: None,
             last_spawn_log: None,
+            first_tick_logged: false,
             deferred_objects: 0,
             worker_decodes: 0,
             worker_decode_bytes: 0,
@@ -3775,7 +3782,7 @@ pub fn begin_spawning(
     // eviction hook. Optional — a test app may lack it. This is
     // the 16th parameter — Bevy's cap; NO further parameters can
     // be added to begin_spawning after this.
-    tex_cache: Option<ResMut<TextureCache>>,
+    mut tex_cache: Option<ResMut<TextureCache>>,
 ) {
     // v0.2.2: scene build is the heaviest main-thread step after
     // the load — log its boundaries and its counts.
@@ -3800,8 +3807,10 @@ pub fn begin_spawning(
     // is decoded-byte ACCOUNTING, not freed memory — the
     // decoded Vecs left CPU RAM at extraction, and whether the
     // GPU texture drops depends on Bevy refcounting; see
-    // `TextureCache::evict_at_boundary`.)
-    if let Some(mut cache) = tex_cache {
+    // `TextureCache::evict_at_boundary`.) Borrowed, not moved:
+    // the "progress replaced" checkpoint below needs the cache
+    // for its sample.
+    if let Some(cache) = tex_cache.as_deref_mut() {
         let before = cache.stats();
         cache.evict_at_boundary();
         let after = cache.stats();
@@ -3981,6 +3990,24 @@ pub fn begin_spawning(
         None => crate::startup_log::log("shadow light: none (no shadow-flagged light in cell)"),
     }
     commands.insert_resource(progress);
+    // P1 lifetime checkpoint (EDI P3): the old SpawnProgress
+    // still owns its NIF-path handles at the boundary-eviction
+    // point, so Order 6's "spawn start" (pre-eviction) never
+    // saw the replacement. This line is the post-eviction
+    // state at the moment the replacement is ISSUED — the
+    // insert_resource command is deferred, so the old
+    // progress is still alive when this line logs; it drops
+    // when the OnEnter queue flushes, before spawn_chunk's
+    // first tick with the new progress (the "progress
+    // applied" line there is the post-application sample, with
+    // asset counts). No asset counts here: begin_spawning is
+    // at Bevy's 16-param cap, so the stores are not
+    // available. Together with "spawn start" this line
+    // brackets the boundary eviction.
+    crate::startup_log::log(&transition_phase_line(
+        "progress replaced",
+        &crate::perf::capture_memory_sample(None, None, None, tex_cache.as_deref()),
+    ));
 }
 
 /// The chunked scene build (the ANR fix): one Update system,
@@ -4039,6 +4066,32 @@ pub(crate) fn spawn_chunk(
     };
     let budget = budget.map(|b| b.0).unwrap_or(SPAWN_CHUNK_BUDGET);
     let started = Instant::now();
+    // P1 lifetime checkpoint (EDI P3): the first tick that
+    // sees the new progress runs after the OnEnter queue
+    // flushed, so the old progress is dropped and its handles
+    // released by now — this is the post-application sample,
+    // with full asset counts (the stores are parameters
+    // here). Interpretation discipline: a count drop here
+    // proves the main-world stores shrank, NOT that GPU
+    // memory was released (Bevy unloads GPU resources when
+    // the render world processes the Unused events, frames
+    // later — "objects done" is the post-processing sample),
+    // and a low count at "objects done" does not disprove a
+    // short-lived overlap earlier in the build. Asset counts,
+    // upload completion, estimated GPU payload, and measured
+    // system memory are separate evidence categories.
+    if !progress.first_tick_logged {
+        progress.first_tick_logged = true;
+        crate::startup_log::log(&transition_phase_line(
+            "progress applied",
+            &crate::perf::capture_memory_sample(
+                Some(&*images),
+                Some(&*meshes),
+                Some(&*materials),
+                tex_cache.as_deref(),
+            ),
+        ));
+    }
     // Heartbeat (Task 2): no 51 s silent gap — during the build
     // a line fires at least every 5 s, whatever the phase. The
     // v0.4.16 log went 51 s without a line because every object

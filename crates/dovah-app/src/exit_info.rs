@@ -42,6 +42,7 @@
 //! compiles and runs without JNI (the collection is a logged
 //! no-op); only the pure mapping/formatting is unit-tested here.
 
+#[cfg(any(test, target_os = "android"))]
 use std::path::Path;
 #[cfg(target_os = "android")]
 use std::path::PathBuf;
@@ -53,12 +54,20 @@ const MAX_RECORDS: i32 = 5;
 
 /// File the query result is preserved to, next to the startup log.
 /// Overwritten on every launch with the latest history.
+//
+// The pure query/formatting items below exist only where they
+// are used: on Android (the live JNI path) and in test builds
+// (the unit tests). A desktop non-test build would otherwise
+// warn them all as dead code — the desktop collection is a
+// logged no-op with nothing to format or preserve.
+#[cfg(any(test, target_os = "android"))]
 pub const EXIT_INFO_FILE_NAME: &str = "dovahengine-exit-info.log";
 
 /// One `ApplicationExitInfo` record, as captured on the Java UI
 /// thread. RSS/PSS are kB (last sample before death, per the
 /// Android docs — NOT the exact value at death); the timestamp is
 /// ms since the epoch.
+#[cfg(any(test, target_os = "android"))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExitRecord {
     pub reason: i32,
@@ -73,6 +82,7 @@ pub struct ExitRecord {
 
 /// The query result: whether this device reports lmkd kills as
 /// `REASON_LOW_MEMORY`, plus the records, most recent first.
+#[cfg(any(test, target_os = "android"))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExitQuery {
     pub low_memory_kill_report_supported: bool,
@@ -84,6 +94,7 @@ pub struct ExitQuery {
 /// Unknown codes (a future Android release) map to `UNKNOWN`;
 /// the formatted line always carries the numeric code too, so
 /// nothing is lost.
+#[cfg(any(test, target_os = "android"))]
 pub fn reason_name(reason: i32) -> &'static str {
     match reason {
         0 => "UNKNOWN",
@@ -118,6 +129,7 @@ pub fn reason_name(reason: i32) -> &'static str {
 /// (the system would have said `LOW_MEMORY`); without it, an
 /// lmkd kill looks exactly like this and cannot be told apart
 /// from another SIGKILL (AOSP CTS `testLmkdKill`).
+#[cfg(any(test, target_os = "android"))]
 pub fn interpret(record: &ExitRecord, lmkd_report_supported: bool) -> Option<&'static str> {
     match record.reason {
         3 => Some("system-reported low-memory kill"),
@@ -141,6 +153,7 @@ pub fn interpret(record: &ExitRecord, lmkd_report_supported: bool) -> Option<&'s
 /// Descriptions are system-supplied free text: strip newlines and
 /// control characters (one log line per record) and cap the
 /// length so one record cannot flood the log.
+#[cfg(any(test, target_os = "android"))]
 fn sanitize_description(desc: &str) -> String {
     let cleaned: String = desc
         .chars()
@@ -152,6 +165,7 @@ fn sanitize_description(desc: &str) -> String {
 /// Format one record as a single log line. Pure — unit-tested.
 /// `index` is the record's position in the most-recent-first
 /// list (0 = the previous run's death).
+#[cfg(any(test, target_os = "android"))]
 pub fn format_exit_record(record: &ExitRecord, index: usize) -> String {
     let desc = record
         .description
@@ -180,6 +194,7 @@ pub fn format_exit_record(record: &ExitRecord, index: usize) -> String {
 /// Format a whole query as log lines: the LMKD-report support
 /// line first (it conditions every interpretation), then one
 /// line per record, or the no-records line. Pure — unit-tested.
+#[cfg(any(test, target_os = "android"))]
 pub fn format_exit_query(query: &ExitQuery) -> Vec<String> {
     let mut lines = vec![format!(
         "exit info: low-memory-kill report supported: {}, {} previous exit record(s)",
@@ -203,6 +218,7 @@ pub fn format_exit_query(query: &ExitQuery) -> Vec<String> {
 /// refreshes it with the latest history). Best-effort: a failed
 /// write is ignored, never fatal. Takes the path so tests can
 /// point it at a temp dir without touching the global logger.
+#[cfg(any(test, target_os = "android"))]
 pub fn preserve_exit_query(path: &Path, query: &ExitQuery) {
     let text = format_exit_query(query).join("\n") + "\n";
     let _ = std::fs::write(path, text);
