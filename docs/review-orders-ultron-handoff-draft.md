@@ -724,7 +724,7 @@ v0.4.21. The phone-side decisive Order 7 test: Dylan adds
 dovahengine.cfg and the next run renders the flame
 opaque.
 
-Commit: (Order 7 commit hash — filled on commit).
+Commit: `aba01a5` (Order 7 — fire + face rendering diagnostics).
 
 ---
 
