@@ -2862,3 +2862,95 @@ call"), so there is no conflict. Dylan's free-
 space measurement is still owed. Crash
 classification still awaits his next launch +
 log.
+
+## §34 — EDI plan review corrections (2026-11-21 ~02:02 EST)
+
+Dylan independently reviewed the complete
+implementation plan (§33). **STATUS: plan
+accepted as the technical basis. Implementation
+remains unauthorized.** The architecture is
+sound in principle — the runtime TextureCache,
+Bevy upload path, original DDS authority, asset
+quality, and GPU residency behavior are
+correctly preserved. Before implementation
+authorization, EDI must revise the plan to
+address six points:
+
+**1. Correct the AssetProvider file-handle
+recommendation.** Option B must NOT permit
+`File::try_clone` for independent worker file
+cursors — on Unix, cloned file descriptors
+share the underlying file offset (dup
+semantics), so concurrent seek/read operations
+can race. Use independently opened archive
+handles per worker, or a position-independent
+read implementation. Preserve the shared
+immutable index and lock-free extraction path.
+
+**2. Correct terrain-bake invalidation.**
+Terrain bake output depends on decoded texture
+pixels. The bake validity identity must account
+for the texture decoder's output version:
+either include TEXTURE_CACHE_FORMAT_VERSION in
+the bake identity, or explicitly require a
+bake-version bump whenever any upstream
+texture-decoding output changes. Keep separate
+texture and bake version constants, but do not
+allow a decoder change to leave stale terrain
+bakes valid.
+
+**3. Specify deterministic texture-key
+serialization.** Define the exact byte encoding
+used to produce persistent entry keys. Do not
+rely on DefaultHasher or unspecified generic
+Rust Hash behavior. Specify entry type, variant
+encoding, path encoding, palette flags, byte
+order, and hash seed.
+
+**4. Complete the shared-index initialization
+design.** Explain exactly how the single
+immutable index is constructed and supplied to
+the main AssetProvider and Workers 0–3.
+Preserve independent archive file handles and
+the existing BSA-indexing/ESM-parse overlap.
+Do not introduce a Mutex around extraction.
+
+**5. Define concurrent disk-cache accounting.**
+Specify synchronization for budget accounting,
+LRU updates, concurrent eviction decisions,
+free-space checks, and concurrent entry writes.
+Do not serialize expensive file I/O
+unnecessarily. Prevent concurrent writers from
+exceeding the intended budget through stale
+accounting.
+
+**6. Improve performance telemetry.** Separate
+source extraction/hash time, cache-read time,
+BCn decode time, and terrain-bake time. The
+warm-run comparison must show where time is
+actually saved.
+
+**7. Preserve all existing gates.** No
+implementation, build, or APK until: (1) the
+nrjv death is classified; (2) the S25 Ultra
+storage benchmark is supplied; (3) actual free
+storage is supplied; (4) the revised plan is
+reviewed; (5) Dylan explicitly authorizes
+implementation. The disk cache must remain
+disabled by default. AssetProvider sharing must
+remain a separate change, separate build, and
+separate A/B test.
+
+**STATUS:** EDI briefed (2026-11-21 ~02:03 EST)
+to write the full revised plan as a NEW file
+(`docs/persistent-cache-implementation-plan-
+20261121-rev2.md`, read-only, per Dylan's
+standing rename-on-revision rule), with a
+revision note enumerating the six corrections
+and where each landed. The brief also directs
+her to update §6.1's benchmark method to
+DevCheck (the agreed method — AndroBench and
+CPDT both rejected as too old to install on
+Android 17; PassMark could not be found by
+Dylan). Return the revised plan only. No code
+edits, no build.
