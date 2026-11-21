@@ -3669,3 +3669,94 @@ Cortana's exactly:
   water pinning; (b) the §3.1 config-key naming (only if he
   prefers `disk_cache`); (c) AssetProvider index sharing
   (§5 — separate change/build/A/B, never started).
+
+## §44 — Package 7 AUTHORIZED + v0.4.22 A/B APK DELIVERED (Dylan + Jarvis, 2026-11-21)
+
+**HEADLINE: Dylan approved the A/B build at 13:14 EST ("Build
+the A/B APK"). v0.4.22 built from commit `372af14`, verified
+(aapt versionCode 16778262, apksigner v2+v3, Law B count 1,
+cache strings in the binary, lockfile byte-identical),
+uploaded to Drive, and delivered with the cold/warm A/B
+playtest instructions. The cache stays OFF by default; the
+default changes only by a separate owner approval after the
+A/B passes. The §3.5 water-pinning question is still open —
+Dylan's tap approved the build only, not the pin.**
+
+### Authorization
+
+- Dylan tapped "Build the A/B APK" (options widget
+  widget-c08c051a) 2026-11-21 13:14 EST. The §3.5
+  water-pinning question asked in the same reply is NOT
+  answered by this tap — no water.rs change was made; the
+  A/B's visual comparison carries the water-phase caveat.
+
+### Build
+
+- Version bump 0.4.21 → 0.4.22 committed `372af14`
+  (Cargo.toml + Cargo.lock, exactly two lines). NOTE:
+  `cargo generate-lockfile` re-resolved rand 0.10.3 →
+  0.10.4 and lz4_flex 0.11.6 → 0.11.7 — REVERTED; the lock
+  was hand-edited to the single version line and validated
+  with `cargo update -p dovah-app --dry-run` ("Locking 0
+  packages"). LESSON: never generate-lockfile for a version
+  bump — it re-resolves the world.
+- Clean worktree `~/workspace/dovahengine-build-0419`
+  checked out at `372af14`; pre-build checks: HEAD + clean,
+  lockfile 0.4.22 (sha256 `63690359…` recorded), 26 UI
+  assets + 5 mipmap icons, vendor/ruffle present,
+  diskcache.rs + 40 `persistent_cache` hits in config.rs,
+  Law B count 1 in
+  `vendor/bevy_pbr/src/render/pbr_lighting.wesl:147`.
+  NOTE: Bevy 0.20 shaders are `.wesl`, not `.wgsl` — the
+  first Law B grep missed on the extension alone.
+- Build: `cargo apk build --package dovah-app --lib
+  --target aarch64-linux-android` under the lock (script
+  `~/workspace/apk-v0422-build.sh`, log
+  `~/workspace/apk-v0422-build.log`). Finished dev profile
+  in 5m 18s, BUILD_EXIT=0; alignment verified, signed with
+  the debug keystore. Compiled the LOCKED dependency set
+  (rand 0.9.5, lz4_flex 0.11.6 visible in the log) — the
+  generate-lockfile churn never reached the build.
+- APK: 498,453,153 B, sha256
+  `ac2725da5870047816acf5c26b20fff3fd5ee828472be04a7bfa197f17d2fe7a`.
+  Local copy `~/workspace/dovahengine-v0.4.22.apk`. (v0.4.21
+  preserved at `~/workspace/dovahengine-v0.4.21.apk`.)
+
+### Verification battery (all green)
+
+- aapt: package `com.dovahengine.inntest`, versionCode
+  16778262, versionName 0.4.22, native-code arm64-v8a.
+- apksigner verify --verbose: Verifies; v2 true, v3 true
+  (v1/v3.1/v4 false, as before).
+- Law B in the .so: `3.0 * max(distance` count 1.
+- Cache strings in the .so: `disk cache:` 8,
+  `persistent_cache` 9, `dovahcache-` 1 — the cache code is
+  in the binary.
+- Lockfile post-build sha256 identical to the pre-build
+  hash (`63690359…`).
+- Build lock released by the trap.
+
+### Delivery
+
+- Drive upload: `dovahengine-v0.4.22.apk`, file ID
+  `1jKnBo0lR5MQWG6wPFFfHWoeMYWYt0QYE`, link
+  https://drive.google.com/file/d/1jKnBo0lR5MQWG6wPFFfHWoeMYWYt0QYE/view?usp=drivesdk
+  (upload log `~/workspace/apk-v0422-upload.log`).
+- Playtest instructions delivered: install over the old one
+  (don't uninstall); `dovahengine.cfg` in Downloads with
+  `persistent_cache = on` +
+  `persistent_cache_budget_mb = 4096`; cold arm = delete the
+  cache dir first, run inn → exterior (5,-11) → Trader
+  in/out → Sven's in/out (or as far as each gets), copy the
+  log BEFORE relaunching; warm arm = same config, same
+  route, second run. The A/B passes only if all five §3.4
+  criteria hold (with the §3.5 water caveat needing his
+  ruling on visual equivalence).
+
+### What remains
+
+- Dylan's phone A/B (cold vs warm logs) — the remaining
+  gate for package 7.
+- §3.5 water pinning — still his call.
+- The cache-ab evidence (`~/workspace/cache-ab*`) stays
+  until the A/B report is written.
