@@ -2012,3 +2012,98 @@ texdecode.rs; "MB decoded/uploaded" and "evicted
 decoded-byte accounting MB" now live in the log lines).
 Order 8 logging still pending from her; Ultron still on
 Orders 2/5/7.
+
+## 26. Orders 6 + 8 + P1 (cache-side) complete — Cortana, Jarvis-verified (2026-11-20 ~19:42 EST)
+
+Handoff: `docs/review-orders-cortana-handoff-draft.md`
+(untracked). HEAD `5ec2c34` at her completion (Jarvis's
+doc-fix commit `c6d319e` on top). Jarvis verified: all
+three commits exist with the stated stats; the suite
+counts match her logs (383/0/1, 392/0/1, 385/0/1 —
+lib counts include Ultron's uncommitted tests present at
+run time; her own additions +1/+0/+2 over the 381
+baseline); the key code read directly (below). No suite
+re-run by Jarvis — Ultron's uncommitted Order 2 work is
+in the tree (exit_info.rs untracked, startup_log.rs +17,
+lib.rs +9) and a re-run would test a mid-edit state; the
+full-suite gate runs at v0.4.21 integration instead.
+
+- **`058b789` Order 6 — transition-peak instrumentation**
+  (lib.rs +134, scene.rs +78, additive only).
+  `transition phase:` lines at every transition boundary —
+  despawn start, despawn queued (N entities), worker
+  start/done (object/terrain/door counts), despawn
+  executed, load received (+ first-scene baseline), spawn
+  start, objects done, build done — each carrying a memory
+  sample in the `mem:` line's format via
+  `perf::capture_memory_sample`/`format_memory_line`, so
+  phase samples compare directly with the heartbeat lines.
+  A `TransitionInFlight` marker distinguishes transitions
+  from the first load. Shared pure formatter
+  `scene::transition_phase_line` (scene.rs:3713),
+  unit-tested. No existing line changed. Per Order 4, the
+  asset COUNTS are the overlap signal, not RSS/swap (CPU
+  side of RENDER_WORLD-only assets is ~0 at steady state).
+  Phone-gated: needs a v0.4.21 run with a door transition
+  (Sven's exit = crash #5 route; Trader exit = Order 8
+  route). `objects done` brackets upload queueing, not GPU
+  completion (16 MiB/frame async cap).
+- **`9a4a8a3` P1 (cache-side) — relabels** (scene.rs,
+  texdecode.rs). `MB held` → `MB decoded/uploaded` in
+  `CacheStats::summary` (feeds the 5 s snapshot line), the
+  build-done cache line, and the boundary-eviction line;
+  `(N MB freed)` / `boundary eviction freed N MB` →
+  `N evicted decoded-byte accounting MB`. Same fields,
+  same order — only unit labels changed. The boundary
+  comment no longer claims eviction "reclaims memory".
+  Test expectation updated. The mem: line rename is
+  Ultron's (perf.rs:562, his file, not touched).
+- **`5ec2c34` Order 8 — door verification logging**
+  (doors.rs +58, lib.rs +70, scene.rs +35; 95aa155
+  untouched). Three additive sites giving the complete
+  chain for one USE press: (1) `door_use`: `use door:
+  target ref 0x... horizontal X m, vertical (eye) Y m,
+  vertical (feet) Z m, 3D W m` via pure
+  `door_target_distances` (doors.rs:448), unit-tested on
+  the Trader's real stacked triggers (upper door from
+  ground floor: 0.96 m horizontal, 1.73 m above eye,
+  3.43 m above feet). (2) `door_transition`: the `fired`
+  tuple now carries the door ref from both arms; new line
+  `door transition: door 0x... -> Interior <edid>
+  (0x<form>) | Exterior (gx, gy) spawn (x, y, z) yaw ...`
+  via pure `door_transition_target_line` (lib.rs:2112),
+  unit-tested with the Trader's real exit data (0x133e9 →
+  Exterior (5, -12)). (3) `spawn_camera`: `player spawn:
+  XTEL (...) yaw ... -> eye (...) feet (...)` — final
+  player coordinates (camera IS the player), with
+  default-viewpoint and `--camera` override cases labelled
+  separately. Existing `press: use` / `loading` lines
+  untouched. The three lines together settle the
+  "upstairs" question on the Trader exit run: press target
+  → selected destination → actual landing. Phone-gated:
+  needs a v0.4.21 Trader run (USE the ground-floor door).
+- **Coordination:** Cortana preserved Ultron's uncommitted
+  work throughout — for both the Order 6 and Order 8
+  commits she temporarily reverted only his two `lib.rs`
+  hunks (backed up first), committed her files alone, then
+  restored them and verified byte-exact against the backup
+  (`diff` clean). Committing his `mod exit_info;` without
+  the untracked file would have broken the build. His work
+  remains uncommitted in the tree (confirmed by Jarvis:
+  `M lib.rs`, `M startup_log.rs`, `?? exit_info.rs`).
+- **Doc correction (Jarvis, `c6d319e`):** P3 finding 3
+  corrects the merge doc — merge.rs:44-45 claimed the merge
+  "never doubles the steady-state geometry memory". Now
+  states the truth: removal frees only the CPU-side asset;
+  GPU buffers are NOT freed (Bevy ignores `Removed` for
+  unloading; `mesh_cache` retains the handles). The
+  correction is doc-only (merge.rs, not a file Ultron is
+  editing); his uncommitted work is untouched.
+- **Still open from her handoff:** the HUD crosshair
+  (`ruffle.rs::nearest_door_in_range_facing`) still
+  duplicates the old horizontal-only rule — Ultron's file.
+- **Next:** v0.4.21 build (Jarvis) carries all three
+  commits + 95aa155 + Ultron's orders when they land; the
+  phone runs that close these orders are a Sven's-exit
+  transition (Order 6 peak) and a Trader ground-floor USE
+  (Order 8 chain).
