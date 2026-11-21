@@ -41,6 +41,14 @@ ruffle-harness = { path = "../ruffle-harness" }
 # in the lockfile via Ruffle (0.25.10) — no new download.
 image = "0.25"
 
+# Persistent disk cache (Dylan 2026-11-21): xxhash64 for entry
+# keys + source/payload hashes (diskcache.rs). Already in the
+# lockfile (2.1.5) via lz4_flex/ruzstd/ttf-parser — no new
+# download. DefaultHasher is unusable for persistent hashes
+# (per-process random keys), so this is the single hash
+# primitive for the cache.
+twox-hash = "2"
+
 # Map-bake fix: the ignored real-ESM timing test measures the
 # baker's per-step THREAD CPU time (libc::clock_gettime,
 # CLOCK_THREAD_CPUTIME_ID) — wall time is meaningless on this

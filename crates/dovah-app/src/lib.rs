@@ -85,6 +85,7 @@ pub mod config;
 pub mod convert;
 pub mod coords;
 mod dialogue;
+mod diskcache;
 pub mod doors;
 /// Previous-run termination reasons via ApplicationExitInfo
 /// (Order 2, GPT review): private, `main()` calls the collector.
