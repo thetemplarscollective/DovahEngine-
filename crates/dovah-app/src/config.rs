@@ -23,6 +23,12 @@
 //!   (the E2 measurement build); 1 selects the Linear + 1x
 //!   baseline. Clamped to [1, 16] (matches the
 //!   `ANISOTROPY_OVERRIDE` clamp in convert.rs).
+//! - `render_diag` — the Order 7 render diagnostic:
+//!   flame-opaque / flame-white / flame-raw-tex / flame-add /
+//!   face-unlit. Default: none. The value is stored raw and
+//!   parsed by the caller (`effective_render_diag` in lib.rs);
+//!   an unknown value is ignored with a note. The CLI flag
+//!   `--render-diag` wins over this key.
 //!
 //! This module is std-only on purpose: it has no Bevy or
 //! crate dependencies, so the parser is unit-testable in
@@ -61,6 +67,9 @@ pub struct DovahConfig {
     pub texture_cache_budget_mb: u64,
     /// Sampler anisotropy level (default 4).
     pub anisotropy: u32,
+    /// Order 7 render diagnostic, raw as read (default none).
+    /// Parsed by the caller — this module stays std-only.
+    pub render_diag: Option<String>,
 }
 
 impl Default for DovahConfig {
@@ -68,6 +77,7 @@ impl Default for DovahConfig {
         DovahConfig {
             texture_cache_budget_mb: DEFAULT_TEXTURE_CACHE_BUDGET_MB,
             anisotropy: DEFAULT_ANISOTROPY,
+            render_diag: None,
         }
     }
 }
@@ -132,6 +142,12 @@ pub fn parse_contents(contents: &str) -> (DovahConfig, Vec<String>) {
                     config.anisotropy
                 )),
             },
+            // Stored raw; parsed by effective_render_diag in
+            // lib.rs (an unknown value is ignored with a note
+            // there, never a hard error here).
+            "render_diag" => {
+                config.render_diag = Some(value.to_string());
+            }
             _ => notes.push(format!("config: unknown key '{key}' ignored")),
         }
     }
@@ -148,10 +164,15 @@ pub fn load(data_dir: &Path) -> (DovahConfig, Vec<String>) {
     match std::fs::read_to_string(&path) {
         Ok(contents) => {
             let (config, mut notes) = parse_contents(&contents);
+            let diag = config
+                .render_diag
+                .as_deref()
+                .map(|d| format!(", render_diag={d}"))
+                .unwrap_or_default();
             notes.insert(
                 0,
                 format!(
-                    "config: loaded {} (texture_cache_budget_mb={}, anisotropy={})",
+                    "config: loaded {} (texture_cache_budget_mb={}, anisotropy={}{diag})",
                     path.display(),
                     config.texture_cache_budget_mb,
                     config.anisotropy
@@ -187,12 +208,27 @@ mod tests {
         let config = DovahConfig::default();
         assert_eq!(config.texture_cache_budget_mb, 4096);
         assert_eq!(config.anisotropy, 4);
+        assert_eq!(config.render_diag, None, "no diagnostic by default");
         assert_eq!(config.texture_cache_budget_bytes(), 4096 * 1024 * 1024);
         assert_eq!(
             BASELINE_TEXTURE_CACHE_BUDGET_MB * 1024 * 1024,
             1u64 << 30,
             "the 1024 MB baseline is exactly the old 1 GiB bound"
         );
+    }
+
+    #[test]
+    fn parse_render_diag_key_stores_raw_value() {
+        // Stored raw; the caller parses it (an unknown value is
+        // ignored with a note there, never a hard error here).
+        let (config, notes) = parse_contents("render_diag=flame-opaque\n");
+        assert_eq!(config.render_diag.as_deref(), Some("flame-opaque"));
+        assert!(notes.is_empty(), "a known key yields no notes");
+        let (config, notes) = parse_contents("render_diag=bogus-mode\n");
+        assert_eq!(config.render_diag.as_deref(), Some("bogus-mode"));
+        assert!(notes.is_empty(), "validation is the caller's job");
+        let (config, _) = parse_contents("anisotropy=1\n");
+        assert_eq!(config.render_diag, None, "unset key stays None");
     }
 
     #[test]

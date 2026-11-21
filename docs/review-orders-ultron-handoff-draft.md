@@ -460,13 +460,271 @@ live values (thermal, cpu frequency, swapio under real
 pressure, mirror totals on the phone, the checkpoint lines
 across a real door transition) are phone-gated to v0.4.21.
 
-Commit: (Order 5 commit hash — filled on commit).
+Commit: `11709b8` (Order 5 — paging/thermal + P1/P4 mem:
+line + SpawnProgress checkpoints).
 
 ---
 
 ## Order 7 — Fire + face rendering diagnostics
 
-(To be filled when Order 7 lands.)
+### (1) What changed
+
+**Data-side probes (new example + existing probe):**
+
+- NEW `crates/dovah-app/examples/fire_diag_probe.rs` — the
+  fire NIF mesh census (name, verts, tris, bounds, unlit,
+  alpha blend/test/cutoff, emissive, diffuse/gradient/
+  normal paths, effect-shader flag, UV-anim flag, vertex-
+  color mean RGBA + alpha range, UV bbox) + the APP'S
+  material decision per mesh (base_color rule, alpha_mode,
+  double_sided, unlit, emissive_set, uv_transform_anim —
+  the decision table replicated from scene.rs
+  `material_for`; `alpha_mode_for_test` is private in
+  scene.rs so the probe replicates its 4-line table with a
+  citation) + remap re-verification through the REAL
+  production function (`convert::
+  dds_palette_remap_to_bevy_image`, palette_color +
+  palette_alpha true) + glow texture alpha stats. Texture
+  paths are read from the meshes at runtime — no
+  hardcoding except the NIF path.
+- Face data-side: the EXISTING `face_feature_probe`
+  (1311 lines) run on Delphine's + Orgnar's FaceGen NIFs
+  (`meshes\actors\character\facegendata\facegeom\
+  skyrim.esm\00013478.nif` / `00013479.nif`) — it already
+  prints per-mesh vertex-color stats + material/shader/UV
+  lines, which is exactly what Order 7(b) needs. No
+  duplicate face probe was written.
+
+**Render diagnostics (new module + wiring):**
+
+- NEW `crates/dovah-app/src/render_diag.rs` (~10 KB):
+  `RenderDiagMode` (parse/name, unit-tested),
+  `RenderDiag(pub Option<RenderDiagMode>)` resource,
+  `apply_render_diag` system (OnEnter InGame; flame
+  entities via `Query<(&UvScroll,
+  &MeshMaterial3d<StandardMaterial>)>`, faces via
+  `Query<(&NpcPart, &MeshMaterial3d<StandardMaterial>)>`;
+  logs entity counts + distinct materials + NPC ref form
+  IDs). Modes:
+  - `flame-opaque` — flame → AlphaMode::Opaque. If flames
+    appear on the phone, the Blend pass is the Adreno
+    culprit; if not, geometry/spawn/culling.
+  - `flame-white` — solid-white 1x1 texture, Blend kept.
+    If white quads appear, geometry + blend work and the
+    atlas/remap is the suspect.
+  - `flame-raw-tex` — the original FXFireAtlas04.dds
+    decoded WITHOUT the palette remap (reads the BSA via
+    AssetProvider at diag time — the raw atlas is never
+    added as its own asset by the material builder, so the
+    diag must read it). Distinguishes a remap bug from
+    atlas data.
+  - `flame-add` — Blend → Additive. Tests the blend MODE.
+  - `face-unlit` — all NpcPart materials → unlit. The
+    body is the control.
+  - NO `flame-unlit` mode: the flame is ALREADY unlit
+    (effect-shader shapes, `Mesh.unlit`) — it would be a
+    no-op. The brief's fire-(b) is answered by that fact.
+- `lib.rs`: `mod render_diag;`, Args field + `--render-
+  diag` parser arm (errors on unknown mode with the five
+  valid names), `effective_render_diag(cli, cfg)` mirroring
+  `effective_anisotropy` (CLI > config > none; unparseable
+  config value → None + log note, never fatal), resolution
+  + log line in `run()` after the anisotropy block,
+  `app.insert_resource(render_diag::RenderDiag(diag_mode))`
+  in the shared section (both paths).
+- `config.rs`: `render_diag: Option<String>` on
+  DovahConfig (raw string — config.rs is std-only, the
+  field must stay a String, not the mode enum) + Default
+  None + parse_contents arm + module doc key listing + the
+  `load()` summary line + unit tests.
+- `ruffle.rs`: `.add_systems(OnEnter(AppState::InGame),
+  crate::render_diag::apply_render_diag)` in
+  RuffleHudPlugin (both paths).
+- `apply_render_diag` takes `Option<Res<RenderDiag>>`,
+  NOT a required `Res` — the first version took a required
+  resource and broke the two launch-gate tests (the v0.2.0
+  lesson: test harnesses register RuffleHudPlugin without
+  the resource). Absent == no diagnostic. Caught by the
+  suite before commit (408 passed, 2 failed → fixed →
+  410/0/1).
+- Three E0596 borrow fixes in render_diag.rs (the `mut`
+  on the ResMut params + the `if let Some(mut material)`
+  bindings) — compiler-suggested, applied verbatim.
+
+### (2) What was measured
+
+**Fire probe** (`~/workspace/fire-diag-probe.log`, run
+2026-11-21 ~01:47 UTC, exit 0; fire NIF
+`meshes\Clutter\WoodFires\FireplaceWood01Burning.nif`, 5
+meshes returned by `meshes()` — Plane03 is not returned
+on the current tree, noted not investigated):
+
+- Flames:0/1: unlit=true, Blend, double-sided, WHITE,
+  emissive_set=false, uv_anim=true. Vertex colors mean
+  RGB (0.22 / 0.15 grey), mean alpha 0.39 / 0.37, alpha
+  range [0, 0.80]. UVs: Flames:0 v[-0.080, 1.733],
+  Flames:1 v[0.368, 2.799] — UVs EXCEED [0,1] (the
+  flipbook scrolls the 8-puff atlas; the Repeat sampler
+  handles it).
+- Glow: unlit=true, Additive, double-sided, WHITE.
+  Vertex colors mean 0.69 grey, alpha 0.99.
+- Wood: opaque, lit. Ash: Mask(0.149), double-sided.
+- Remap re-verified on the current tree through the
+  production function: atlas RAW mip0 mean RGBA
+  (39,39,39,27), REMAPPED (68,49,41,20) — matches the E1
+  remap-dump.log exactly. Only 5.5% (raw) / 7.4%
+  (remapped) of atlas texels are >50% alpha — the flame
+  texture is MOSTLY transparent; the visible part is the
+  small bright core. Combined with vertex alpha ~0.38 and
+  vertex RGB ~0.2 grey, the mean fragment alpha is ~0.03
+  and the color is dim — the flame is FAINT BY CONSTRUCTION
+  even when it renders. (Desktop shows the high-alpha cores
+  as white-hot wisps; the phone shows NOTHING, not even the
+  cores — so faintness alone does not explain the gap.)
+- Glow texture: mean alpha 2/255, 0.0% of texels >50%
+  alpha, max alpha 151. CONFIRMED on the current tree:
+  the glow quad is invisible because its texture is
+  ~fully transparent (mean alpha 2). The Additive blend of
+  ~zero alpha adds ~nothing. (Re-verifies the E1 finding.)
+
+**Face probe** (`~/workspace/face-diag-probe.log`, run
+2026-11-21 ~01:47 UTC, exit 0):
+
+- THE VERTEX-COLOR HYPOTHESIS IS REFUTED. Delphine's skin
+  (FemaleHead.dds): vcolors n=996, mean_rgb=(1.00,1.00,
+  1.00), alpha [1.00,1.00] — PURE WHITE. Orgnar's skin
+  (MaleHead.dds): n=898, mean (1.00,1.00,1.00), alpha
+  1.00 — pure white. Every mesh with vertex colors is
+  white or near-white (0.96 worst case); mouth/eyes have
+  n=0 (no vertex colors at all — no multiply). Black
+  vertex colors cannot be the black mask.
+- Order 7(b) bindings + shader flags (both heads): skin
+  diffuse FemaleHead.dds / MaleHead.dds, normal
+  FemaleHead_msn.dds / MaleHead_msn.dds, shader type=4
+  (Face Tint), gloss 30/33, spec x3.00 / x2.69, Opaque,
+  unlit=false, emissive 0, NO stored normals (n=0 — Bevy
+  computes from winding). Eyes: type=16 (Eye Envmap),
+  gloss 479, spec (0.51,0.66,1.00)x2.20, Blend. Brows/
+  hair: type=6 (Hair Tint), Blend or cutoff Mask. Mouth:
+  type=0, cutoff 0.50, Opaque. Everything is sane
+  data-side.
+
+**Desktop renders** (inn, balcony camera
+`--camera 0.0,4.0,3.0:-7.3,0.5,0.0`, 40 frames, lavapipe;
+logs `~/workspace/order7-<mode>-startup.log`, batch log
+`~/workspace/order7-renders.log`, renders
+`screenshots/order7-<mode>.png`; build 30 min, each render
+~3.7 min):
+
+- The diag system fired on all five modes. Flame modes:
+  `render diag: <mode>: modified 23 flame entities (10
+  distinct materials)` (3 hearths + wall torches). Face
+  mode: `render diag: face-unlit: unlit 46 NpcPart
+  entities (refs 0x0003550c, 0x00013486, 0x00013485)` —
+  the three inn NPCs (Embry, Delphine, Orgnar ACHR refs).
+  Baseline: zero `render diag:` lines (correct).
+- Pixel diffs vs baseline (1280x720, >10 LSB):
+  flame-opaque 1.52% (max 190 LSB), flame-white 1.20%
+  (max 166), flame-raw-tex 0.72% (max 130), flame-add
+  0.50% (max 140), face-unlit 1.61% (max 130). All five
+  modes moved real pixels in the expected regions (flame
+  modes: the hearth, x[424,700] y[88,404]; face: across
+  the room, x[430,1071] y[95,504]).
+- flame-opaque (VIEWED): the flames are SOLID OPAQUE
+  shapes — two big grey-white ellipsoids at the back-wall
+  torches, dark red/black blocks in the hearth pit. The
+  quads are MUCH larger than the visible wisps (the wisps
+  are only the high-alpha core). Geometry + texture + UVs
+  all work; the Blend path is what makes them faint.
+- flame-white (VIEWED, hearth crop): white translucent
+  flame shapes rising from the logs, fading at the top
+  (the vertex-alpha falloff). Geometry + Blend + UVs all
+  work on desktop — the quads reach the transparent pass.
+- flame-raw-tex: renders DIFFERENTLY from the remapped
+  baseline (0.72%) — the raw atlas (no gradient) is
+  visibly distinct, so the remap is doing something; the
+  remap is not the gap.
+- face-unlit (VIEWED, Orgnar crop): THE DECISIVE RESULT.
+  Baseline: Orgnar's face is a BLACK MASK (near-black,
+  only the eyes glint) while his body right next to it is
+  lit normally — the defect reproduces on desktop.
+  Face-unlit: his face APPEARS — skin-toned, features
+  visible, grey hair. Pre-lighting output (unlit =
+  base_color x texture x vertex color) is CORRECT; post-
+  lighting output is BLACK. The face texture, UVs, and
+  bindings all work; the LIGHT contribution to the face
+  is ~zero while the body is lit. The defect is in the
+  LIGHTING of the face mesh specifically.
+- PRIME SUSPECT REFUTED — the `_msn` hypothesis is DEAD.
+  The face's normal map is a `_msn` (model-space) map
+  (FemaleHead_msn.dds / MaleHead_msn.dds) and the body's
+  skin mesh uses MaleBody_1_msn.dds TOO (body-diag probe,
+  `~/workspace/body-diag-probe.log`: MaleBody_1 skin,
+  diffuse MaleBody_1.dds, normal MaleBody_1_msn.dds,
+  vcolors white, Opaque, unlit=false) — and the body
+  lights fine. Both skin meshes use _msn maps, yet only
+  the face is black, so model-space normals cannot be the
+  discriminator. (The second-pass audit's gap (5) — no
+  model-space normal handling crates-wide — is still real,
+  but it affects face and body equally and is not this
+  defect.) No fix implemented — Dylan's rule: no
+  speculative fixes. The narrowed unknown: the light
+  contribution to the face mesh specifically is ~zero,
+  with every data-side hypothesis now refuted (normals,
+  tangents, winding, transforms, vertex colors, _msn maps,
+  shader flags sane). The next step is the render-side
+  experiment from the face_normal_probe handoff: render
+  the head mesh alone with a single known light, or dump
+  the mesh's rendered normals / light-cluster assignment.
+
+### (3) What was ruled out
+
+- Palette remap as the fire gap: the production remap
+  re-verified on the current tree (same numbers as E1).
+- Vertex colors as the face gap: pure white on both
+  heads (see above).
+- Model-space (`_msn`) normal maps as the face gap: the
+  body's skin mesh uses a `_msn` map too (MaleBody_1_
+  msn.dds) and lights fine — both skin meshes are _msn,
+  only the face is black.
+- Missing UV-scroll system, UV-scroll/clamp, merge,
+  spawn, vertex colors (rainbow): all refuted in earlier
+  rounds (see the Order 7 design notes in the summary).
+- A `flame-unlit` diagnostic: the flame is already unlit.
+
+### (4) What remains unknown
+
+- The phone/desktop fire gap mechanism: the render-diag
+  modes discriminate it, but the decisive test is on the
+  PHONE (Dylan adds `render_diag=flame-opaque` to his
+  Downloads dovahengine.cfg; if flames appear, the blend
+  pass is the Adreno culprit; if not, geometry/spawn/
+  culling).
+- The face black-mask mechanism: every data-side
+  hypothesis is now refuted (normals, tangents, winding,
+  transforms, vertex colors). The face-unlit render shows
+  whether the texture + UVs work unlit (pre-lighting vs
+  post-lighting comparison); the render-side mechanism is
+  still unknown.
+- Plane03 (6th fire-NIF mesh) is not returned by
+  `meshes()` on the current tree — noted, not
+  investigated (it is not a flame shape).
+- Pending-upload counters (P1(b) limitation, carried
+  from Order 5): not measurable from outside bevy_render
+  without a new accessor or a render-world mailbox
+  system.
+
+### (5) Phone-verified?
+
+No — desktop only (probes + renders + unit tests). The
+live paths (the diag modes on the Adreno 830, the
+`render diag:` lines in a phone log) are phone-gated to
+v0.4.21. The phone-side decisive Order 7 test: Dylan adds
+`render_diag=flame-opaque` to his Downloads
+dovahengine.cfg and the next run renders the flame
+opaque.
+
+Commit: (Order 7 commit hash — filled on commit).
 
 ---
 

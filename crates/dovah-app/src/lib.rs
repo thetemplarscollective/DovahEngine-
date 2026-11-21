@@ -111,6 +111,10 @@ mod pause;
 mod perf;
 mod player;
 mod player_model;
+/// Order 7 render diagnostics (flame/face modes) — private,
+/// registered by `ruffle::RuffleHudPlugin`, which is added on
+/// both app paths (same shape as `perf`).
+mod render_diag;
 mod ruffle;
 /// The original Skyrim dialogue menu (Ruffle M5) — private,
 /// registered by `ruffle_dialogue::RuffleDialoguePlugin`, which
@@ -448,6 +452,12 @@ struct Args {
     /// behaviour). The phone never sets this; P5 lands the
     /// authored per-block scale for the no-override path.
     emissive_scale: Option<f32>,
+    /// Render diagnostic (`--render-diag`, Order 7):
+    /// flame-opaque / flame-white / flame-raw-tex / flame-add
+    /// / face-unlit. `None` = the `dovahengine.cfg` value, or
+    /// no diagnostic when the file has none (the default).
+    /// Precedence: CLI flag > config file > none.
+    render_diag: Option<render_diag::RenderDiagMode>,
     /// Sampler anisotropy level (`--anisotropy`,
     /// implementation stage E2): the `anisotropy_clamp`
     /// applied to every DDS world texture's sampler (1, 2, 4,
@@ -546,6 +556,7 @@ fn parse_args() -> Result<Args, String> {
         ambient_color: None,
         doll: None,
         emissive_scale: None,
+        render_diag: None,
         anisotropy: None,
         roughness_curve_mudcrab: false,
         screenshot_loading: false,
@@ -666,6 +677,15 @@ fn parse_args() -> Result<Args, String> {
                             "--emissive-scale needs a number (e.g. 1.5)".to_string()
                         })?,
                 );
+            }
+            "--render-diag" => {
+                let raw = value(&mut it, "--render-diag")?;
+                args.render_diag = Some(render_diag::RenderDiagMode::parse(&raw).ok_or_else(
+                    || {
+                        "--render-diag needs flame-opaque, flame-white, flame-raw-tex, flame-add or face-unlit"
+                            .to_string()
+                    },
+                )?);
             }
             "--anisotropy" => {
                 let level: u32 = value(&mut it, "--anisotropy")?
@@ -843,6 +863,33 @@ fn effective_anisotropy(cli: Option<u32>, cfg: &config::DovahConfig) -> (u32, &'
     }
 }
 
+/// Resolve the effective render diagnostic (Order 7).
+/// Precedence: CLI flag > config file > none. A config value
+/// that does not parse is ignored with a log note (the config
+/// parser never fails hard) — the note is returned so the
+/// caller can log it via `startup_log`.
+fn effective_render_diag(
+    cli: Option<render_diag::RenderDiagMode>,
+    cfg: &config::DovahConfig,
+) -> (Option<render_diag::RenderDiagMode>, &'static str, Option<String>) {
+    if let Some(mode) = cli {
+        return (Some(mode), "cli --render-diag", None);
+    }
+    match cfg.render_diag.as_deref() {
+        Some(raw) => match render_diag::RenderDiagMode::parse(raw) {
+            Some(mode) => (Some(mode), "dovahengine.cfg", None),
+            None => (
+                None,
+                "default",
+                Some(format!(
+                    "config: render_diag '{raw}' is not a known mode, no diagnostic"
+                )),
+            ),
+        },
+        None => (None, "default", None),
+    }
+}
+
 fn run() -> Result<(), String> {
     // M8: mutated only by the Android branch below; allow the
     // unused-mut warning on desktop.
@@ -916,6 +963,21 @@ fn run() -> Result<(), String> {
     let (level, source) = effective_anisotropy(args.anisotropy, &cfg);
     convert::set_anisotropy_override(level);
     startup_log::log(&format!("sampler anisotropy: {level}x ({source})"));
+    // Order 7: resolve the render diagnostic (CLI > config >
+    // none) and insert it before the app branches, so both the
+    // screenshot and the windowed/phone paths see it. The
+    // system itself lives in RuffleHudPlugin (both paths).
+    let (diag_mode, diag_source, diag_note) =
+        effective_render_diag(args.render_diag, &cfg);
+    if let Some(note) = diag_note {
+        startup_log::log(&note);
+    }
+    if let Some(mode) = diag_mode {
+        startup_log::log(&format!(
+            "render diag: {} ({diag_source})",
+            mode.name()
+        ));
+    }
     if args.scripts {
         // M7 wiring: report the cell's scripts, no window.
         // Synchronous — no app, no loading screen. The report is
@@ -967,6 +1029,9 @@ fn run() -> Result<(), String> {
     // data dir (the phone's Downloads on Android, test-data on
     // desktop) — never in the repo.
     app.insert_resource(save::SaveDir(args.data.join("dovahengine-saves")));
+    // Order 7: the render diagnostic (resolved above) — both
+    // paths; `None` is the no-op default.
+    app.insert_resource(render_diag::RenderDiag(diag_mode));
 
     match &args.screenshot {
         Some(path) => {
@@ -2442,6 +2507,47 @@ mod tests {
         assert_eq!(
             effective_anisotropy(Some(1), &cfg_default),
             (1, "cli --anisotropy")
+        );
+    }
+
+    #[test]
+    fn effective_render_diag_precedence() {
+        // Order 7: CLI wins over the config file; the config
+        // file wins over none; an unknown config value is
+        // ignored with a note (never a hard error).
+        let cfg_default = config::DovahConfig::default();
+        let cfg_diag = config::DovahConfig {
+            render_diag: Some("flame-opaque".to_string()),
+            ..config::DovahConfig::default()
+        };
+        let cfg_bogus = config::DovahConfig {
+            render_diag: Some("bogus-mode".to_string()),
+            ..config::DovahConfig::default()
+        };
+        assert_eq!(
+            effective_render_diag(None, &cfg_default).0,
+            None,
+            "no CLI, no config: no diagnostic"
+        );
+        assert_eq!(
+            effective_render_diag(None, &cfg_diag),
+            (
+                Some(render_diag::RenderDiagMode::FlameOpaque),
+                "dovahengine.cfg",
+                None
+            )
+        );
+        assert_eq!(
+            effective_render_diag(Some(render_diag::RenderDiagMode::FaceUnlit), &cfg_diag).0,
+            Some(render_diag::RenderDiagMode::FaceUnlit),
+            "CLI wins over the config file"
+        );
+        let (mode, source, note) = effective_render_diag(None, &cfg_bogus);
+        assert_eq!(mode, None);
+        assert_eq!(source, "default");
+        assert!(
+            note.is_some_and(|n| n.contains("bogus-mode")),
+            "an unknown config value is noted, not fatal"
         );
     }
 

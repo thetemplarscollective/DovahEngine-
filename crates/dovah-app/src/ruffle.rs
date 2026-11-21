@@ -442,6 +442,13 @@ impl Plugin for RuffleHudPlugin {
                 OnEnter(AppState::Spawning),
                 crate::perf::reset_transition_memory,
             )
+            // Order 7: one-shot material overrides per scene
+            // entry (flame/face diagnostics). No-op unless a
+            // mode was resolved (CLI > config > none).
+            .add_systems(
+                OnEnter(AppState::InGame),
+                crate::render_diag::apply_render_diag,
+            )
             // v0.4.9: exit on a forwarded wgpu device error — this
             // preserves Bevy's exit-on-render-error behaviour after
             // `install_wgpu_error_handlers` replaces its handlers
