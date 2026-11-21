@@ -3283,3 +3283,27 @@ Gate 1 (nrjv classification) cleared by §36.
 Gates 4 (rev2 review) and 5 (explicit
 authorization) unchanged. Nothing built, no
 code touched.
+
+## §38 — Benchmark gate WAIVED (Dylan, 2026-11-21 ~05:10 EST)
+
+Dylan answered yes to waiving the storage
+benchmark gate. Gate 2 is WAIVED — the cache
+A/B (cold vs warm on the phone, behind the
+OFF-by-default toggle) is now the measurement
+that proves whether the cache helps. The
+benchmark was only ever a proxy for that
+question; the A/B answers it directly.
+
+**Gate status now:**
+1. nrjv classification — CLEARED (§36,
+   confirmed low-memory kill).
+2. Storage benchmark — WAIVED (this section).
+3. Free space — STILL OWED (Settings →
+   Storage, no app; sizes the budget; the
+   2 GB / 10% guard stands).
+4. Rev2 review — STILL OWED.
+5. Explicit authorization — STILL OWED.
+
+Waiving gate 2 does NOT authorize
+implementation. Three gates remain. Nothing
+built, no code touched.
