@@ -3426,3 +3426,21 @@ No guard revision is needed unless the phone is
 1 TB. Cortana was passed the revised number for
 the handoff record; packages 1–6 are unaffected
 (the guard is a formula, not a hardcoded number).
+
+## §42 — Total storage confirmed: 512 GB (Dylan, 2026-11-21 ~07:45 EST)
+
+Dylan's S25 Ultra is the **512 GB** model.
+Guard math, final: 10% of volume = 51.2 GB
+must remain free; 93 GB free − 51.2 GB =
+**41.8 GB writable headroom**. Riverwood's
+~4.15 GB cache fits ten times over. The guard
+problem from §40 is FULLY RESOLVED — no guard
+revision is needed, and none was requested.
+The 1 TB edge case from §41 does not apply.
+
+All measurement questions for the persistent
+cache are now closed: 93 GB free of 512 GB
+total, guard headroom 41.8 GB, cache need
+~4.15 GB. Cortana was passed the confirmation
+for the handoff record; packages 1–6 are
+unaffected.
