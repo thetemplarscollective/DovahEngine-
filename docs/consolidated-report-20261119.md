@@ -2667,3 +2667,108 @@ cold vs warm cache on the identical Riverwood
 route, ship only if the warm run shows the
 projected gap + bake reduction with zero wrong
 textures across a full session.
+
+## §32 — Persistent cache review + owner orders (2026-11-21 ~01:47 EST)
+
+Dylan's review of EDI's investigation (§31):
+**ACCEPTED as the technical basis for a possible
+lossless disk-backed cache. Implementation is NOT
+yet authorized.**
+
+**1. Architecture to preserve.** The disk cache
+sits inside the existing texture worker pipeline,
+at `decode_one`. It must preserve the existing
+runtime `TextureCache`, the existing Bevy image
+upload path, and the original DDS source as the
+authority; store exact decoded RGBA8 mip-chain
+bytes; apply sampler settings fresh when
+constructing the Bevy Image; never change texture
+resolution, mesh detail, lighting, or visual
+output. The terrain-bake cache uses the same
+underlying storage machinery but a distinct entry
+type and invalidation scheme.
+
+**2. Measurements before implementation.**
+(A) S25 Ultra storage benchmark: sequential
+reads of one large file; reads of ~500 individual
+files; realistic 1–4 GB workloads; throughput,
+wall time, CPU overhead. **Do not substitute
+desktop results for phone measurements.**
+(B) Available storage: record actual free storage
+on the S25 Ultra; calculate the proposed cache
+budget against that measurement; **do not assume
+8 GB is safe.** Preserve the mandatory free-space
+guard: never write if doing so would leave less
+than 2 GB or 10% free, whichever is greater.
+(C) Crash classification: continue the v0.4.21
+exit-info investigation; identify the cause of
+the final transition death before modifying the
+loading path. **Do not claim this cache solves
+the existing process deaths.**
+
+**3. Correctness requirements for any future
+implementation.** A design covering: source DDS
+hash verification on every lookup; cache format
+versioning tied to decode-output changes;
+payload CRC validation; complete validation of
+entry lengths before allocation; atomic
+temp-file writes and rename; best-effort I/O
+(cache failures fall back to normal decoding);
+no `unwrap`/`expect` on cache I/O; safe behavior
+when Android clears the cache directory; safe
+behavior when storage is full or a write is
+interrupted; correct invalidation for palette
+inputs, flags, terrain source data, and bake
+algorithm changes. Automated tests for
+corruption, truncated entries, source changes,
+version changes, and failed writes.
+
+**4. Future A/B test.** Only after owner
+approval, behind a configuration toggle,
+initially OFF. Cold cache vs warm cache,
+identical Riverwood route, identical device and
+graphics settings. Record: cache hits/misses;
+bytes read/written; decode time avoided; terrain
+bake time avoided; total scene-build time; CPU
+and memory behavior; visual comparison
+screenshots; any cache corruption or
+invalidation events. **The cache must demonstrate
+exact visual equivalence and measurable
+performance improvement before it becomes a
+default feature.**
+
+**5. Explicit prohibitions.** Do not: lower
+texture resolution; remove assets; simplify
+meshes; reduce lighting or LOD; introduce
+KTX2/UASTC transcoding under this approval;
+change the 4 GiB runtime cache budget; change
+GPU residency or eviction behavior; claim the
+4.1 GB decoded payload is exact physical GPU
+memory; treat a cache eviction as proof that
+memory returned to Android.
+
+**6. Separate future opportunities.** The ESM
+parse, BSA indexing, and NIF parsing are
+separate optimization investigations — do not
+bundle them into this cache implementation.
+**First determine whether sharing the five
+AssetProvider indexes can safely eliminate
+redundant indexing.** Investigate parsed-NIF
+persistence separately if scene-build
+measurements justify it.
+
+**FINAL INSTRUCTION: return the storage
+benchmark, free-space measurement, crash
+classification, and a revised implementation
+plan. Do not edit code or produce a build until
+the owner explicitly authorizes implementation.**
+
+**STATUS:** EDI briefed (2026-11-21 ~01:48 EST)
+to write the revised implementation plan
+(`docs/persistent-cache-implementation-plan-
+20261121.md`, read-only, one file) covering §3
+point by point, the §4 A/B plan, the §1/§5
+constraints, and a dedicated §6 determination
+on AssetProvider index sharing. Measurements
+(A) and (B) are Dylan's phone measurements;
+(C) awaits his next launch + log.
