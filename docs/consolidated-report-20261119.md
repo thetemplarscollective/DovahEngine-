@@ -2204,3 +2204,153 @@ optimization. It is a v0.4.21 phone run that establishes
 transition lifetime timing, captures the Trader
 destination chain, and gives enough memory evidence to
 identify the actual failure mechanism.
+
+## 28. Orders 2 + 5 + 7 complete — Ultron, Jarvis-verified + CLEAN VERIFICATION GATE PASSED (2026-11-20 ~21:54 EST)
+
+Handoff: `docs/review-orders-ultron-handoff-draft.md`
+(744 lines, untracked). HEAD `08f193b` (Order 7 code in
+`aba01a5`, doc hash fill in `08f193b`). Jarvis verified:
+all three commits exist with the stated stats; the
+Order 7 renders VIEWED (face-unlit, baseline,
+flame-opaque); the probe logs re-read (fire/face/body
+numbers match the handoff); the full suite RE-RUN by
+Jarvis under the lock (below).
+
+- **`ab14b6b` Order 2 — termination reasons**
+  (exit_info.rs NEW, 582 lines; lib.rs +9; startup_log.rs
+  +17). ApplicationExitInfo query via JNI on the Java UI
+  thread (`run_on_java_main_thread`, async, same pattern
+  as immersive mode); logs the previous run's
+  reason/status/description/RSS/PSS/timestamp +
+  `isLowMemoryKillReportSupported()` to the startup log
+  and preserves it to durable `dovahengine-exit-info.log`.
+  All 19 reason codes verified (0–16 from the local
+  android-34 stubs via javap, 17–18 from
+  developer.android.com). Desktop: logged no-op.
+  Phone-gated: the first v0.4.21 launch is the live test.
+  CTS nuance (from Ultron): when low-memory-kill reporting
+  is unsupported, an lmkd kill appears as SIGNALED +
+  SIGKILL — so the reason code alone does not settle it
+  without the support flag.
+- **`11709b8` Order 5 — paging + thermal (+ P1/P4 mem:
+  line + SpawnProgress checkpoints)** (perf.rs +665,
+  startup_log.rs +112, scene.rs +59, ruffle.rs +20,
+  exit_info.rs +16). `mem:` gains `swapio` (pswpin/pswpout
+  from /proc/vmstat — system-wide, the closest the kernel
+  offers to separating swap faults from file-backed
+  faults), `thermal` (hottest zone °C), `cpu` (cpu0 MHz);
+  upload mirror (`img cpu` / `img gpu est` / `img
+  extracted` / `mesh gpu vtx/idx/other` / `mesh extracted`,
+  P4 split mirroring `GpuMesh::byte_len`); 1 s `mem:
+  spawning` cadence; `transition phase: progress replaced`
+  + `progress applied` checkpoints (the GPT P1 item,
+  log-only, no ownership/ordering change); cache segment
+  renamed to `MB decoded/uploaded` everywhere. Measured
+  (desktop inn render, `screenshots/order5-verify-inn.png`):
+  steady-state `img cpu 2 MB` — the main world holds ~no
+  image data (EDI's Order 4 finding, now visible in the
+  log); `img gpu est` tracks `img extracted` exactly at
+  every sample on desktop. **Limitation:** pending upload
+  bytes/counts are NOT measurable from outside bevy_render
+  (`PrepareNextFrameAssets.assets` is private, no
+  accessor); design recorded (upstream accessor, or a
+  render-world mailbox reading `RenderAssets::iter()`).
+  Whether counts fall at replacement on a real transition
+  needs a door-transition run. Phone-gated.
+- **`aba01a5` Order 7 — fire + face rendering
+  diagnostics** (render_diag.rs NEW, 287 lines;
+  fire_diag_probe.rs NEW, 262 lines; lib.rs +106;
+  config.rs +38; ruffle.rs +7). `--render-diag` CLI flag
+  + `render_diag` key in `dovahengine.cfg` (CLI > cfg >
+  none; unknown value ignored with a note); registered in
+  `RuffleHudPlugin` (OnEnter InGame). Five modes:
+  `flame-opaque`, `flame-white`, `flame-raw-tex`,
+  `flame-add`, `face-unlit`. No `flame-unlit` — the flame
+  is already unlit, it would be a no-op. Two defects
+  caught by the suite before commit: required
+  `Res<RenderDiag>` broke the launch-gate tests (fixed
+  with `Option<Res<…>>`, the v0.2.0 lesson) + three E0596
+  borrow fixes. The diag system is inert when no mode is
+  set (verified: baseline render has zero `render diag:`
+  lines, suite green) — ships safely in v0.4.21.
+  **Measured (Jarvis-verified from the probe logs +
+  renders):**
+  - Fire probe (`~/workspace/fire-diag-probe.log`):
+    flames unlit, Blend, double-sided, WHITE, vertex RGB
+    ~0.2 grey, vertex alpha ~0.38, UVs exceed [0,1]
+    (flipbook + Repeat). Remap re-verified through the
+    production function — identical to E1. Only 7.4% of
+    remapped atlas texels are >50% alpha (raw 5.5%): the
+    flame is faint by construction (mean fragment alpha
+    ~0.03). **Glow texture CONFIRMED invisible: mean
+    alpha 2/255, 0.0% of texels >50% alpha.**
+  - Face probe (`~/workspace/face-diag-probe.log`):
+    Delphine + Orgnar skin vertex colors are PURE WHITE
+    (1.00,1.00,1.00) — **the vertex-color hypothesis is
+    REFUTED**. Shader flags sane (skin type=4 Face Tint,
+    eyes type=16, brows/hair type=6).
+  - Body check (`~/workspace/body-diag-probe.log`): body
+    skin uses MaleBody_1_**msn**.dds too — **the `_msn`
+    model-space-normal hypothesis is REFUTED** (both skin
+    meshes are _msn, only the face is black).
+  - Renders (inn, balcony camera, 40 frames;
+    `screenshots/order7-*.png`): all five modes fired
+    (23 flame entities / 10 materials; 46 NpcPart
+    entities, 3 NPC refs) and moved real pixels
+    (0.50–1.61% vs baseline). **face-unlit (Jarvis
+    VIEWED): the DECISIVE result — baseline face is a
+    black mask while the body is lit; unlit, the face
+    APPEARS, skin-toned with visible features (Delphine
+    + Orgnar both).** flame-opaque (Jarvis VIEWED): solid
+    opaque flame quads over the hearth, far larger than
+    the wisps — the geometry exists, alpha is the issue.
+    flame-white: white translucent flame shapes —
+    geometry + Blend + UVs all work on desktop.
+  - **Observation (Jarvis, UNEXPLAINED):** flame-opaque
+    also shows two large white ovals at the high windows
+    — possibly the glow quads or the light-shaft geometry
+    rendered opaque; NOT claimed as either; needs a look
+    in the next round.
+  - **Lead, not a conclusion (from the probe log):** the
+    FemaleHead mesh reports normals n=0 while brows/hair
+    report normals — the face_normal_probe experiment
+    (render the head alone with a single known light, or
+    dump rendered normals / light-cluster assignment) is
+    the next step.
+  - Ruled out: palette remap, vertex colors, _msn normal
+    maps, missing UV-scroll system, merge, spawn — as
+    causes of the fire/face gaps. Remains unknown: the
+    phone/desktop fire gap mechanism (desktop blend
+    works; the decisive test is `flame-opaque` on the
+    phone) and the face render-side mechanism — narrowed
+    to "light contribution to the face mesh is ~zero"
+    with every data-side hypothesis refuted. No
+    speculative fix implemented.
+  **Phone test:** `render_diag=flame-opaque` in Dylan's
+  Downloads `dovahengine.cfg` on v0.4.21.
+
+**CLEAN VERIFICATION (GPT §27 P1 gate — Jarvis, this
+round):** (1) HEAD recorded: `08f193b`. (2) Working tree
+clean: 0 tracked modifications (27 untracked files =
+probes/handoff docs, the usual state). (3) Full suite
+run under `~/workspace/with_lock.sh`, per-crate, `-j 1`,
+DEBUG=0. (4) Per-crate totals: **dovah-app lib 410/0/1;
+dovah-nif 45+19; dovah-esm 36+1+7+1+11; dovah-dds 2+18 —
+all green, zero warnings.** Log:
+`~/workspace/jarvis-v0421-clean-suite-20261120.log`.
+(5) All 7 key commits confirmed ancestors of HEAD:
+Cortana 058b789/9a4a8a3/5ec2c34, Ultron
+ab14b6b/11709b8/aba01a5, door fix 95aa155. **The
+reproducible verification record is established; the
+round is closed and v0.4.21 builds from this tree.**
+
+**v0.4.21 phone tests:** (a) relaunch after any death →
+the startup log should carry the PREVIOUS run's
+ApplicationExitInfo (Order 2's whole point); (b) Trader
+EXIT with a log (Order 8's three lines settle the
+"upstairs" question + first phone test of the targeting
+fix — bottom door from the ground floor, upper door from
+the upper floor); (c) `render_diag=flame-opaque` in
+dovahengine.cfg (decisive fire test); (d) the A/B can
+also run on v0.4.21 (with the P1/P4 residency counters
+live).
