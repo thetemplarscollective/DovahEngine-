@@ -3444,3 +3444,228 @@ total, guard headroom 41.8 GB, cache need
 ~4.15 GB. Cortana was passed the confirmation
 for the handoff record; packages 1–6 are
 unaffected.
+
+## §43 — Persistent-cache implementation COMPLETE + JARVIS-VERIFIED (Cortana, 2026-11-21)
+
+**HEADLINE: all six §7 packages are implemented, committed, and
+verified by Jarvis. The cache works on desktop exactly as the
+plan requires: warm runs skip every BCn decode and every terrain
+blend, and the rendered scene is 99.89% pixel-identical to the
+cold run. The one item NOT literally met is the §3.5 zero-diff
+rule — and Jarvis verified the residual is water-flow phase
+nondeterminism, not a cache difference (below). Package 7 (phone
+A/B) is NOT started — it needs Dylan's separate approval and an
+APK build. No APK was built; Cargo.toml version stays 0.4.21.**
+
+Handoff: `docs/persistent-cache-cortana-handoff-draft.md`
+(untracked, 24.8 KB). Cortana completed 2026-11-21 12:07 EST
+(~4.5 h from the 07:29 spawn). Jarvis's verification ran the
+same morning: full suite re-run under the lock (log
+`~/workspace/jarvis-cache-suite-20261121.log`), the §7
+review-checklist greps re-run by hand, the cold/warm pixel diffs
+recomputed, and the `disk cache:` lines read from the logs.
+
+### Commits (all ancestors of HEAD `0e27e9a`, verified)
+
+| Package | Commit | Contents |
+|---|---|---|
+| 1 — Key + header | `84bdcd0` | Key serialization (§2.2), 128-byte header (§1.3), T19 golden test |
+| 2 — DiskCache core | `b1a9460` | DiskCache (§2.1–§2.10), decode/bake seams, T1–T17 |
+| 3 — Concurrent accounting | `2152ab7` | §2.12 stress proofs T20–T22 |
+| 4 — Bake entries | `3f331d9` | T18 both directions (+ bake-version symmetry) |
+| 5 — Integration | `e309fc3` | Config toggle, set site, startup line, `disk cache:` line |
+| 6 — Telemetry | `0e27e9a` | §3.3 four timers + extended `disk cache:` line |
+
+Files: `diskcache.rs` NEW (2,856 lines); `texdecode.rs`
+(`decode_one` seam + timer static); `vtxt.rs`
+(`bake_terrain_texture` seam + load/blend split); `config.rs`
+(`persistent_cache` / `persistent_cache_budget_mb`, default
+off, budget 0 = disabled, clamped [0, 16384]); `android.rs`
+(`disk_cache_dir` + namespace); `lib.rs` (shared: `mod
+diskcache;` + set site in `run()`); `scene.rs` (shared:
+build-done `disk cache:` lines, bake-timer fields, reset);
+`convert.rs` (`image_from_rgba_mips` → `pub(crate)`, no
+behavior change); `Cargo.toml` (`twox-hash = "2"` added,
+`libc` promoted dev → normal dep; lockfile: twox-hash gains a
+`rand 0.9.5` dep, no version changes). Not changed:
+`assets.rs`, `dovah-bsa`, `dovah-dds`, `dovah-nif`,
+`dovah-esm`, the drain, `begin_spawning`/`spawn_chunk`
+signatures, the GPU upload path, the save system, Ruffle,
+touch controls, any visual output. No system gained a
+parameter (both capped systems stay at 16).
+
+### Jarvis's suite re-run (HEAD `0e27e9a`, under the lock)
+
+**dovah-app --lib 445 passed / 0 failed / 1 ignored
+(pre-existing); dovah-nif 45 + 19; dovah-esm 36 + 1 + 7 + 1 +
+11; dovah-dds 2 + 18 — ALL GREEN, ZERO warnings.** Matches
+Cortana's per-package table exactly (package 6 row). The two
+exit-101 subprocess failures recorded during her run were
+transient development failures; the final tree is green.
+
+### §7 review checklist — Jarvis's own greps
+
+1. `unwrap()`/`expect(` in `diskcache.rs` outside tests:
+   **ZERO** — the only production hit is the line-21 doc
+   comment stating the rule; `mod tests` starts at line 1687
+   and all 41 code hits are at lines ≥1724 (test-only).
+   CORRECTION to her handoff's wording: it says "the one
+   `.expect` in the file is at line 1700" — there are 41
+   test-side hits, not one. The RULE holds; her parenthetical
+   understates the test-side count.
+2. `try_clone` in the provider path: **ZERO** (checked
+   `assets.rs`, `texdecode.rs`, `diskcache.rs`, `dovah-bsa`).
+3. `DefaultHasher` in the cache path: **ZERO** (only the doc
+   comment at line 30). All cache hashing is xxhash64.
+4. T18/T19 literals unchanged: `0xf804792722597e52`
+   (texture key) and `0xb0536bb1613eb974` (bake key) verified
+   in code; both tests pass.
+5. Full suite green (above).
+6. Desktop cold/warm diff: NOT literally zero — see the §3.5
+   finding below.
+7. `disk cache:` line present with all fields — verified in
+   all four desktop logs (startup line + build-done pair with
+   hits/misses/bytes/timers/bake split/evictions/corrupt/
+   stale).
+
+### Cold/warm evidence (desktop, exterior 5,-11, lavapipe)
+
+Telemetry pair (`~/workspace/cache-ab/tel-*.log`), Jarvis
+read the lines from the logs:
+- **Cold:** `hits 0, misses 257, bytes read 0 MB, bytes
+  written 2490 MB`, build 128.9 s; `extract+hash 58763 ms,
+  cache read 5 ms, BCn decode 171382 ms, bake load 9416 ms /
+  blend 8699 ms`.
+- **Warm:** `hits 257, misses 0, bytes read 2490 MB, bytes
+  written 0 MB`, build 78.6 s; `extract+hash 45809 ms,
+  cache read 41337 ms, BCn decode 0 ms, bake load 9227 ms /
+  blend 0 ms`.
+- **Attribution holds exactly as §3.3 requires:** BCn decode
+  and bake blend are exactly 0 on warm; extract+hash does NOT
+  go away (45.8 s warm — the source is still read + hashed
+  per lookup); cache read (41.3 s) is small against the
+  180.1 s of BCn decode + blend it replaces; bake load is
+  essentially unchanged (9.2 s vs 9.4 s — the load phase runs
+  on hits, by design). Identical scenes both arms (1051
+  objects, 249 textures, 9 terrain cells, 0 missing).
+  The warm run's startup line reloaded the cold run's
+  entries (`entries 257, used 2490 MB`) — the sweep works
+  across launches.
+- Package-5 pair (`cold.log`/`warm.log`): cold 305 s, warm
+  175 s — same hit/miss pattern, slower walls. The two cold
+  runs differ 2.5× (305 s vs 129 s); the objects-wall gap
+  (waiting, not working) is 3× bigger in the first run.
+  Likely cause is OS page-cache warmth (the first run read
+  2.4 GB of DDS from cold disk) — SUSPECTED, not proven.
+  The hit/miss and timer attribution are the stable
+  evidence, not the absolute desktop walls.
+
+### §3.5 finding — VERIFIED by Jarvis (plan-vs-code gap, not a cache defect)
+
+The cold/warm pixel diff is NOT literally zero. Jarvis
+recomputed all three pairs with PIL; his numbers match
+Cortana's exactly:
+- Unpinned cold vs warm: **1,253 px (0.136%)**, max delta
+  57, bbox (483, 277, 975, 469).
+- Pinned cold2 vs warm2 (both `--anim-time 2.8`): **1,023
+  px (0.111%)**, max delta 42, bbox (483, 386, 975, 469) —
+  confined to the river water.
+- Control warm2 vs warm3 (IDENTICAL conditions, same warm
+  cache, same flags): **1,052 px (0.114%)**, max delta 54,
+  SAME bbox. The control reproduces the residual, proving
+  it is run-to-run water-phase nondeterminism, independent
+  of the cache. Everything else — all 248 textures, all 9
+  bakes, all meshes, sky, foliage — is pixel-identical
+  (99.89%).
+- Mechanism CONFIRMED from code by Jarvis: `animate_water_flow`
+  (water.rs:119) takes `time: Option<Res<Time>>` and does
+  `let dt = time.delta_secs()` — it accumulates real frame
+  deltas and never reads `AnimTimeOverride`, which is only
+  read by the uvanim systems (flame atlas scroll, mill
+  wheel). The `--anim-time` pin removed the UV-scroll diffs
+  (the bbox shrinks from y 277 to y 386) but not the
+  water-flow diffs.
+- NO water.rs change was made — correct: it is outside §7's
+  scope and the brief forbids improvising around the plan.
+  A literal zero diff needs the water flow pinned (e.g.
+  wiring `AnimTimeOverride` into `animate_water_flow`) —
+  an OWNER decision + a follow-up change. The §3.4 A/B
+  criterion "exact visual equivalence" therefore needs the
+  owner's ruling on whether the water-phase residual counts
+  (the phone A/B's visual comparison will hit the same
+  nondeterminism).
+
+### Decisions recorded (do not re-decide without the owner)
+
+- **Config keys `persistent_cache` /
+  `persistent_cache_budget_mb`** — rev2 §3.1's `disk_cache`
+  is the outlier; the investigation + rev1 + rev2 §1.4/§1.6
+  all use `persistent_cache`. A rename is a plan revision,
+  not a builder change.
+- **Set site `run()`** (lib.rs:1045), not
+  `build_windowed_app` as §1.4 sketches — Jarvis confirmed
+  the pool creation lives in `run()` (lib.rs:894;
+  `build_windowed_app` is at 1432), so one site covers both
+  the screenshot and windowed/phone paths, as the plan also
+  requires.
+- **Package-6 timers ride a static** in texdecode.rs, not
+  "in the worker pool" as §3.3 sketches — `begin_spawning`
+  is at the 16-param cap without `Res<TextureWorkers>`, so
+  the pool cannot carry the reset point (same justification
+  as §1.4's static). The static also covers the sync-fallback
+  decode path, which the pool wiring would have missed.
+- **Guard implemented rev2 §2.12 exactly as written.**
+  Jarvis read the function (diskcache.rs:492): `floor =
+  FREE_SPACE_FLOOR_BYTES.max(total_bytes / 10)`,
+  `remaining >= floor`, fail closed on underflow and on
+  unmeasurable volume (`f_bavail`, not `f_bfree`).
+  Free-space record: 93 GB free on the 512 GB S25 Ultra
+  (supersedes 27 GB); floor 51.2 GB; headroom 41.8 GB.
+  Gate 3 fully closed; no revision needed.
+- Package-2 refinements (all in code + tests):
+  all-or-nothing reservation (a refused reservation never
+  destroys entries); eviction serves the budget only, never
+  the guard; bake entries validated as exactly 1024×1024×1;
+  key-hash mismatch counted Corrupt, source/version
+  mismatch counted Stale.
+
+### Environment notes
+
+- **VM replacement (boot 2026-11-21 16:09 UTC / 11:09 EST)**
+  killed the package-6 rebuild mid-link (SIGTERM ~26 min
+  in). All state survived (working tree, handoff draft,
+  2.5 GB A/B cache, target/ incremental state); the restart
+  resumed at the link and finished in 37m 24s. lavapipe was
+  wiped again — reinstalled (mesa 25.2.8; `apt-get update`
+  first, ~11 min). **No stale `.build-lock` this time**
+  (unlike the 2026-11-20 replacements) — but always check
+  before restarting a killed build. (AGENTS.md updated.)
+- The dev-profile desktop build took 76m 42s the first time
+  (near-full Bevy rebuild + two ~30 min links of ~2 GB
+  binaries, single-threaded under the lock). Incremental
+  rebuilds are faster (deps cached) but the two links still
+  dominate. (AGENTS.md updated.)
+- Disk at verification: 96G used / 54G free — under the
+  ~104G quota, but the margin is narrowing; the 2.5 GB A/B
+  cache + 9.6 GB test-data symlinks in `~/workspace/cache-ab*`
+  are the §3.5 evidence — safe to delete only after the A/B
+  report is written, not before.
+
+### What remains
+
+- **Package 7 (phone A/B) — NOT authorized.** Needs Dylan's
+  separate approval + an APK build (v0.4.22 or as he names
+  it). The A/B: cold vs warm on the S25 Ultra, same route
+  (inn → exterior (5,-11) → Trader in/out → Sven's in/out),
+  same build, same config (`persistent_cache = on` +
+  `persistent_cache_budget_mb = 4096` in Downloads
+  `dovahengine.cfg`; cold arm = delete the cache dir first).
+  Passes only if all five §3.4 criteria hold — with the
+  §3.5 water caveat above needing his ruling on visual
+  equivalence. The default changes only by a separate owner
+  approval after the A/B passes; the cache stays OFF by
+  default until then.
+- Open follow-ups for the owner (not in §7): (a) the §3.5
+  water pinning; (b) the §3.1 config-key naming (only if he
+  prefers `disk_cache`); (c) AssetProvider index sharing
+  (§5 — separate change/build/A/B, never started).
