@@ -3703,6 +3703,20 @@ fn sky_dome_mesh() -> Mesh {
     mesh
 }
 
+/// One `transition phase:` log line (Order 6): the phase name +
+/// a memory sample in the `mem:` line's format, so phase samples
+/// compare directly with the 5 s heartbeat lines. Pure — the
+/// format is unit-tested below; the call sites only choose the
+/// phase name and what the sample can see (asset stores are
+/// unavailable in `begin_spawning` — it is at Bevy's 16-param
+/// cap — so its sample omits the assets segment).
+pub(crate) fn transition_phase_line(phase: &str, sample: &crate::perf::MemorySample) -> String {
+    format!(
+        "transition phase: {phase} | {}",
+        crate::perf::format_memory_line(sample)
+    )
+}
+
 /// OnEnter(Spawning): set the scene's ambient + clear color,
 /// the point-light shadow budget, and build the `SpawnProgress`
 /// the chunk system drains. Instant — the work happens in
@@ -3768,6 +3782,15 @@ pub fn begin_spawning(
     crate::startup_log::log_rss(&format!(
         "scene build start ({} objects)",
         cell.objects.len()
+    ));
+    // Order 6: pre-build, post-despawn, pre-eviction state — the
+    // last sample before the new scene's decoding starts. No
+    // asset counts here: begin_spawning is at Bevy's 16-param
+    // cap, so the stores are not available; the poll_load "load
+    // received" sample (one frame earlier) carries them.
+    crate::startup_log::log(&transition_phase_line(
+        "spawn start",
+        &crate::perf::capture_memory_sample(None, None, None, tex_cache.as_deref()),
     ));
     // Fix 1 (Phase 2): evict at the scene boundary — the old
     // scene's entities were despawned at the door transition
@@ -4244,6 +4267,22 @@ pub(crate) fn spawn_chunk(
             progress.sync_fallbacks,
             progress.max_object_ms,
         ));
+        // Order 6: the objects phase queued every mesh + texture
+        // upload (meshes.add / images.add in the drain); this
+        // sample is the post-decode, post-upload-queue state —
+        // the transition's peak candidate. The GPU-side upload
+        // itself completes asynchronously in the render world
+        // (16 MiB/frame cap), so this line brackets the queueing,
+        // not the GPU completion.
+        crate::startup_log::log(&transition_phase_line(
+            "objects done",
+            &crate::perf::capture_memory_sample(
+                Some(&*images),
+                Some(&*meshes),
+                Some(&*materials),
+                tex_cache.as_deref(),
+            ),
+        ));
         progress.phase = SpawnPhase::Dressing;
         if started.elapsed() >= budget {
             return;
@@ -4466,6 +4505,20 @@ pub(crate) fn spawn_chunk(
                 merge_stats.merged_submeshes, merge_stats.merged_tris, merge_stats.merged_entities
             ));
         }
+        // Order 6: capture the completion sample HERE — the
+        // `materials` binding below shadows the ResMut store, so
+        // the sample must be taken before it. It is logged after
+        // the cache line below (same instant, microseconds apart).
+        // Compare with "despawn start": the delta is the
+        // transition's net memory cost, and the peak RSS (VmHWM
+        // in the sample) says whether a spike happened mid-build
+        // even if the end state looks calm.
+        let completion_sample = crate::perf::capture_memory_sample(
+            Some(&*images),
+            Some(&*meshes),
+            Some(&*materials),
+            tex_cache.as_deref(),
+        );
         // Rendering round 3: the draw-call breakdown for the
         // phone log — distinct materials bound the merged draw
         // count (one draw per material after merging), and
@@ -4508,6 +4561,9 @@ pub(crate) fn spawn_chunk(
                 stats.misses
             ));
         }
+        // Order 6: scene completion — the end of the transition
+        // (sample captured above, before the `materials` shadow).
+        crate::startup_log::log(&transition_phase_line("build done", &completion_sample));
         summary.print(&cell);
         progress.phase = SpawnPhase::Done;
         next_state.set(crate::AppState::InGame);
@@ -5507,6 +5563,28 @@ mod tests {
         assert!(dir.y.abs() < 0.01, "must be level, got {dir}");
         // Eye is 1.7 m above the arrival point.
         assert!((eye.y - (-8.3 / 70.0 + crate::player::EYE_HEIGHT)).abs() < 0.001);
+    }
+
+    #[test]
+    fn transition_phase_line_formats_phase_and_memory() {
+        // Order 6: the phase line is `transition phase: <name> |
+        // <mem: line body>` — the mem: formatter is Ultron's
+        // (tested in perf.rs); this pins the prefix + separator.
+        let sample = crate::perf::MemorySample {
+            rss_mb: Some(426),
+            peak_rss_mb: Some(1827),
+            swap_mb: Some(1742),
+            ..Default::default()
+        };
+        assert_eq!(
+            transition_phase_line("despawn start", &sample),
+            "transition phase: despawn start | RSS 426 MB (peak 1827 MB), swap 1742 MB"
+        );
+        // A sample with nothing at all still formats (no fake 0s).
+        assert_eq!(
+            transition_phase_line("build done", &crate::perf::MemorySample::default()),
+            "transition phase: build done | (no memory data)"
+        );
     }
 
     #[test]

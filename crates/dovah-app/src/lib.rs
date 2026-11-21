@@ -254,6 +254,15 @@ impl LoadReceiver {
     }
 }
 
+/// Marker resource: a door transition is in flight (inserted by
+/// `door_transition` alongside `LoadReceiver`, removed by
+/// `poll_load` at receipt). The first load never inserts this, so
+/// its presence distinguishes a transition from the first load —
+/// Order 6's "despawn executed" sample only fires for
+/// transitions, where an old scene exists to measure.
+#[derive(Resource)]
+struct TransitionInFlight;
+
 /// Marker for the loading-screen UI root (despawned on arrival).
 #[derive(Component)]
 struct LoadingScreen;
@@ -1759,10 +1768,42 @@ fn poll_load(
     // separate entities, so the filters match reality).
     mut title: Query<&mut Text, (With<LoadingTitle>, Without<LoadingText>)>,
     mut subtext: Query<&mut Text, (With<LoadingText>, Without<LoadingTitle>)>,
+    // Order 6: the transition marker (first-tick sample fires
+    // only for transitions) + asset stores / cache for the
+    // receipt samples (the overlap measurement). All optional.
+    in_flight: Option<Res<TransitionInFlight>>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+    tex_cache: Option<Res<crate::texdecode::TextureCache>>,
+    // Order 6: the first-tick sample fires once per load; reset
+    // when no load is in flight.
+    mut sampled: Local<bool>,
 ) {
     let Some(receiver) = receiver else {
+        *sampled = false;
         return;
     };
+    // Order 6: first tick of this load — the despawn commands
+    // flushed at the end of the fire frame, so this sample shows
+    // whether the render world's asset drop has caught up yet
+    // (mesh/mat counts still at old-scene levels = the drop lags
+    // the main-world despawn). Transitions only: the first load
+    // has no old scene to measure.
+    if !*sampled {
+        *sampled = true;
+        if in_flight.is_some() {
+            crate::startup_log::log(&crate::scene::transition_phase_line(
+                "despawn executed",
+                &crate::perf::capture_memory_sample(
+                    images.as_deref(),
+                    meshes.as_deref(),
+                    materials.as_deref(),
+                    tex_cache.as_deref(),
+                ),
+            ));
+        }
+    }
     match receiver.try_recv() {
         Ok(Ok(LoadResult::First {
             plugin,
@@ -1771,6 +1812,18 @@ fn poll_load(
             data,
         })) => {
             startup_log::log_rss("load: first data received, entering Spawning");
+            // Order 6: the fresh-app baseline — no old scene, so
+            // the asset counts here are what "empty" looks like
+            // for the overlap comparison.
+            crate::startup_log::log(&crate::scene::transition_phase_line(
+                "load received (first scene)",
+                &crate::perf::capture_memory_sample(
+                    images.as_deref(),
+                    meshes.as_deref(),
+                    materials.as_deref(),
+                    tex_cache.as_deref(),
+                ),
+            ));
             commands.insert_resource(data.cell_data);
             commands.insert_resource(provider);
             commands.insert_resource(strings);
@@ -1781,15 +1834,31 @@ fn poll_load(
         }
         Ok(Ok(LoadResult::Scene { data })) => {
             startup_log::log_rss("load: transition data received, entering Spawning");
+            // Order 6: post-despawn, post-worker-load state — the
+            // sample the overlap verdict reads off. Compare mesh/
+            // mat counts here with "despawn start": still high =
+            // the old scene overlaps the new build; dropped = the
+            // despawn completed during the worker load.
+            crate::startup_log::log(&crate::scene::transition_phase_line(
+                "load received",
+                &crate::perf::capture_memory_sample(
+                    images.as_deref(),
+                    meshes.as_deref(),
+                    materials.as_deref(),
+                    tex_cache.as_deref(),
+                ),
+            ));
             commands.insert_resource(data.cell_data);
             commands.insert_resource(data.bounds);
             commands.remove_resource::<LoadReceiver>();
+            commands.remove_resource::<TransitionInFlight>();
             next_state.set(AppState::Spawning);
         }
         Ok(Err(e)) => {
             startup_log::log(&format!("load: worker reported error: {e}"));
             show_load_error(&mut title, &mut subtext, &e);
             commands.remove_resource::<LoadReceiver>();
+            commands.remove_resource::<TransitionInFlight>();
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1801,6 +1870,7 @@ fn poll_load(
                 "The loading thread stopped unexpectedly.",
             );
             commands.remove_resource::<LoadReceiver>();
+            commands.remove_resource::<TransitionInFlight>();
         }
     }
 }
@@ -2061,6 +2131,14 @@ fn door_transition(
     assets: Res<AssetServer>,
     save_dir: Option<Res<save::SaveDir>>,
     capture: save::SaveCaptureParams<'_, '_>,
+    // Order 6: asset stores + texture cache for the transition
+    // phase samples (the overlap measurement). All optional — a
+    // caller without the render plugins or the cache still runs;
+    // the sample omits what it cannot see.
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+    tex_cache: Option<Res<crate::texdecode::TextureCache>>,
 ) {
     let Some(cell) = cell else {
         return;
@@ -2136,22 +2214,78 @@ fn door_transition(
     if let Some(dir) = &save_dir {
         save::write_autosave_now(&dir.0, &capture);
     }
+    // Order 6: transition-peak instrumentation. The despawn
+    // commands below are DEFERRED — they execute at the end of
+    // this Update, and the render world's GPU-resource drop lags
+    // further behind. Sample here (old scene fully present) and
+    // again in poll_load (first tick + worker receipt) to measure
+    // whether the old scene's assets overlap the new scene's
+    // decoding — do not assume the despawn frees anything by
+    // itself. The sample reuses perf's mem: formatter, so the
+    // numbers compare directly with the heartbeat lines.
+    crate::startup_log::log(&crate::scene::transition_phase_line(
+        "despawn start",
+        &crate::perf::capture_memory_sample(
+            images.as_deref(),
+            meshes.as_deref(),
+            materials.as_deref(),
+            tex_cache.as_deref(),
+        ),
+    ));
     // Despawn the old scene and the player/camera; OnEnter(InGame)
     // spawns them fresh for the new scene.
+    let mut despawned = 0usize;
     for entity in &scene_entities {
         commands.entity(entity).despawn();
+        despawned += 1;
     }
+    crate::startup_log::log(&format!(
+        "transition phase: despawn queued ({despawned} entities)"
+    ));
     // Load the destination on a worker thread from the shared
     // parsed plugin (no ESM re-parse, no BSA re-index).
     let title = format!("Loading {}...", target.display_name());
     let (tx, rx) = std::sync::mpsc::channel();
     let shared = plugin.0.clone();
     std::thread::spawn(move || {
+        // Order 6: the load worker runs between the despawn and
+        // the spawn; its start/done lines bracket the Loading
+        // state, and the receipt line in poll_load gives the
+        // handoff latency. Worker-thread logging is established
+        // practice (the texture decode workers log the same way).
+        // No asset stores here — the worker never touches Assets,
+        // so the sample is /proc only.
+        crate::startup_log::log(&crate::scene::transition_phase_line(
+            &format!("worker start ({})", target.display_name()),
+            &crate::perf::capture_memory_sample(None, None, None, None),
+        ));
         let result =
             load_scene(&shared, &target, Some(spawn)).map(|data| LoadResult::Scene { data });
+        if let Ok(LoadResult::Scene { data }) = &result {
+            crate::startup_log::log(&crate::scene::transition_phase_line(
+                &format!(
+                    "worker done ({}) | {} objects, {} terrain cells, {} doors",
+                    target.display_name(),
+                    data.cell_data.objects.len(),
+                    data.cell_data.lands.len(),
+                    data.cell_data.doors.len()
+                ),
+                &crate::perf::capture_memory_sample(None, None, None, None),
+            ));
+        } else if let Err(e) = &result {
+            crate::startup_log::log(&format!(
+                "transition phase: worker done ({}) | error: {e}",
+                target.display_name()
+            ));
+        }
+        // (Ok(First) is impossible here — load_scene maps to Scene.)
         let _ = tx.send(result);
     });
     commands.insert_resource(LoadReceiver(std::sync::Mutex::new(rx)));
+    // Order 6: marks a door transition in flight (the first load
+    // never inserts this) — poll_load's first-tick sample only
+    // fires for transitions, and the marker is removed at receipt.
+    commands.insert_resource(TransitionInFlight);
     spawn_loading_screen_ui(
         &mut commands,
         &assets,
