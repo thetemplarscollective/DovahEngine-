@@ -347,6 +347,14 @@ pub fn no_immersive_flag() -> bool {
     }
 }
 
+/// The directory the startup log lives in (its parent folder),
+/// for sidecar files like the exit-info record (Order 2).
+/// `None` before `init()` runs or when no directory worked.
+pub fn log_dir() -> Option<PathBuf> {
+    let path = state().lock().ok().and_then(|g| g.path.clone())?;
+    path.parent().map(|p| p.to_path_buf())
+}
+
 /// The last `n` lines of the previous run's log, for the message
 /// screen's crash viewer. `None` when there is no previous log.
 pub fn prev_log_tail(n: usize) -> Option<String> {
@@ -501,6 +509,15 @@ mod tests {
         assert!(tail.contains("line 7"));
         assert!(tail.contains("line 9"));
         assert!(!tail.contains("line 0\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_dir_is_the_log_files_parent() {
+        let _guard = hold_logger_lock();
+        let dir = test_dir();
+        point_logger_at(&dir);
+        assert_eq!(log_dir(), Some(dir.clone()));
         let _ = fs::remove_dir_all(&dir);
     }
 

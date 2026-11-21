@@ -86,6 +86,9 @@ pub mod convert;
 pub mod coords;
 mod dialogue;
 pub mod doors;
+/// Previous-run termination reasons via ApplicationExitInfo
+/// (Order 2, GPT review): private, `main()` calls the collector.
+mod exit_info;
 mod interact;
 mod inventory;
 mod item_model;
@@ -2373,6 +2376,12 @@ pub fn main() {
         "ANDROID_APP present: {}",
         bevy::android::ANDROID_APP.get().is_some()
     ));
+    // Order 2 (GPT review): capture the PREVIOUS run's
+    // termination reason via ApplicationExitInfo, before this
+    // session does anything that could die. The query posts to
+    // the Java UI thread (async); the result lands in the log +
+    // a durable file. Desktop: a logged no-op.
+    exit_info::collect_previous_exit_info();
     if let Err(e) = run() {
         startup_log::log(&format!("run() failed: {e}"));
         eprintln!("dovah-app: {e}");
