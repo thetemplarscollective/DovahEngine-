@@ -2577,3 +2577,93 @@ resolution, eviction behaviour, mesh content, or
 visual quality before this classification.** Keep the
 upper Trader door test separate from the now-
 confirmed ground-floor fix.
+
+## §31 — Persistent asset cache investigation (2026-11-21 ~01:22 EST)
+
+EDI (read-only) investigated whether DovahEngine
+persists any decoded asset to disk, after Dylan's
+Storage screen showed Data 8.19 KB / Cache 0 B.
+Report: `docs/persistent-asset-cache-investigation-
+20261121.md` (1,062 lines, untracked). Jarvis
+verified the load-bearing claims: the write sweep
+(4 production write sites only — startup log,
+save JSON, settings JSON, exit-info file — all
+small text, none asset data; everything else in
+`#[cfg(test)]`), zero `cache_dir`/`getCacheDir`
+usage tree-wide, the "persistent" terminology trap
+(texdecode.rs:1,30,433 + lib.rs:1005 mean
+cross-scene in-memory, not disk), `decode_one` at
+texdecode.rs:251, and the measured log figures
+(ESM parse 14.67 s, BSA discovery 2.43 s, inn gap
+12.94 s, exterior (5,-11) gap 12.16 s, (5,-12)
+dressing 19.02 s).
+
+**HEADLINE (CONFIRMED): no persistent disk cache
+exists — for textures, meshes, or anything else.**
+Every launch re-decodes every DDS from the BSA
+(runtime cache starts empty), re-parses every NIF
+per scene build, re-parses the ESM (~14.7 s) and
+re-indexes all 18 BSAs (~2.4 s) per launch, and
+re-bakes all terrain (~13–17 s) per exterior build.
+The Storage reading is exactly what the code
+predicts.
+
+**FEASIBLE.** The three decode functions are pure
+(same input bytes → same output bytes), so a disk
+cache of the decoded RGBA8 mip chain is a
+bit-identical memo with zero fidelity loss;
+`TextureKey` is already the canonical key; the
+seam is one function, `decode_one`
+(texdecode.rs:251); nothing downstream changes.
+INFERRED benefit (chain stated, confirming
+measurement named): roughly half the
+launch-to-exterior time on repeat launches
+(~77 s → ~39–43 s) — the ~12–13 s decode gap per
+first-visit build plus ~13–17 s of terrain bake
+per exterior build. **The bake cache is the
+highest-ROI piece: ~48 MB for ~15 s per exterior
+build, paying on every build including first
+visits.** Riverwood's texture cache would be
+~4.1 GB (499 textures, MEASURED decoded bytes),
+uncompressed in v1, in the app's external cache
+dir (no permission, auto-cleaned on uninstall,
+user-clearable). Proposed location:
+`getExternalCacheDir()`, falling back to
+`getCacheDir()` — NOT Download (would orphan
+~4 GB on uninstall).
+
+**BIGGEST RISK: stale-cache correctness.** A cache
+entry served for the wrong source bytes shows
+wrong textures with no error, no log line, no
+crash — a silent failure, hard to diagnose
+remotely, masquerading as a decode/material bug.
+The design makes per-entry source-hash
+verification on every read the load-bearing
+piece (plus a format version bumped on any
+decode-code change, and a per-data-dir
+namespace). Residual risk is low but never zero
+— the format-version discipline is a human
+process. Second risk: disk-full behavior
+(mandatory free-space guard proposed; Dylan's
+free space unmeasured).
+
+**WHAT IT DOES NOT FIX (stated plainly):** GPU
+residency (unchanged — same textures uploaded);
+startup (ESM parse untouched); first-run cost
+(slightly worse — decode + cache write); the
+nrjv death (occurred before any decode started,
+§30).
+
+**ORDERING (accepted): the nrjv death
+classification comes before any change to the
+loading path.** No implementation until Dylan
+reviews. Decisive measurement first: a phone
+storage read benchmark — if effective cache reads
+are <200 MB/s, the win mostly evaporates. Also
+needed: Dylan's free space (sizes the default
+budget). If approved: build behind a
+`dovahengine.cfg` flag (default off), phone A/B
+cold vs warm cache on the identical Riverwood
+route, ship only if the warm run shows the
+projected gap + bake reduction with zero wrong
+textures across a full session.
