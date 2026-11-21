@@ -1758,3 +1758,112 @@ Ultron's); EDI — Order 4 (read-only investigation).
 Order 3 is Dylan's playtest (config file on v0.4.20).
 Next build (v0.4.21) carries the new instrumentation +
 95aa155.
+
+## 23. Order 4 complete — the accounting gap is CLOSED (EDI, 2026-11-20 ~19:18 EST)
+
+Report: `docs/memory-accounting-investigation-20261120.md`
+(483 lines, read-only — no code edits, no builds, no
+renders). Jarvis re-verified the three load-bearing
+citations before accepting it: convert.rs:653
+(RENDER_WORLD-only), bevy gpu_image.rs:39-55
+(`take_gpu_data` / `data.take()`), scene.rs:4127 +
+texdecode.rs:532-539 (bytes = `Vec::len()` at drain,
+added to the cache total).
+
+**Headline (CONFIRMED from code): the cache's 3,726 MB is
+a HISTORICAL figure, not current RAM.** Every DDS texture
+is created `RENDER_WORLD`-only; on the first frame after
+decode, Bevy's `GpuImage::take_gpu_data` MOVES the pixel
+Vec out of the main-world Image (`source.data.take()`),
+leaving `data: None`; after GPU upload the extracted copy
+is dropped and the CPU Vec is FREED. The cache never
+re-checks — its `bytes` is the sum of `Vec::len()` captured
+at drain time. So "3,726 MB held" means "3,726 MB decoded
+and uploaded"; at steady state CPU-side image memory is
+≈ 0. Same mechanism for meshes (RENDER_WORLD-only;
+`Mesh::take_gpu_data` moves vertex/index data out).
+
+**The finding that matters: the engine is blind to its
+largest allocation.** True total footprint ≈ 2.1 GB CPU
+(measured) + ~3.7 GB GPU textures (+ mesh GPU buffers,
+unmeasured) ≈ 5.8+ GB on a 12 GB phone — and NO
+instrument in the build measures the GPU side. The `mem:`
+line sees only the CPU side; the cache line counts CPU
+bytes that no longer exist. (The ~3.7 GB GPU figure is an
+INFERENCE from the upload mechanism — GPU bytes = CPU
+bytes for uncompressed formats — not a measurement.)
+
+**The five categories (all CONFIRMED unless noted):**
+(a) Cache accounting is consistent — no double-counting
+(all replacement paths subtract first). One hole in the
+OPPOSITE direction: the sync path (`real_material_sync`,
+scene.rs:1992) adds images without `mark_ready`, so those
+bytes are decoded but never counted. (b) CPU images:
+BC1/BC3/BC5 → uncompressed RGBA8, all mip levels, one
+owned Vec per texture; Vec lifetime in main-world RAM is
+< 1 frame; transient decode peak ≈ 1.75× final size per
+texture × 4 workers. What IS in the 2.1 GB: retained ESM
+plugin (~1.5 GB parse peak), 5× BSA index (~90–135 MB
+estimated), merged/water mesh CPU copies (the exceptions
+that retain: merge.rs:215, water.rs:182), materials/
+entities/Bevy/Ruffle state. (c) GPU textures: 16 MiB/frame
+budget is SHARED across all render asset types (meshes
+compete with textures) and is SOFT (an 85.3 MB texture
+uploads in one frame); 3,726 MB needs ≥233 frames (~12 s
+at 20 fps) — uploads complete well before the deaths. No
+GPU counter exists anywhere (wgpu 30.0.2 exposes none;
+VK_EXT_memory_budget not surfaced). **Open puzzle
+(SUSPECTED): the 14:11 bugreport showed dmabuf 68 MB,
+not ~3.7 GB — Adreno's driver likely allocates from a
+non-dmabuf heap; unverifiable from code.** (d) Staging/
+transients: extraction moves (no double copy); the upload
+queue holds extracted Vecs while the budget backlog drains
+— the transition-peak mechanism (Order 6). (e) Destruction:
+eviction drops only the cache's handle; GPU release happens
+ONLY if that handle was the last strong one, via
+`AssetEvent::Unused` → `prepare_assets` drops the GpuImage
+→ wgpu Texture Drop → `destroy_texture` (verified in
+wgpu-core resource.rs:1559). It frees NO CPU memory
+(already gone), is async (~1–2 frames), and returns memory
+to the driver's pool (OS return unverified). **Boundary
+eviction has NEVER fired on the phone (0 evictions) — so
+GPU memory grows monotonically across scenes in every run
+so far.** The "boundary eviction freed X MB" log line
+reports a cache-accounting delta, not measured release.
+**Secondary finding: re-extraction after device loss fails
+with `AlreadyExtracted` for all textures/meshes — device-
+loss recovery is broken by construction.**
+
+**Ruled out (CONFIRMED negatives):** cache double-counting/
+stale entries; a second CPU copy of pixels; zram compression
+shrinking VmSwap (VmSwap is logical pages); the sync path as
+the gap cause (wrong direction); GPU textures in RSS; `mem:`
+line misreads (all readers verified).
+
+**Remains unknown (with the closing measurement):** (1) GPU
+texture total (inferred) → VK_EXT_memory_budget via ash, or
+bugreport GPU sections. (2) Where Adreno allocates device-
+local memory (dmabuf puzzle) → bugreport dma_buf + KGSL
+sections, MemAvailable before/after a session. (3) Mesh GPU
+buffer total → add mesh byte accounting to the `mem:` line
+(formula exists in `GpuMesh::byte_len`). (4) Whether
+eviction's GPU release returns memory to the OS → run the
+1 GiB A/B arm (which will evict) and watch MemAvailable + a
+GPU counter across a transition. (5) ESM plugin steady-state
+size. (6) BSA index ×5 (~90–135 MB, estimated). (7) Whether
+all 444 textures finished uploading before each death → log
+upload queue depth (Order 6).
+
+**Recommendations (NOT implemented — read-only brief):**
+(1) relabel the cache line ("MB decoded (uploaded)") + add
+a "MB CPU-resident" figure; (2) add GPU memory measurement;
+(3) add mesh byte accounting; (4) fix the "boundary eviction
+freed X MB" log line to state what it is; (5) consider
+sharing one AssetProvider/BSA index across workers (~90–135
+MB saving); (6) record the device-loss recovery limitation.
+
+**Tree note:** EDI's brief said HEAD 6a08ca6; the tree moved
+to 586a854 (§22 docs commit) during her work — code findings
+unaffected. She also noted Cortana's uncommitted Order 6 work
+(229 lines in lib.rs/scene.rs/startup_log.rs) in the tree and
+re-verified every line citation against the current tree.
