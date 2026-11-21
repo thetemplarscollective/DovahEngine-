@@ -60,7 +60,13 @@
 //!   hangs a build, or crashes the app. The worst case for any
 //!   cache failure is today's performance.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 /// Format version of texture entries. Bumped whenever any
 /// decode output changes (see the module doc). Starts at 1.
@@ -454,6 +460,1205 @@ pub fn entry_relative_path(key_hash: u64) -> PathBuf {
     PathBuf::from(&hex[..2]).join(&hex[2..])
 }
 
+/// The bake combined source hash (rev2 §2.11.4): xxhash64 over
+/// the concatenation of the per-texture source hashes (each u64
+/// little-endian) in blend order — base first, then the layers
+/// that actually blended, quadrant-major ascending layer. Stored
+/// in the bake header's `source_hash` field (offset 20).
+pub fn combined_source_hash(source_hashes: &[u64]) -> u64 {
+    let mut bytes = Vec::with_capacity(source_hashes.len() * 8);
+    for h in source_hashes {
+        bytes.extend_from_slice(&h.to_le_bytes());
+    }
+    hash64(&bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Free-space guard (rev2 §2.10) + length validation (rev2 §2.5)
+// ---------------------------------------------------------------------------
+
+/// Dimension bounds for the §2.5 length validation: width and
+/// height in [1, 16384] (above any real Skyrim texture — the
+/// largest is 4096² — with headroom), mip levels in [1, 15].
+pub const MAX_TEXTURE_DIMENSION: u32 = 16384;
+pub const MAX_MIP_LEVELS: u32 = 15;
+
+/// The free-space guard decision, pure (rev2 §2.10, T11): given
+/// the volume's free and total bytes and the entry size, may we
+/// write? Refuses when writing would leave less than max(2 GB,
+/// 10% of the volume) free. The caller passes the EFFECTIVE free
+/// space (filesystem free minus outstanding reservations,
+/// §2.12) — this function decides on the numbers it is given.
+pub fn free_space_guard_allows(free_bytes: u64, total_bytes: u64, size: u64) -> bool {
+    let floor = FREE_SPACE_FLOOR_BYTES.max(total_bytes / 10);
+    match free_bytes.checked_sub(size) {
+        Some(remaining) => remaining >= floor,
+        None => false,
+    }
+}
+
+/// Free + total bytes of the volume holding `path`, via statvfs
+/// (Unix only). `None` when the volume cannot be measured — the
+/// caller fails CLOSED (no writes, §2.10). Free is `f_bavail`
+/// (available to an unprivileged process), not `f_bfree`.
+#[cfg(unix)]
+fn volume_free_space(path: &Path) -> Option<(u64, u64)> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let ret = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+    if ret != 0 {
+        return None;
+    }
+    let block = stat.f_frsize as u64;
+    let free = (stat.f_bavail as u64).saturating_mul(block);
+    let total = (stat.f_blocks as u64).saturating_mul(block);
+    Some((free, total))
+}
+
+/// Non-Unix targets cannot measure free space — fail closed
+/// (§2.10). The engine targets Android + Linux only, so this is
+/// documentation, not a live path.
+#[cfg(not(unix))]
+fn volume_free_space(_path: &Path) -> Option<(u64, u64)> {
+    None
+}
+
+/// The expected payload size of a texture entry's mip chain
+/// (rev2 §2.5 step 4): Σ max(1, w>>l) × max(1, h>>l) × 4.
+/// Checked arithmetic throughout — a corrupt header must not
+/// overflow the size computation (§2.8). Returns `None` on
+/// overflow (the caller treats it as a failed check).
+fn mip_chain_size(width: u32, height: u32, levels: u32) -> Option<u64> {
+    let mut total: u64 = 0;
+    for level in 0..levels {
+        let w = width.checked_shr(level).unwrap_or(0).max(1) as u64;
+        let h = height.checked_shr(level).unwrap_or(0).max(1) as u64;
+        total = total
+            .checked_add(w.checked_mul(h)?.checked_mul(4)?)?;
+    }
+    Some(total)
+}
+
+// ---------------------------------------------------------------------------
+// DiskCache core (rev2 §2.1, §2.3–§2.10, §2.12)
+// ---------------------------------------------------------------------------
+
+/// Counters for the `disk cache:` log line (rev2 §3.3) and the
+/// A/B: hits, misses, writes, evictions, bytes moved, and the
+/// corruption/invalidation events. Cumulative per process — the
+/// build-done line snapshots the delta per scene build
+/// (package 5). `bytes_saved` is the payload bytes served on
+/// hits that would otherwise have been decoded (equal to
+/// `bytes_read` — kept separate per §2.12's stats shape).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub writes: u64,
+    pub write_failures: u64,
+    pub evictions: u64,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+    pub bytes_saved: u64,
+    pub corrupt: u64,
+    pub stale: u64,
+}
+
+/// What a cache read expects the entry to be (rev2 §2.1, §2.4).
+/// The key bytes identify the entry; these fields verify its
+/// validity — the two mechanisms are independent and both must
+/// pass. `texture_version` is NOT carried here: the bake
+/// coupling check (§2.11.4) compares the stored texture version
+/// against the cache's own current version, loaded by the read
+/// path itself.
+pub struct EntryExpectation {
+    pub entry_type: EntryType,
+    pub key_hash: u64,
+    /// xxhash64 of the source DDS bytes read today (texture
+    /// entries) or the combined source hash (bake entries).
+    pub source_hash: u64,
+    /// Texture entries with a gradient: xxhash64 of the
+    /// gradient DDS bytes. 0 when no gradient; bake entries: 0.
+    pub gradient_hash: u64,
+}
+
+/// A cache hit: the validated payload plus the header's
+/// geometry, ready for the caller to construct an `Image`
+/// through `convert::image_from_rgba_mips` (§1.2 — the sampler
+/// is applied fresh at construction, never stored).
+pub struct CachedEntry {
+    pub width: u32,
+    pub height: u32,
+    pub levels: u32,
+    pub format: PixelFormat,
+    pub data: Vec<u8>,
+}
+
+/// Everything a cache write needs, except the payload hash
+/// (computed by the write path) and the format version (the
+/// cache's current version for the entry type, at write time).
+pub struct EntryWrite<'a> {
+    pub entry_type: EntryType,
+    pub key_hash: u64,
+    pub source_hash: u64,
+    pub gradient_hash: u64,
+    /// Bake entries: the `TEXTURE_CACHE_FORMAT_VERSION` current
+    /// at bake time (rev2 §2.11.4). Texture entries: ignored
+    /// (their version is the header version).
+    pub texture_version: u32,
+    pub width: u32,
+    pub height: u32,
+    pub levels: u32,
+    pub format: PixelFormat,
+    /// The exact decoded bytes to store (the `Image.data` bytes
+    /// for textures, the 1024² RGBA8 bake for bakes). Borrowed —
+    /// the write copies them into the entry file; the caller
+    /// keeps its image.
+    pub payload: &'a [u8],
+}
+
+/// Whether a map entry is a finished entry or a write in
+/// flight. An `InFlight` entry is never evicted (§2.12) and
+/// never read (§2.9 — a concurrent reader treats it as a miss
+/// and never touches its file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    InFlight,
+    Present,
+}
+
+/// Per-entry metadata in the accounting map (rev2 §2.12):
+/// the file size (header + payload — the budget accounts disk
+/// usage, not payload alone), the last-access clock value (the
+/// in-memory LRU clock; no per-hit file write), and the state.
+/// The entry's version lives only in its file header — the map
+/// never needs it (the read path checks the header; the startup
+/// sweep checks it while rebuilding the map).
+#[derive(Debug, Clone)]
+struct EntryMeta {
+    size: u64,
+    last_access: u64,
+    state: EntryState,
+}
+
+/// The accounting state (rev2 §2.12): counters, the entry map,
+/// and the LRU clock — and nothing else. Guarded by one Mutex;
+/// no entry-data I/O ever happens while it is held.
+struct Accounting {
+    /// Bytes currently accounted: written entries + outstanding
+    /// reservations.
+    accounted_bytes: u64,
+    /// Bytes reserved by writers that have not yet finished
+    /// writing.
+    reserved_bytes: u64,
+    /// Per-entry metadata: key hash → (size, last-access, state).
+    entries: HashMap<u64, EntryMeta>,
+    /// Monotonic counter incremented on every hit and every
+    /// commit (the LRU clock).
+    access_clock: u64,
+    /// Counters for the log line (§3.3).
+    stats: CacheStats,
+    /// Test-only free-space stub (T22): when set, `reserve`
+    /// uses these (free, total) figures instead of calling
+    /// statvfs. Always `None` in production.
+    free_space_override: Option<(u64, u64)>,
+}
+
+/// A budget reservation (rev2 §2.12): the atomic claim on
+/// `size` bytes, granted under the accounting lock. The holder
+/// writes the entry with NO lock held, then calls [`commit`](Self::commit)
+/// (the entry becomes `Present`) or [`release`](Self::release)
+/// (the bytes return to the budget). A dropped reservation
+/// releases — a panic between reserve and commit still frees
+/// the budget (the worker's `catch_unwind` boundary runs the
+/// guard's destructor). A failed write leaks no budget.
+pub struct Reservation<'a> {
+    cache: &'a DiskCache,
+    key_hash: u64,
+    size: u64,
+    /// The entry this reservation supersedes (an overwrite of
+    /// an existing key): restored if the write fails, so a
+    /// failed overwrite does not lose the old entry — its file
+    /// is untouched until the rename.
+    superseded: Option<EntryMeta>,
+    consumed: bool,
+}
+
+impl<'a> Reservation<'a> {
+    /// The write succeeded (temp file fsynced + renamed):
+    /// move the entry from `InFlight` to `Present` with the
+    /// current access-clock value, and release the reservation
+    /// (the bytes stay accounted — they are now a real entry).
+    pub fn commit(mut self) {
+        self.consumed = true;
+        let mut accounting = self
+            .cache
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        accounting.reserved_bytes = accounting.reserved_bytes.saturating_sub(self.size);
+        accounting.access_clock += 1;
+        let clock = accounting.access_clock;
+        // Re-insert unconditionally: the InFlight record should
+        // be there (nothing removes InFlight entries but
+        // commit/release), and re-adding covers the defensive
+        // case where it is not — the file is on disk and the
+        // bytes are counted either way.
+        accounting.entries.insert(
+            self.key_hash,
+            EntryMeta {
+                size: self.size,
+                last_access: clock,
+                state: EntryState::Present,
+            },
+        );
+        accounting.stats.writes += 1;
+        accounting.stats.bytes_written += self.size.saturating_sub(HEADER_SIZE as u64);
+    }
+
+    /// The write failed (or the caller is abandoning it):
+    /// remove the `InFlight` record, return the bytes to the
+    /// budget, and restore a superseded entry, if any.
+    pub fn release(mut self) {
+        self.consumed = true;
+        self.release_inner();
+    }
+
+    fn release_inner(&self) {
+        let mut accounting = self
+            .cache
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(meta) = accounting.entries.get(&self.key_hash) {
+            if meta.state == EntryState::InFlight && meta.size == self.size {
+                accounting.entries.remove(&self.key_hash);
+                accounting.accounted_bytes =
+                    accounting.accounted_bytes.saturating_sub(self.size);
+                accounting.reserved_bytes =
+                    accounting.reserved_bytes.saturating_sub(self.size);
+            }
+        }
+        // A failed overwrite must not lose the old entry: its
+        // file was never touched (the rename never ran), so the
+        // map entry returns with its old size and LRU position.
+        if let Some(old) = &self.superseded {
+            accounting.accounted_bytes =
+                accounting.accounted_bytes.saturating_add(old.size);
+            accounting.entries.insert(self.key_hash, old.clone());
+        }
+    }
+}
+
+impl<'a> Drop for Reservation<'a> {
+    fn drop(&mut self) {
+        if !self.consumed {
+            self.release_inner();
+        }
+    }
+}
+
+/// Why a cache read failed (rev2 §2.4/§2.7): the file is gone,
+/// the entry is invalid (and must be deleted), or the file
+/// could not be opened for a reason other than absence (miss,
+/// no map change — the entry stays counted, the conservative
+/// direction).
+enum ReadFailure {
+    Missing,
+    Invalid(InvalidKind),
+    Unreadable,
+}
+
+/// The two invalid classes, counted separately for the A/B
+/// (§3.3): `Corrupt` (the stored bytes are damaged — bad
+/// header, bad lengths, bad payload hash, key hash disagreeing
+/// with the filename) vs `Stale` (the entry was valid when
+/// written but its inputs changed — source hash, version).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InvalidKind {
+    Corrupt,
+    Stale,
+}
+
+/// The outcome of a reservation attempt, decided under the
+/// accounting lock and acted on outside it (file deletion and
+/// logging are I/O — they never happen while the lock is held).
+enum ReserveOutcome {
+    Granted {
+        superseded: Option<EntryMeta>,
+        evicted_paths: Vec<PathBuf>,
+    },
+    /// The free-space guard refused (§2.10) — logged once per
+    /// run by the caller.
+    GuardTripped,
+    /// Refused for any other reason (over budget, oversize
+    /// entry, unmeasurable free space, key already in flight).
+    Refused,
+}
+
+/// The persistent disk cache (rev2 §1.3, §2.1–§2.12): entry
+/// read/write with hash verification, versioning, atomic
+/// temp-file writes, best-effort I/O, lazy writer-driven LRU
+/// eviction, and the free-space guard. All cache I/O lives
+/// here; no other module does file I/O for the cache.
+///
+/// `DiskCache` has no threads of its own and no background
+/// writer — eviction runs synchronously at startup and on
+/// write, from the calling thread — so there is no shutdown
+/// ordering to get wrong. Process exit reclaims everything;
+/// the on-disk entries are the persistent state, valid by
+/// their hashes whenever the next launch reads them.
+pub struct DiskCache {
+    /// The cache root (a namespace directory, §2.11.6):
+    /// entries live at `<dir>/<2 hex>/<14 hex>`.
+    dir: PathBuf,
+    /// The disk budget in bytes (a runtime config value,
+    /// rev2 §3.1 — never a hardcoded default). 0 means no
+    /// writes are ever granted (defensive; the cache is only
+    /// constructed with a positive budget in production).
+    budget_bytes: u64,
+    /// The accounting state (§2.12). The lock guards the
+    /// counters, the entry map, and the LRU clock — never
+    /// entry-data I/O.
+    accounting: Mutex<Accounting>,
+    /// The current format versions (rev2 §2.3). Atomics so
+    /// tests can simulate a version bump on a shared cache
+    /// (T8, T18); production sets them once at construction
+    /// from the constants and never changes them.
+    texture_version: AtomicU32,
+    bake_version: AtomicU32,
+    /// Temp-file uniqueness (§2.6): `<hash>.tmp.<thread-id>.
+    /// <counter>` — the atomic counter alone guarantees
+    /// uniqueness; the thread id is in the name per the plan.
+    temp_counter: AtomicU64,
+    /// §2.7 logging discipline: a failure class logs at most
+    /// once per run — a broken cache dir must not spam the log
+    /// with 500 identical lines.
+    logged_guard_trip: AtomicBool,
+    logged_write_failure: AtomicBool,
+}
+
+impl DiskCache {
+    /// Open (or create) a cache at `dir` with the given budget.
+    /// Runs the startup sweep: rebuilds the entry map from the
+    /// directory, deletes orphan temp files, unparseable
+    /// headers, misplaced files, and version-mismatched entries
+    /// (§2.3), and seeds the LRU order from file mtimes (§2.12).
+    /// Never fails: a missing or uncreatable directory yields
+    /// an empty cache whose reads miss and whose writes fail
+    /// best-effort (§2.7, §2.9).
+    pub fn open(dir: PathBuf, budget_bytes: u64) -> DiskCache {
+        Self::open_inner(
+            dir,
+            budget_bytes,
+            TEXTURE_CACHE_FORMAT_VERSION,
+            BAKE_CACHE_FORMAT_VERSION,
+        )
+    }
+
+    /// Test-only open at explicit versions (T8, T18): the
+    /// startup sweep runs against THESE versions, so a test can
+    /// open a cache at version N+1 over entries written at N
+    /// and watch the sweep delete them.
+    #[cfg(test)]
+    pub fn open_at_versions(
+        dir: PathBuf,
+        budget_bytes: u64,
+        texture_version: u32,
+        bake_version: u32,
+    ) -> DiskCache {
+        Self::open_inner(dir, budget_bytes, texture_version, bake_version)
+    }
+
+    fn open_inner(
+        dir: PathBuf,
+        budget_bytes: u64,
+        texture_version: u32,
+        bake_version: u32,
+    ) -> DiskCache {
+        // Best-effort: a missing directory is a cold cache, not
+        // an error (§2.9); a failure here just means reads miss
+        // and writes fail until the directory exists.
+        let _ = fs::create_dir_all(&dir);
+        let cache = DiskCache {
+            dir,
+            budget_bytes,
+            accounting: Mutex::new(Accounting {
+                accounted_bytes: 0,
+                reserved_bytes: 0,
+                entries: HashMap::new(),
+                access_clock: 0,
+                stats: CacheStats::default(),
+                free_space_override: None,
+            }),
+            texture_version: AtomicU32::new(texture_version),
+            bake_version: AtomicU32::new(bake_version),
+            temp_counter: AtomicU64::new(0),
+            logged_guard_trip: AtomicBool::new(false),
+            logged_write_failure: AtomicBool::new(false),
+        };
+        cache.rebuild_manifest();
+        cache
+    }
+
+    /// The cache root directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The disk budget in bytes.
+    pub fn budget_bytes(&self) -> u64 {
+        self.budget_bytes
+    }
+
+    /// The current texture format version (§2.3).
+    pub fn texture_version(&self) -> u32 {
+        self.texture_version.load(Ordering::SeqCst)
+    }
+
+    /// The current bake format version (§2.3).
+    pub fn bake_version(&self) -> u32 {
+        self.bake_version.load(Ordering::SeqCst)
+    }
+
+    /// A snapshot of the counters (§3.3).
+    pub fn stats(&self) -> CacheStats {
+        self.accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stats
+    }
+
+    /// Bytes currently accounted (written entries + outstanding
+    /// reservations).
+    pub fn accounted_bytes(&self) -> u64 {
+        self.accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .accounted_bytes
+    }
+
+    /// Entries currently in the map (present + in flight).
+    pub fn entry_count(&self) -> usize {
+        self.accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .len()
+    }
+
+    /// Test-only: simulate a format-version bump on a live cache
+    /// (T8's read-path check, T18's decoder bump). Production
+    /// never calls this — versions are set at construction.
+    #[cfg(test)]
+    pub fn set_texture_version(&self, version: u32) {
+        self.texture_version.store(version, Ordering::SeqCst);
+    }
+
+    /// Test-only: simulate a bake-version bump (T18's converse).
+    #[cfg(test)]
+    pub fn set_bake_version(&self, version: u32) {
+        self.bake_version.store(version, Ordering::SeqCst);
+    }
+
+    /// Test-only: stub the free-space source (T22). When set,
+    /// `reserve` uses these (free, total) figures instead of
+    /// calling statvfs. Always unset in production.
+    #[cfg(test)]
+    pub fn set_free_space_override(&self, free: u64, total: u64) {
+        let mut accounting = self
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        accounting.free_space_override = Some((free, total));
+    }
+
+    // -- Startup sweep -------------------------------------------------------
+
+    /// Rebuild the entry map from the directory (the startup
+    /// sweep, rev2 §2.3/§2.12): walk the two-level directory,
+    /// delete orphan temp files, entries whose headers do not
+    /// parse, misplaced files, and version-mismatched entries,
+    /// and seed the LRU order from file mtimes (oldest first —
+    /// the best available approximation of last use on a cold
+    /// start; within a run the in-memory clock is exact).
+    fn rebuild_manifest(&self) {
+        let mut found: Vec<(u64, u64, SystemTime)> = Vec::new();
+        let Ok(root) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for sub in root.flatten() {
+            let Ok(sub_meta) = sub.metadata() else {
+                continue;
+            };
+            if !sub_meta.is_dir() {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(sub.path()) else {
+                continue;
+            };
+            for file in entries.flatten() {
+                let name = file.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                // Orphan temp file from a kill mid-write (§2.6).
+                if name_str.contains(".tmp.") {
+                    let _ = fs::remove_file(file.path());
+                    continue;
+                }
+                let path = file.path();
+                let Ok(meta) = file.metadata() else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                if meta.len() < HEADER_SIZE as u64 {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                let mut header_bytes = [0u8; HEADER_SIZE];
+                let parsed = (|| -> Option<EntryHeader> {
+                    let mut f = File::open(&path).ok()?;
+                    f.read_exact(&mut header_bytes).ok()?;
+                    EntryHeader::from_bytes(&header_bytes)
+                })();
+                let Some(header) = parsed else {
+                    // Unparseable header — it can never be read
+                    // successfully, so delete it rather than
+                    // accounting for a ghost.
+                    let _ = fs::remove_file(&path);
+                    continue;
+                };
+                // A file in the wrong place (its path does not
+                // match its key hash) can never be found by a
+                // lookup — delete it.
+                let misplaced = match path.strip_prefix(&self.dir) {
+                    Ok(rel) => rel != entry_relative_path(header.key_hash).as_path(),
+                    Err(_) => true,
+                };
+                if misplaced {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                // Version mismatch (§2.3): the entry can never
+                // become valid again — delete it now, so a
+                // version bump rebuilds the cache with no stale
+                // files left behind.
+                let current = match header.entry_type {
+                    EntryType::Texture => self.texture_version(),
+                    EntryType::Bake => self.bake_version(),
+                };
+                if header.version != current {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+                found.push((
+                    header.key_hash,
+                    meta.len(),
+                    meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                ));
+            }
+        }
+        found.sort_by_key(|(_, _, mtime)| *mtime);
+        let mut accounting = self
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for (key_hash, size, _) in found {
+            accounting.access_clock += 1;
+            let clock = accounting.access_clock;
+            accounting.accounted_bytes =
+                accounting.accounted_bytes.saturating_add(size);
+            accounting.entries.insert(
+                key_hash,
+                EntryMeta {
+                    size,
+                    last_access: clock,
+                    state: EntryState::Present,
+                },
+            );
+        }
+    }
+
+    // -- Read path -----------------------------------------------------------
+
+    /// Look up an entry (rev2 §2.1, §2.4, §2.5): the map lookup
+    /// runs under the accounting lock (the LRU bump is the only
+    /// mutation on the hit path); the file read and validation
+    /// run with NO lock held. Check order (§2.4): (1) header
+    /// parses (magic + version + entry type); (2) lengths
+    /// validate (§2.5); (3) key hash matches; (4) source hashes
+    /// match, and for bake entries the stored texture version
+    /// matches the current one (§2.11.4); (5) payload hash
+    /// matches. Any failure → miss + delete the entry (a
+    /// corrupt entry is never re-read). A concurrent eviction
+    /// deleting the file mid-read is a miss (§2.7).
+    pub fn read(&self, expected: &EntryExpectation) -> Option<CachedEntry> {
+        let lookup = {
+            let mut accounting = self
+                .accounting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // Bump the LRU clock first (it advances on misses
+            // too — it is only a monotonic ordering counter),
+            // then assign it to the hit entry.
+            accounting.access_clock += 1;
+            let clock = accounting.access_clock;
+            match accounting.entries.get_mut(&expected.key_hash) {
+                Some(meta) if meta.state == EntryState::Present => {
+                    meta.last_access = clock;
+                    Some(meta.size)
+                }
+                _ => {
+                    // Absent, or InFlight (a writer owns it —
+                    // never touch its file): a miss.
+                    accounting.stats.misses += 1;
+                    None
+                }
+            }
+        };
+        let Some(recorded_size) = lookup else {
+            return None;
+        };
+        let path = self.dir.join(entry_relative_path(expected.key_hash));
+        match self.read_validated(&path, expected) {
+            Ok(entry) => {
+                let mut accounting = self
+                    .accounting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                accounting.stats.hits += 1;
+                accounting.stats.bytes_read += entry.data.len() as u64;
+                accounting.stats.bytes_saved += entry.data.len() as u64;
+                Some(entry)
+            }
+            Err(ReadFailure::Missing) => {
+                // The file vanished between the map lookup and
+                // the read (evicted, purged, or deleted mid-run,
+                // §2.9): reconcile the accounting and miss.
+                self.forget_entry(expected.key_hash, recorded_size);
+                let mut accounting = self
+                    .accounting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                accounting.stats.misses += 1;
+                None
+            }
+            Err(ReadFailure::Invalid(kind)) => {
+                self.delete_entry(expected.key_hash, recorded_size);
+                let mut accounting = self
+                    .accounting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                accounting.stats.misses += 1;
+                match kind {
+                    InvalidKind::Corrupt => accounting.stats.corrupt += 1,
+                    InvalidKind::Stale => accounting.stats.stale += 1,
+                }
+                None
+            }
+            Err(ReadFailure::Unreadable) => {
+                // The file exists but could not be opened (e.g.
+                // a permissions error): miss, no map change —
+                // the entry stays counted, the conservative
+                // direction.
+                let mut accounting = self
+                    .accounting
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                accounting.stats.misses += 1;
+                None
+            }
+        }
+    }
+
+    /// Read + validate one entry file, with NO lock held. The
+    /// validation sequence is §2.5's, in order, and every check
+    /// that can fail does so before any payload allocation: the
+    /// allocation size is bounded by both a computed value and
+    /// the actual file size, so there is no path from a corrupt
+    /// header to a large allocation.
+    fn read_validated(
+        &self,
+        path: &Path,
+        expected: &EntryExpectation,
+    ) -> Result<CachedEntry, ReadFailure> {
+        let mut file = match File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(ReadFailure::Missing);
+            }
+            Err(_) => return Err(ReadFailure::Unreadable),
+        };
+        let len = file
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|_| ReadFailure::Unreadable)?;
+        // (1) File size check: at least the header.
+        if len < HEADER_SIZE as u64 {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        let mut header_bytes = [0u8; HEADER_SIZE];
+        file.read_exact(&mut header_bytes)
+            .map_err(|_| ReadFailure::Invalid(InvalidKind::Corrupt))?;
+        let header = EntryHeader::from_bytes(&header_bytes)
+            .ok_or(ReadFailure::Invalid(InvalidKind::Corrupt))?;
+        // (1, cont.) Entry type must match the lookup — the
+        // filename is key-hash-derived and the key bytes start
+        // with the entry tag, so a mismatch means tampering or
+        // a collision, not a legitimate entry.
+        if header.entry_type != expected.entry_type {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // (1, cont.) Version must match the current version for
+        // the entry type (§2.3).
+        let current_version = match header.entry_type {
+            EntryType::Texture => self.texture_version(),
+            EntryType::Bake => self.bake_version(),
+        };
+        if header.version != current_version {
+            return Err(ReadFailure::Invalid(InvalidKind::Stale));
+        }
+        // (2) Dimension sanity (§2.5 step 3).
+        if header.width < 1
+            || header.width > MAX_TEXTURE_DIMENSION
+            || header.height < 1
+            || header.height > MAX_TEXTURE_DIMENSION
+            || header.levels < 1
+            || header.levels > MAX_MIP_LEVELS
+        {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // A bake payload is one 1024² RGBA8 image (§1.3) — the
+        // dims are part of that definition, not just the length.
+        if header.entry_type == EntryType::Bake
+            && (header.width != 1024 || header.height != 1024 || header.levels != 1)
+        {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // (2, cont.) Computed-size check (§2.5 step 4).
+        let size_ok = match header.entry_type {
+            EntryType::Texture => {
+                mip_chain_size(header.width, header.height, header.levels)
+                    == Some(header.data_length)
+            }
+            EntryType::Bake => header.data_length == BAKE_PAYLOAD_BYTES,
+        };
+        if !size_ok {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // (2, cont.) Per-entry cap (§2.5 step 5).
+        if header.data_length > MAX_ENTRY_BYTES {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // (2, cont.) File-size agreement (§2.5 step 6).
+        if len != HEADER_SIZE as u64 + header.data_length {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // (3) Key hash — this IS the flag check (§2.11.1): the
+        // flags are part of the key bytes.
+        if header.key_hash != expected.key_hash {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // (4) Bake coupling (§2.11.4): the stored texture
+        // version must match the current one — a decoder change
+        // invalidates bakes automatically.
+        if header.entry_type == EntryType::Bake
+            && header.texture_version != self.texture_version()
+        {
+            return Err(ReadFailure::Invalid(InvalidKind::Stale));
+        }
+        // (4, cont.) Source hashes (§2.1) — both of them for a
+        // palette entry (§2.11.2).
+        if header.source_hash != expected.source_hash
+            || header.gradient_hash != expected.gradient_hash
+        {
+            return Err(ReadFailure::Invalid(InvalidKind::Stale));
+        }
+        // (5) Only now allocate (§2.5 step 7): the size is
+        // bounded by the cap AND equal to the actual file size
+        // minus the header.
+        let mut data = vec![0u8; header.data_length as usize];
+        file.read_exact(&mut data)
+            .map_err(|_| ReadFailure::Invalid(InvalidKind::Corrupt))?;
+        if hash64(&data) != header.payload_hash {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        Ok(CachedEntry {
+            width: header.width,
+            height: header.height,
+            levels: header.levels,
+            format: header.format,
+            data,
+        })
+    }
+
+    /// Remove an entry from the map (and subtract its bytes)
+    /// only if it is still `Present` with the recorded size —
+    /// a writer that reserved the key (`InFlight`) or committed
+    /// a new payload (different size) owns the file now.
+    /// Returns whether the entry was forgotten. The file itself
+    /// is untouched (used by the missing-file reconciliation,
+    /// §2.9).
+    fn forget_entry(&self, key_hash: u64, recorded_size: u64) -> bool {
+        let mut accounting = self
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match accounting.entries.get(&key_hash) {
+            Some(meta)
+                if meta.state == EntryState::Present && meta.size == recorded_size =>
+            {
+                accounting.entries.remove(&key_hash);
+                accounting.accounted_bytes =
+                    accounting.accounted_bytes.saturating_sub(recorded_size);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The miss + delete of §2.4: forget the entry (same
+    /// ownership check as `forget_entry`), then delete the file
+    /// outside the lock. A corrupt entry is never re-read.
+    fn delete_entry(&self, key_hash: u64, recorded_size: u64) {
+        if self.forget_entry(key_hash, recorded_size) {
+            let _ = fs::remove_file(self.dir.join(entry_relative_path(key_hash)));
+        }
+    }
+
+    // -- Write path ----------------------------------------------------------
+
+    /// Write an entry (rev2 §2.6, §2.7, §2.12): reserve the
+    /// bytes, write header + payload to a temp file in the same
+    /// directory, fsync, rename atomically, commit. Any failure
+    /// releases the reservation, removes the temp file, and
+    /// returns `false` — the caller's decode result is still
+    /// used (§2.7). Returns `true` only when the entry is on
+    /// disk and committed.
+    pub fn write(&self, entry: &EntryWrite) -> bool {
+        // Refuse payloads that could never be read back (§2.5):
+        // over the cap, out-of-range dims, or a size that
+        // disagrees with the dims. The seams pass decoded data,
+        // which always validates — a refusal here is a caller
+        // bug, and writing an unreadable entry would be worse
+        // than skipping the write.
+        let payload_len = entry.payload.len() as u64;
+        if payload_len > MAX_ENTRY_BYTES {
+            return false;
+        }
+        if entry.width < 1
+            || entry.width > MAX_TEXTURE_DIMENSION
+            || entry.height < 1
+            || entry.height > MAX_TEXTURE_DIMENSION
+            || entry.levels < 1
+            || entry.levels > MAX_MIP_LEVELS
+        {
+            return false;
+        }
+        let size_ok = match entry.entry_type {
+            EntryType::Texture => {
+                mip_chain_size(entry.width, entry.height, entry.levels) == Some(payload_len)
+            }
+            EntryType::Bake => payload_len == BAKE_PAYLOAD_BYTES,
+        };
+        if !size_ok {
+            return false;
+        }
+        let file_size = HEADER_SIZE as u64 + payload_len;
+        let Some(reservation) = self.reserve(entry.key_hash, file_size) else {
+            return false;
+        };
+        let header = EntryHeader {
+            version: match entry.entry_type {
+                EntryType::Texture => self.texture_version(),
+                EntryType::Bake => self.bake_version(),
+            },
+            entry_type: entry.entry_type,
+            key_hash: entry.key_hash,
+            source_hash: entry.source_hash,
+            gradient_hash: entry.gradient_hash,
+            payload_hash: hash64(entry.payload),
+            texture_version: match entry.entry_type {
+                EntryType::Texture => 0,
+                EntryType::Bake => entry.texture_version,
+            },
+            width: entry.width,
+            height: entry.height,
+            levels: entry.levels,
+            format: entry.format,
+            data_length: payload_len,
+        };
+        let entry_path = self.dir.join(entry_relative_path(entry.key_hash));
+        let counter = self.temp_counter.fetch_add(1, Ordering::Relaxed);
+        let temp_path = entry_path.with_file_name(format!(
+            "{:016x}.tmp.{:?}.{}",
+            entry.key_hash,
+            std::thread::current().id(),
+            counter
+        ));
+        let write_result = (|| -> Result<(), std::io::Error> {
+            // Recreate the directory if needed (§2.9 — a
+            // mid-run purge must not break the next write).
+            if let Some(parent) = entry_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut temp = File::create(&temp_path)?;
+            temp.write_all(&header.to_bytes())?;
+            temp.write_all(entry.payload)?;
+            // fsync before the rename (§2.6): belt-and-braces
+            // against OS crash / power loss — a process kill
+            // (LMKD) cannot interrupt the rename itself.
+            temp.sync_all()?;
+            drop(temp);
+            fs::rename(&temp_path, &entry_path)?;
+            Ok(())
+        })();
+        match write_result {
+            Ok(()) => {
+                reservation.commit();
+                true
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&temp_path);
+                reservation.release();
+                self.note_write_failure(&e);
+                false
+            }
+        }
+    }
+
+    // -- Reservation + eviction (§2.12) --------------------------------------
+
+    /// Atomically reserve `size` bytes for `key_hash` (rev2
+    /// §2.12): the budget check, the free-space guard, and the
+    /// eviction decision all happen under ONE lock acquisition,
+    /// so two writers cannot both see "under budget" and both
+    /// write. The reservation is all-or-nothing: evictions are
+    /// applied only when the reservation is granted, so a
+    /// refused reservation never destroys entries. The evicted
+    /// files are deleted outside the lock, after the decision.
+    /// Returns `None` when the write must not proceed (over
+    /// budget, oversize entry, guard tripped, free space
+    /// unmeasurable, or the key already in flight).
+    pub fn reserve(&self, key_hash: u64, size: u64) -> Option<Reservation<'_>> {
+        // Recreate the directory if needed (§2.9 — a mid-run
+        // purge must not break the next write, and statvfs
+        // needs the path to exist). Best-effort, outside the
+        // lock.
+        let _ = fs::create_dir_all(&self.dir);
+        let outcome = {
+            let mut accounting = self
+                .accounting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            // A single entry bigger than the whole budget can
+            // never fit, even after evicting everything.
+            // (Budget 0 refuses everything — defensive; the
+            // cache is only constructed with a positive budget
+            // in production, rev2 §3.1.)
+            // Another writer already owning this key (the
+            // worker dedup makes this impossible in
+            // production — defensive).
+            let in_flight = matches!(
+                accounting.entries.get(&key_hash),
+                Some(meta) if meta.state == EntryState::InFlight
+            );
+            if size > self.budget_bytes || self.budget_bytes == 0 || in_flight {
+                ReserveOutcome::Refused
+            } else {
+                self.reserve_decide(&mut accounting, key_hash, size)
+            }
+        };
+        match outcome {
+            ReserveOutcome::Granted {
+                superseded,
+                evicted_paths,
+            } => {
+                // Delete the evicted files OUTSIDE the lock
+                // (§2.12 — file deletion is I/O). The map
+                // removal above is the claim: no other thread
+                // can evict the same entry.
+                for path in evicted_paths {
+                    let _ = fs::remove_file(path);
+                }
+                Some(Reservation {
+                    cache: self,
+                    key_hash,
+                    size,
+                    superseded,
+                    consumed: false,
+                })
+            }
+            ReserveOutcome::GuardTripped => {
+                self.note_guard_trip();
+                None
+            }
+            ReserveOutcome::Refused => None,
+        }
+    }
+
+    /// The reservation decision, under the accounting lock: the
+    /// free-space guard, then the budget check with lazy
+    /// writer-driven eviction. All-or-nothing — the accounting
+    /// is mutated only on the grant path.
+    fn reserve_decide(
+        &self,
+        accounting: &mut Accounting,
+        key_hash: u64,
+        size: u64,
+    ) -> ReserveOutcome {
+        // Free-space guard (§2.10, §2.12): the check counts
+        // outstanding reservations, not just the filesystem's
+        // current free space — the check-then-write race is
+        // closed for our own writers. Unmeasurable → fail
+        // closed (no writes).
+        let (free, total) = match accounting.free_space_override {
+            Some((free, total)) => (free, total),
+            None => match volume_free_space(&self.dir) {
+                Some(v) => v,
+                None => return ReserveOutcome::Refused,
+            },
+        };
+        let effective_free = free.saturating_sub(accounting.reserved_bytes);
+        if !free_space_guard_allows(effective_free, total, size) {
+            return ReserveOutcome::GuardTripped;
+        }
+        // Budget check, with lazy writer-driven eviction
+        // (§2.12): compute the eviction set first, and apply it
+        // only if the reservation will be granted. An overwrite
+        // frees its old entry's bytes (the rename replaces the
+        // file), so the old size counts against the new one.
+        let superseded = accounting
+            .entries
+            .get(&key_hash)
+            .cloned()
+            .filter(|m| m.state == EntryState::Present);
+        let superseded_size = superseded.as_ref().map(|m| m.size).unwrap_or(0);
+        let mut accounted = accounting.accounted_bytes.saturating_sub(superseded_size);
+        let mut evict: Vec<u64> = Vec::new();
+        if accounted.saturating_add(size) > self.budget_bytes {
+            // Walk LRU order (oldest last-access first), never
+            // evicting InFlight entries (a writer mid-write is
+            // never evicted — its reservation holds its bytes).
+            let mut candidates: Vec<(u64, u64, u64)> = accounting
+                .entries
+                .iter()
+                .filter(|(k, m)| m.state == EntryState::Present && **k != key_hash)
+                .map(|(k, m)| (m.last_access, *k, m.size))
+                .collect();
+            candidates.sort();
+            for (_, victim, victim_size) in candidates {
+                if accounted.saturating_add(size) <= self.budget_bytes {
+                    break;
+                }
+                accounted = accounted.saturating_sub(victim_size);
+                evict.push(victim);
+            }
+            if accounted.saturating_add(size) > self.budget_bytes {
+                // Still does not fit (outstanding reservations
+                // hold the budget) — refuse without evicting
+                // anything.
+                return ReserveOutcome::Refused;
+            }
+        }
+        // Apply: evict, supersede, reserve — all under this one
+        // lock acquisition, so the eviction decision and the
+        // accounting update are atomic.
+        let mut evicted_paths = Vec::with_capacity(evict.len());
+        for victim in evict {
+            if let Some(meta) = accounting.entries.remove(&victim) {
+                accounting.accounted_bytes =
+                    accounting.accounted_bytes.saturating_sub(meta.size);
+                accounting.stats.evictions += 1;
+                evicted_paths.push(self.dir.join(entry_relative_path(victim)));
+            }
+        }
+        if superseded.is_some() {
+            accounting.entries.remove(&key_hash);
+            accounting.accounted_bytes =
+                accounting.accounted_bytes.saturating_sub(superseded_size);
+        }
+        accounting.accounted_bytes = accounting.accounted_bytes.saturating_add(size);
+        accounting.reserved_bytes = accounting.reserved_bytes.saturating_add(size);
+        accounting.access_clock += 1;
+        let clock = accounting.access_clock;
+        accounting.entries.insert(
+            key_hash,
+            EntryMeta {
+                size,
+                last_access: clock,
+                state: EntryState::InFlight,
+            },
+        );
+        ReserveOutcome::Granted {
+            superseded,
+            evicted_paths,
+        }
+    }
+
+    // -- Failure logging (§2.7) ----------------------------------------------
+
+    /// Log a free-space guard trip at most once per run — a
+    /// tripped guard must not spam the log with one line per
+    /// refused write.
+    fn note_guard_trip(&self) {
+        if !self.logged_guard_trip.swap(true, Ordering::SeqCst) {
+            crate::startup_log::log(
+                "disk cache: free-space guard tripped; cache writes suspended for this run",
+            );
+        }
+    }
+
+    /// Count a failed write and log the first failure of the
+    /// run (the count is in the stats; the log line carries the
+    /// first error as the representative cause). The decode
+    /// result is still used — a failed write never loses a
+    /// texture (§2.7).
+    fn note_write_failure(&self, err: &std::io::Error) {
+        {
+            let mut accounting = self
+                .accounting
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            accounting.stats.write_failures += 1;
+        }
+        if !self.logged_write_failure.swap(true, Ordering::SeqCst) {
+            crate::startup_log::log(&format!(
+                "disk cache: write failed ({err}); decode result still used"
+            ));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide static (rev2 §1.4)
+// ---------------------------------------------------------------------------
+
+/// The process-wide disk-cache handle: set once at app
+/// construction (`lib.rs`, package 5), read by both seams.
+/// `None` until set — the cache is off by default, and both
+/// seams degrade to decode-as-today with zero overhead (one
+/// atomic load per job). Tests construct `DiskCache` directly
+/// and never touch the static.
+static DISK_CACHE: OnceLock<Arc<DiskCache>> = OnceLock::new();
+
+/// The process-wide disk cache, if one was set at construction.
+pub fn disk_cache() -> Option<&'static Arc<DiskCache>> {
+    DISK_CACHE.get()
+}
+
+/// Set the process-wide disk cache (once — a second call
+/// returns `false` and leaves the first cache in place).
+/// Called from `lib.rs` at app construction, package 5.
+pub fn set_disk_cache(cache: Arc<DiskCache>) -> bool {
+    DISK_CACHE.set(cache).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,5 +1844,679 @@ mod tests {
             entry_relative_path(bhash),
             PathBuf::from("b0").join("536bb1613eb974")
         );
+    }
+
+    // -- Package 2 test helpers -------------------------------------------
+
+    /// A fresh temp dir for one test (the save.rs/pause.rs pattern:
+    /// pid + name under `std::env::temp_dir()`), cleaned first so
+    /// a previous run's leftovers cannot leak into this test.
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dovah-diskcache-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Open a test cache with a generous fake volume (100 GB
+    /// free of 200 GB total) so the free-space guard (§2.10)
+    /// never trips in tests: the test dirs live on /tmp (a
+    /// 512 MB tmpfs), whose real free space is below the
+    /// guard's 2 GB floor. The guard itself is tested directly
+    /// by T11 (pure function) and T22 (injected values) — these
+    /// tests exercise the storage layer, not the guard.
+    fn test_cache(dir: PathBuf, budget_bytes: u64) -> DiskCache {
+        let cache = DiskCache::open(dir, budget_bytes);
+        cache.set_free_space_override(100 * 1024 * 1024 * 1024, 200 * 1024 * 1024 * 1024);
+        cache
+    }
+
+    /// Sum of the file sizes under `dir` (one level of subdirs —
+    /// the cache's two-level layout), for the accounting tests.
+    fn dir_bytes(dir: &Path) -> u64 {
+        let mut total = 0u64;
+        let Ok(root) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        for sub in root.flatten() {
+            let Ok(entries) = std::fs::read_dir(sub.path()) else {
+                continue;
+            };
+            for file in entries.flatten() {
+                if let Ok(meta) = file.metadata() {
+                    total += meta.len();
+                }
+            }
+        }
+        total
+    }
+
+    /// Minimal uncompressed RGBA DDS (the convert.rs test
+    /// builder, copied — test helpers are not shared across
+    /// modules in this crate). NOTE: writes BGRA-order pixels
+    /// (its masks put R at 0x00FF0000), so the input bytes are
+    /// (B, G, R, A) — the decoder swaps back to RGBA.
+    fn make_rgba_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut dds: Vec<u8> = Vec::new();
+        dds.extend_from_slice(b"DDS ");
+        let mut header = vec![0u32; 31];
+        header[0] = 124;
+        header[1] = 0x1007;
+        header[2] = height;
+        header[3] = width;
+        header[4] = width * 4;
+        header[6] = 1;
+        header[18] = 32;
+        header[19] = 0x41;
+        header[21] = 32;
+        header[22] = 0x00FF0000;
+        header[23] = 0x0000FF00;
+        header[24] = 0x000000FF;
+        header[25] = 0xFF000000;
+        header[26] = 0x1000;
+        for word in header {
+            dds.extend_from_slice(&word.to_le_bytes());
+        }
+        dds.extend_from_slice(pixels);
+        dds
+    }
+
+    /// Minimal 4x4 single-block BCn DDS (the dovah-dds test
+    /// builder, generalized): one 4x4 block, 1 mip level.
+    fn make_bcn_dds(fourcc: &[u8; 4], block: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(128 + block.len());
+        bytes.extend_from_slice(b"DDS ");
+        let mut header = [0u8; 124];
+        header[0..4].copy_from_slice(&124u32.to_le_bytes());
+        header[4..8].copy_from_slice(&0x1007u32.to_le_bytes());
+        header[8..12].copy_from_slice(&4u32.to_le_bytes());
+        header[12..16].copy_from_slice(&4u32.to_le_bytes());
+        header[16..20].copy_from_slice(&(block.len() as u32).to_le_bytes());
+        header[24..28].copy_from_slice(&1u32.to_le_bytes());
+        header[72..76].copy_from_slice(&32u32.to_le_bytes());
+        header[76..80].copy_from_slice(&0x4u32.to_le_bytes());
+        header[80..84].copy_from_slice(fourcc);
+        header[104..108].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(block);
+        bytes
+    }
+
+    /// Write a texture entry directly (bypassing the decode
+    /// seam — the storage layer under test here).
+    fn write_texture(
+        cache: &DiskCache,
+        key_hash: u64,
+        source_hash: u64,
+        gradient_hash: u64,
+        payload: &[u8],
+        width: u32,
+        height: u32,
+        levels: u32,
+    ) -> bool {
+        cache.write(&EntryWrite {
+            entry_type: EntryType::Texture,
+            key_hash,
+            source_hash,
+            gradient_hash,
+            texture_version: 0,
+            width,
+            height,
+            levels,
+            format: PixelFormat::Srgb,
+            payload,
+        })
+    }
+
+    fn expect_texture(
+        key_hash: u64,
+        source_hash: u64,
+        gradient_hash: u64,
+    ) -> EntryExpectation {
+        EntryExpectation {
+            entry_type: EntryType::Texture,
+            key_hash,
+            source_hash,
+            gradient_hash,
+        }
+    }
+
+    /// A deterministic key hash for test entries (not a real
+    /// texture key — the storage layer only sees the hash).
+    fn test_key_hash(n: u64) -> u64 {
+        hash64(format!("diskcache-test-key-{n}").as_bytes())
+    }
+
+    /// T1 `roundtrip_is_bit_identical`: decode a synthetic DDS
+    /// fixture → write the entry → read it back → the returned
+    /// bytes equal the decode output byte-for-byte.
+    #[test]
+    fn roundtrip_is_bit_identical() {
+        let dir = test_dir("t1-roundtrip");
+        let cache = test_cache(dir, 64 * 1024 * 1024);
+        let mut px = Vec::with_capacity(64);
+        for i in 0..16u8 {
+            px.extend_from_slice(&[i, i.wrapping_mul(3), i.wrapping_mul(7), 255]);
+        }
+        let dds = make_rgba_dds(4, 4, &px);
+        let image = crate::convert::dds_to_bevy_image(&dds).expect("fixture decodes");
+        let original = image.data.as_ref().expect("image has data").clone();
+        let key =
+            crate::texdecode::TextureKey::color("textures/test/t1.dds", None, false, false);
+        let key_hash = key_hash(&texture_key_bytes(&key));
+        let source_hash = hash64(&dds);
+        assert!(write_texture(
+            &cache,
+            key_hash,
+            source_hash,
+            0,
+            &original,
+            image.width(),
+            image.height(),
+            image.texture_descriptor.mip_level_count,
+        ));
+        let back = cache
+            .read(&expect_texture(key_hash, source_hash, 0))
+            .expect("roundtrip hit");
+        assert_eq!(back.data, original);
+        assert_eq!((back.width, back.height, back.levels), (4, 4, 1));
+        assert_eq!(back.format, PixelFormat::Srgb);
+    }
+
+    /// T2 `corrupt_payload_rejected_and_deleted`: flip one
+    /// payload byte after writing → read returns `None`, the
+    /// entry file is deleted, no panic.
+    #[test]
+    fn corrupt_payload_rejected_and_deleted() {
+        let dir = test_dir("t2-corrupt");
+        let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+        let payload = vec![0xAAu8; 64];
+        let kh = test_key_hash(2);
+        assert!(write_texture(&cache, kh, 0x1111, 0, &payload, 4, 4, 1));
+        let path = dir.join(entry_relative_path(kh));
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut f = File::options()
+                .write(true)
+                .open(&path)
+                .expect("entry file");
+            f.seek(SeekFrom::Start(HEADER_SIZE as u64 + 5))
+                .expect("seek");
+            f.write_all(&[0x55]).expect("flip");
+        }
+        assert!(cache.read(&expect_texture(kh, 0x1111, 0)).is_none());
+        assert!(!path.exists(), "corrupt entry is deleted");
+        assert_eq!(cache.stats().corrupt, 1);
+    }
+
+    /// T3 `truncated_entry_rejected`: truncate the file
+    /// mid-payload → read returns `None`, no panic, no large
+    /// allocation (the length check fires before allocation).
+    #[test]
+    fn truncated_entry_rejected() {
+        let dir = test_dir("t3-truncated");
+        let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+        let payload = vec![0xBBu8; 64];
+        let kh = test_key_hash(3);
+        assert!(write_texture(&cache, kh, 0x2222, 0, &payload, 4, 4, 1));
+        let path = dir.join(entry_relative_path(kh));
+        let f = File::options()
+            .write(true)
+            .open(&path)
+            .expect("entry file");
+        f.set_len(HEADER_SIZE as u64 + 32).expect("truncate");
+        assert!(cache.read(&expect_texture(kh, 0x2222, 0)).is_none());
+        assert!(!path.exists(), "truncated entry is deleted");
+    }
+
+    /// T4 `corrupt_header_length_rejected`: a header declaring
+    /// `data_length` = 4 GiB in a 1 KB file → read returns
+    /// `None` quickly, without allocating.
+    #[test]
+    fn corrupt_header_length_rejected() {
+        let dir = test_dir("t4-bad-length");
+        let kh = test_key_hash(4);
+        let header = EntryHeader {
+            version: TEXTURE_CACHE_FORMAT_VERSION,
+            entry_type: EntryType::Texture,
+            key_hash: kh,
+            source_hash: 0x3333,
+            gradient_hash: 0,
+            payload_hash: 0,
+            texture_version: 0,
+            width: 4,
+            height: 4,
+            levels: 1,
+            format: PixelFormat::Srgb,
+            data_length: 4 * 1024 * 1024 * 1024,
+        };
+        let path = dir.join(entry_relative_path(kh));
+        std::fs::create_dir_all(path.parent().expect("subdir")).expect("subdir");
+        let mut file_bytes = header.to_bytes().to_vec();
+        file_bytes.resize(1024, 0);
+        std::fs::write(&path, &file_bytes).expect("hand-built entry");
+        // Opening the cache sweeps the file into the map (the
+        // header parses, the version matches) — the read then
+        // exercises the length validation.
+        let cache = test_cache(dir, 64 * 1024 * 1024);
+        assert_eq!(cache.entry_count(), 1);
+        assert!(cache.read(&expect_texture(kh, 0x3333, 0)).is_none());
+        assert!(!path.exists(), "bad-length entry is deleted");
+        assert_eq!(cache.stats().corrupt, 1);
+    }
+
+    /// T5 `source_change_invalidates`: an entry written for
+    /// source bytes A is a miss when read with source B.
+    #[test]
+    fn source_change_invalidates() {
+        let dir = test_dir("t5-source-change");
+        let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+        let payload = vec![0xCCu8; 64];
+        let kh = test_key_hash(5);
+        assert!(write_texture(&cache, kh, 0xAAAA, 0, &payload, 4, 4, 1));
+        assert!(cache.read(&expect_texture(kh, 0xBBBB, 0)).is_none());
+        assert!(!dir.join(entry_relative_path(kh)).exists());
+        assert_eq!(cache.stats().stale, 1);
+    }
+
+    /// T6 `gradient_change_invalidates`: a palette entry written
+    /// with gradient G1 is a miss when read with gradient G2
+    /// (same diffuse) — the two-hash rule (§2.1).
+    #[test]
+    fn gradient_change_invalidates() {
+        let dir = test_dir("t6-gradient-change");
+        let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+        let payload = vec![0xDDu8; 64];
+        let kh = test_key_hash(6);
+        assert!(write_texture(&cache, kh, 0xAAAA, 0x1111, &payload, 4, 4, 1));
+        assert!(cache
+            .read(&expect_texture(kh, 0xAAAA, 0x2222))
+            .is_none());
+        assert!(!dir.join(entry_relative_path(kh)).exists());
+        assert_eq!(cache.stats().stale, 1);
+    }
+
+    /// T7 `flag_mismatch_rejected`: an entry written with
+    /// `palette_color=true` is a miss when read with
+    /// `palette_color=false` (same sources) — the key-hash
+    /// verification IS the flag check (§2.11.1).
+    #[test]
+    fn flag_mismatch_rejected() {
+        let dir = test_dir("t7-flag-mismatch");
+        let cache = test_cache(dir, 64 * 1024 * 1024);
+        let payload = vec![0xEEu8; 64];
+        let key_true = crate::texdecode::TextureKey::color(
+            "textures/test/t7.dds",
+            Some("textures/test/grad.dds"),
+            true,
+            false,
+        );
+        let key_false = crate::texdecode::TextureKey::color(
+            "textures/test/t7.dds",
+            Some("textures/test/grad.dds"),
+            false,
+            false,
+        );
+        let kh_true = key_hash(&texture_key_bytes(&key_true));
+        let kh_false = key_hash(&texture_key_bytes(&key_false));
+        assert_ne!(kh_true, kh_false, "the flags are part of the key");
+        assert!(write_texture(
+            &cache, kh_true, 0xAAAA, 0xBBBB, &payload, 4, 4, 1
+        ));
+        assert!(cache
+            .read(&expect_texture(kh_false, 0xAAAA, 0xBBBB))
+            .is_none());
+        // And the true-flag entry still hits.
+        assert!(cache
+            .read(&expect_texture(kh_true, 0xAAAA, 0xBBBB))
+            .is_some());
+    }
+
+    /// T8 `version_change_invalidates`: an entry written at
+    /// version N is a miss at version N+1 (read path, part A),
+    /// and the startup sweep deletes the old-version file
+    /// (part B).
+    #[test]
+    fn version_change_invalidates() {
+        let dir = test_dir("t8-version-change");
+        let payload = vec![0x11u8; 64];
+        let kh = test_key_hash(8);
+        // Part A — the read path.
+        {
+            let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+            assert!(write_texture(&cache, kh, 0xAAAA, 0, &payload, 4, 4, 1));
+        }
+        {
+            let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+            cache.set_texture_version(TEXTURE_CACHE_FORMAT_VERSION + 1);
+            assert!(cache.read(&expect_texture(kh, 0xAAAA, 0)).is_none());
+            assert!(!dir.join(entry_relative_path(kh)).exists());
+            assert_eq!(cache.stats().stale, 1);
+        }
+        // Part B — the startup sweep.
+        {
+            let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+            assert!(write_texture(&cache, kh, 0xAAAA, 0, &payload, 4, 4, 1));
+        }
+        let cache_v2 = DiskCache::open_at_versions(
+            dir.clone(),
+            64 * 1024 * 1024,
+            TEXTURE_CACHE_FORMAT_VERSION + 1,
+            BAKE_CACHE_FORMAT_VERSION,
+        );
+        assert!(!dir.join(entry_relative_path(kh)).exists());
+        assert_eq!(cache_v2.entry_count(), 0);
+    }
+
+    /// T9 `failed_write_falls_back_to_decode` (the diskcache
+    /// half): the cache dir is a FILE, not a directory — the
+    /// write fails best-effort, no panic. The texdecode half
+    /// (the decode-or-cache helper still returns `Some(Image)`)
+    /// is `texdecode::tests::failed_write_falls_back_to_decode`.
+    #[test]
+    fn failed_write_falls_back_to_decode() {
+        let dir = test_dir("t9-broken-dir");
+        let file_path = dir.join("not-a-directory");
+        std::fs::write(&file_path, b"i am a file").expect("file");
+        let cache = test_cache(file_path, 64 * 1024 * 1024);
+        let payload = vec![0x22u8; 64];
+        assert!(!write_texture(
+            &cache,
+            test_key_hash(9),
+            0xAAAA,
+            0,
+            &payload,
+            4,
+            4,
+            1
+        ));
+        assert_eq!(cache.stats().write_failures, 1);
+        assert!(cache
+            .read(&expect_texture(test_key_hash(9), 0xAAAA, 0))
+            .is_none());
+    }
+
+    /// T10 `cache_dir_deleted_mid_run`: write entries → delete
+    /// the whole directory → reads return `None` (miss), writes
+    /// recreate the directory and succeed (§2.9).
+    #[test]
+    fn cache_dir_deleted_mid_run() {
+        let dir = test_dir("t10-dir-deleted");
+        let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+        let payload = vec![0x33u8; 64];
+        let kh1 = test_key_hash(10);
+        let kh2 = test_key_hash(11);
+        assert!(write_texture(&cache, kh1, 0xAAAA, 0, &payload, 4, 4, 1));
+        assert!(write_texture(&cache, kh2, 0xBBBB, 0, &payload, 4, 4, 1));
+        std::fs::remove_dir_all(&dir).expect("delete the cache dir");
+        assert!(cache.read(&expect_texture(kh1, 0xAAAA, 0)).is_none());
+        assert!(cache.read(&expect_texture(kh2, 0xBBBB, 0)).is_none());
+        assert_eq!(cache.accounted_bytes(), 0);
+        let kh3 = test_key_hash(12);
+        assert!(write_texture(&cache, kh3, 0xCCCC, 0, &payload, 4, 4, 1));
+        assert!(dir.exists());
+        assert!(cache
+            .read(&expect_texture(kh3, 0xCCCC, 0))
+            .is_some());
+    }
+
+    /// T11 `free_space_guard_blocks_writes`: the guard function
+    /// directly, with injected free-space values (§2.10).
+    #[test]
+    fn free_space_guard_blocks_writes() {
+        let gb = 1024 * 1024 * 1024u64;
+        let mb = 1024 * 1024u64;
+        // Available 1 GB → refuse (below the 2 GB floor).
+        assert!(!free_space_guard_allows(gb, 100 * gb, mb));
+        // Available 50 GB on a 100 GB volume → allow (floor 10 GB).
+        assert!(free_space_guard_allows(50 * gb, 100 * gb, mb));
+        // Volume 20 GB with 1.5 GB free → refuse (below the 2 GB floor).
+        assert!(!free_space_guard_allows(3 * gb / 2, 20 * gb, mb));
+        // Volume 100 GB with 9 GB free → refuse (below 10%).
+        assert!(!free_space_guard_allows(9 * gb, 100 * gb, mb));
+        // Boundary: exactly floor + size free → allow.
+        assert!(free_space_guard_allows(10 * gb + mb, 100 * gb, mb));
+        // One byte short of the boundary → refuse.
+        assert!(!free_space_guard_allows(10 * gb + mb - 1, 100 * gb, mb));
+        // The entry itself is bigger than the free space → refuse.
+        assert!(!free_space_guard_allows(gb, 100 * gb, 2 * gb));
+    }
+
+    /// T11 (second half): the statvfs wrapper is tested only
+    /// for "returns a plausible number on this machine".
+    #[test]
+    #[cfg(unix)]
+    fn statvfs_returns_plausible_numbers() {
+        let dir = test_dir("t11-statvfs");
+        let (free, total) = volume_free_space(&dir).expect("statvfs works here");
+        assert!(free > 0, "free space is positive");
+        assert!(total >= free, "total >= free");
+        assert!(total > 0, "total is positive");
+    }
+
+    /// T14 `concurrent_workers_no_collision`: 4 threads sharing
+    /// one `Arc<DiskCache>`, writing different keys
+    /// simultaneously → all entries read back valid; no
+    /// temp-name collision, no partial reads.
+    #[test]
+    fn concurrent_workers_no_collision() {
+        let dir = test_dir("t14-concurrent");
+        let cache = Arc::new(test_cache(dir, 64 * 1024 * 1024));
+        let mut handles = Vec::new();
+        for thread in 0..4u64 {
+            let cache = Arc::clone(&cache);
+            handles.push(std::thread::spawn(move || {
+                for i in 0..8u64 {
+                    let n = thread * 8 + i;
+                    let payload = vec![n as u8; 64];
+                    let kh = test_key_hash(100 + n);
+                    assert!(write_texture(&cache, kh, 0xAAAA + n, 0, &payload, 4, 4, 1));
+                }
+                for i in 0..8u64 {
+                    let n = thread * 8 + i;
+                    let kh = test_key_hash(100 + n);
+                    let back = cache
+                        .read(&expect_texture(kh, 0xAAAA + n, 0))
+                        .expect("concurrent entry reads back");
+                    assert_eq!(back.data, vec![n as u8; 64]);
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread");
+        }
+        assert_eq!(cache.entry_count(), 32);
+        assert_eq!(cache.stats().hits, 32);
+    }
+
+    /// T15 `eviction_lru_and_budget`: fill past a small budget →
+    /// the oldest entries are evicted, the newest retained,
+    /// total bytes ≤ budget. The touch of e1 proves LRU, not
+    /// FIFO: e2 (least-recently-used after the touch) is
+    /// evicted, not e1 (oldest-written).
+    #[test]
+    fn eviction_lru_and_budget() {
+        let dir = test_dir("t15-eviction");
+        // 16x16x1 payload = 1024 bytes; file = 1152 bytes.
+        // Budget 3500 fits 3 files (3456) — the 4th write must
+        // evict the least-recently-used entry.
+        let cache = test_cache(dir.clone(), 3500);
+        let payload = vec![0x44u8; 1024];
+        let (e1, e2, e3, e4) = (
+            test_key_hash(201),
+            test_key_hash(202),
+            test_key_hash(203),
+            test_key_hash(204),
+        );
+        assert!(write_texture(&cache, e1, 0x1, 0, &payload, 16, 16, 1));
+        assert!(write_texture(&cache, e2, 0x2, 0, &payload, 16, 16, 1));
+        assert!(write_texture(&cache, e3, 0x3, 0, &payload, 16, 16, 1));
+        assert_eq!(cache.accounted_bytes(), 3 * 1152);
+        assert!(cache.read(&expect_texture(e1, 0x1, 0)).is_some());
+        assert!(write_texture(&cache, e4, 0x4, 0, &payload, 16, 16, 1));
+        assert!(cache.accounted_bytes() <= 3500);
+        assert_eq!(cache.stats().evictions, 1);
+        assert!(cache.read(&expect_texture(e2, 0x2, 0)).is_none());
+        assert!(!dir.join(entry_relative_path(e2)).exists());
+        assert!(cache.read(&expect_texture(e1, 0x1, 0)).is_some());
+        assert!(cache.read(&expect_texture(e3, 0x3, 0)).is_some());
+        assert!(cache.read(&expect_texture(e4, 0x4, 0)).is_some());
+        // The directory agrees with the accounting.
+        assert_eq!(dir_bytes(&dir), cache.accounted_bytes());
+    }
+
+    /// T12 `decode_vectors_pin_format_version` (rev2 §2.3):
+    /// fixed synthetic DDS fixtures decode to stored golden
+    /// vectors, and `TEXTURE_CACHE_FORMAT_VERSION` equals a
+    /// literal. A decode change fails this test until the
+    /// vectors AND the version are bumped together. The vectors
+    /// pin the BC1, BC3, and BC5 block decoders, the normal-map
+    /// X-invert + Z-reconstruct, the palette LUT remap, and the
+    /// uncompressed RGBA path.
+    #[test]
+    fn decode_vectors_pin_format_version() {
+        // BC1: color0 = red, color1 = blue, all indices 0.
+        let mut bc1_block = [0u8; 8];
+        bc1_block[0..2].copy_from_slice(&0xF800u16.to_le_bytes());
+        bc1_block[2..4].copy_from_slice(&0x001Fu16.to_le_bytes());
+        let bc1 = make_bcn_dds(b"DXT1", &bc1_block);
+        let img = crate::convert::dds_to_bevy_image(&bc1).expect("bc1 decodes");
+        assert_eq!(
+            img.data.as_ref().unwrap(),
+            &vec![255u8, 0, 0, 255].repeat(16)
+        );
+        // BC3: alpha block all-opaque + the same color block.
+        let mut bc3_block = [0u8; 16];
+        bc3_block[0] = 255;
+        bc3_block[1] = 255;
+        bc3_block[8..16].copy_from_slice(&bc1_block);
+        let bc3 = make_bcn_dds(b"DXT5", &bc3_block);
+        let img = crate::convert::dds_to_bevy_image(&bc3).expect("bc3 decodes");
+        assert_eq!(
+            img.data.as_ref().unwrap(),
+            &vec![255u8, 0, 0, 255].repeat(16)
+        );
+        // BC5 (ATI2): R sub-block all-min (0), G sub-block
+        // all-max (255) — the dovah-dds test's index bytes.
+        // Through the normal path: X inverted (0 → 255), Z
+        // reconstructed from (1, 1) → 0 → 128.
+        let sub_min: [u8; 8] = [0x00, 0xFF, 0, 0, 0, 0, 0, 0];
+        let sub_max: [u8; 8] = [0x00, 0xFF, 0x49, 0x92, 0x24, 0x49, 0x92, 0x24];
+        let mut bc5_block = Vec::with_capacity(16);
+        bc5_block.extend_from_slice(&sub_min);
+        bc5_block.extend_from_slice(&sub_max);
+        let bc5 = make_bcn_dds(b"ATI2", &bc5_block);
+        let img =
+            crate::convert::dds_normal_to_bevy_image(&bc5).expect("bc5 normal decodes");
+        assert_eq!(
+            img.data.as_ref().unwrap(),
+            &vec![255u8, 255, 128, 255].repeat(16)
+        );
+        // BC3 through the normal path: decoded red (255,0,0),
+        // X inverted (255 → 0), Z from (x, y) = (-1, -1) → 0 → 128.
+        let img =
+            crate::convert::dds_normal_to_bevy_image(&bc3).expect("bc3 normal decodes");
+        assert_eq!(
+            img.data.as_ref().unwrap(),
+            &vec![0u8, 0, 128, 255].repeat(16)
+        );
+        // Palette remap: the convert.rs test vectors.
+        let src_px = [
+            100u8, 0, 200, 0, //
+            100, 255, 200, 0, //
+            100, 0, 200, 255, //
+            100, 255, 200, 255,
+        ];
+        let src = make_rgba_dds(2, 2, &src_px);
+        let grad_px = [
+            0u8, 0, 0, 0, //
+            0, 0, 255, 255, //
+            0, 255, 0, 255, //
+            255, 0, 0, 255,
+        ];
+        let grad = make_rgba_dds(2, 2, &grad_px);
+        let img = crate::convert::dds_palette_remap_to_bevy_image(&src, &grad, true, true)
+            .expect("remap decodes");
+        assert_eq!(
+            img.data.as_ref().unwrap(),
+            &vec![
+                0u8, 0, 0, 0, 255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255
+            ]
+        );
+        // RGBA through the plain path (the uncompressed format).
+        let img = crate::convert::dds_to_bevy_image(&src).expect("rgba decodes");
+        assert_eq!(
+            img.data.as_ref().unwrap(),
+            &vec![
+                200u8, 0, 100, 0, 200, 255, 100, 0, 200, 0, 100, 255, 200, 255, 100, 255
+            ]
+        );
+        // The version literal: bump it only alongside a
+        // deliberate re-baselining of the vectors above.
+        assert_eq!(TEXTURE_CACHE_FORMAT_VERSION, 1);
+    }
+
+    /// The T13 bake fixture: a cell at (5,-11) with a solid-red
+    /// base and one solid-green layer at full opacity in
+    /// quadrant 0. Returns the baked image (fresh — no disk
+    /// cache) so T13 can hash it and assert pixels.
+    fn bake_fixture_image() -> bevy::image::Image {
+        use crate::land::{LandData, LandTextureLayer};
+        let data_dir = test_dir("t13-bake-fixture-data");
+        // Solid-red base (BGRA input bytes → RGBA red) and
+        // solid-green layer (BGRA input → RGBA green).
+        let red = make_rgba_dds(4, 4, &vec![0u8, 0, 255, 255].repeat(16));
+        let green = make_rgba_dds(4, 4, &vec![0u8, 255, 0, 255].repeat(16));
+        let base_path = data_dir.join("textures/landscape/dirt02.dds");
+        let layer_path = data_dir.join("textures/landscape/grass02.dds");
+        std::fs::create_dir_all(base_path.parent().expect("textures dir"))
+            .expect("textures dir");
+        std::fs::write(&base_path, &red).expect("base fixture");
+        std::fs::write(&layer_path, &green).expect("layer fixture");
+        let mut opacity = [0.0f32; crate::land::QUADRANT_SIZE * crate::land::QUADRANT_SIZE];
+        opacity.fill(1.0);
+        let land = LandData {
+            grid: (5, -11),
+            heights: [0.0; crate::land::LAND_SIZE * crate::land::LAND_SIZE],
+            colors: None,
+            normals: None,
+            base_ltex: Some(0x123),
+            base_diffuse: Some("textures/landscape/dirt02.dds".to_string()),
+            layers: vec![LandTextureLayer {
+                ltex: 0x456,
+                quadrant: 0,
+                layer: 0,
+                opacity,
+                diffuse: Some("textures/landscape/grass02.dds".to_string()),
+            }],
+        };
+        let mut assets = crate::assets::AssetProvider::new(&data_dir);
+        let mut tex_cache = HashMap::new();
+        let mut misses = Vec::new();
+        crate::vtxt::bake_terrain_texture(&land, &mut assets, &mut tex_cache, &mut misses)
+            .expect("fixture bakes")
+    }
+
+    /// T13 `bake_vector_pins_format_version` (rev2 §2.3): a
+    /// fixed `LandData` fixture bakes to a stored golden hash,
+    /// and `BAKE_CACHE_FORMAT_VERSION` equals a literal. The
+    /// pixel assertions prove the bake is doing the right blend
+    /// (green where the layer covers, red where it does not);
+    /// the hash pins every byte of the 4 MB output.
+    #[test]
+    fn bake_vector_pins_format_version() {
+        let image = bake_fixture_image();
+        let data = image.data.as_ref().unwrap();
+        assert_eq!(&data[0..4], &[0, 255, 0, 255], "quadrant 0 is the layer");
+        assert_eq!(
+            &data[(1023 * 1024 + 1023) * 4..][..4],
+            &[255, 0, 0, 255],
+            "quadrant 3 is the base"
+        );
+        assert_eq!(hash64(data), 0x27e4dc5411eab373);
+        assert_eq!(BAKE_CACHE_FORMAT_VERSION, 1);
     }
 }

@@ -25,6 +25,7 @@
 //! eye against the real game's ground density.
 
 use crate::assets::AssetProvider;
+use crate::diskcache;
 use crate::land::{LandData, QUADRANT_SIZE};
 use bevy::image::Image;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -124,6 +125,10 @@ type QuadrantLayers = Vec<(
 /// `Arc`, not `Rc`: the cache lives in the `SpawnProgress`
 /// resource (the chunked build), and Bevy resources must be
 /// `Send + Sync`.
+///
+/// Changing this function's output (the resolved texture, the
+/// fallback chain, or the decode call) requires bumping
+/// `diskcache::BAKE_CACHE_FORMAT_VERSION` (rev2 §2.11.5).
 fn texture_for(
     path: &str,
     assets: &mut AssetProvider,
@@ -160,12 +165,37 @@ fn texture_for(
 /// Bake one cell's terrain texture. Returns `None` when the cell
 /// has no resolvable base texture (the caller falls back to the
 /// plain VCLR material). Missed texture paths are pushed to
-/// `misses` (P3) for the build-done summary.
+/// `misses` (P3) for the build-done summary. The disk cache
+/// rides the process-wide static (rev2 §1.4) — when it is unset
+/// (the default), this is exactly today's bake.
+///
+/// Changing this function's output requires bumping
+/// `diskcache::BAKE_CACHE_FORMAT_VERSION` (rev2 §2.11.5).
 pub fn bake_terrain_texture(
     land: &LandData,
     assets: &mut AssetProvider,
     cache: &mut HashMap<String, Option<Arc<DecodedTexture>>>,
     misses: &mut Vec<String>,
+) -> Option<Image> {
+    let disk_cache = crate::diskcache::disk_cache().map(|c| &**c);
+    bake_terrain_texture_with_cache(land, assets, cache, misses, disk_cache)
+}
+
+/// `bake_terrain_texture` with an explicit disk cache (rev2
+/// §1.1, §2.11.4): the load phase (base + layer texture
+/// resolution) always runs — the bake needs the resolved set
+/// for the combined source hash — then the cache is checked
+/// before the per-pixel blend; on a hit the blend is skipped,
+/// on a miss the bake runs as today and the entry is written
+/// best-effort. Tests pass a temp-dir cache directly and never
+/// touch the static (rev2 §1.4). With `disk_cache == None`
+/// this is byte-for-byte today's bake.
+pub fn bake_terrain_texture_with_cache(
+    land: &LandData,
+    assets: &mut AssetProvider,
+    cache: &mut HashMap<String, Option<Arc<DecodedTexture>>>,
+    misses: &mut Vec<String>,
+    disk_cache: Option<&diskcache::DiskCache>,
 ) -> Option<Image> {
     let base_path = land.base_diffuse.as_ref()?;
     let base = texture_for(base_path, assets, cache, misses)?;
@@ -186,6 +216,130 @@ pub fn bake_terrain_texture(
         layers.sort_by_key(|(layer, _, _)| *layer);
     }
 
+    // Cache lookup (only when a cache is present — zero
+    // overhead otherwise). The lookup inputs are the bake
+    // identity's key hash plus the combined source hash of the
+    // textures that actually blended; either one failing to
+    // compute means "bake as today, no cache".
+    let lookup =
+        disk_cache.and_then(|_| bake_cache_lookup_inputs(land, &mut *assets, &*cache));
+    if let (Some(disk), Some((key_hash, combined))) = (disk_cache, lookup) {
+        if let Some(image) = bake_cache_read(disk, key_hash, combined) {
+            return Some(image);
+        }
+    }
+    let image = bake_blend(base, by_quadrant);
+    if let (Some(disk), Some((key_hash, combined))) = (disk_cache, lookup) {
+        bake_cache_write(disk, key_hash, combined, &image);
+    }
+    Some(image)
+}
+
+/// The bake lookup inputs (rev2 §2.11.4): the bake identity's
+/// key hash plus the combined source hash of the base + every
+/// layer texture that actually blended, in blend order. The
+/// source bytes are re-read for hashing (`texture_for` keeps
+/// only the decoded texture) — a re-read failure means the
+/// hash cannot be verified, so the bake skips the cache
+/// entirely (blend as today, no write). Returns `None` when
+/// the inputs cannot be computed.
+fn bake_cache_lookup_inputs(
+    land: &LandData,
+    assets: &mut AssetProvider,
+    cache: &HashMap<String, Option<Arc<DecodedTexture>>>,
+) -> Option<(u64, u64)> {
+    // The used set: the base plus every layer whose texture
+    // resolved (present in the texture cache as Some) — in
+    // blend order (base first, then quadrant-major ascending
+    // layer, matching `BakeIdentity::from_land`). A layer whose
+    // texture failed to decode did not blend, so it is not in
+    // the hash — but it IS in the key (all layers are), so a
+    // layer edit still invalidates.
+    let base_path = land.base_diffuse.as_ref()?;
+    let mut used: Vec<&str> = vec![base_path.as_str()];
+    let mut layers_sorted: Vec<&crate::land::LandTextureLayer> =
+        land.layers.iter().collect();
+    layers_sorted.sort_by_key(|l| (l.quadrant, l.layer));
+    for layer in layers_sorted {
+        if let Some(diffuse) = layer.diffuse.as_ref() {
+            if matches!(cache.get(diffuse), Some(Some(_))) {
+                used.push(diffuse.as_str());
+            }
+        }
+    }
+    let mut source_hashes = Vec::with_capacity(used.len());
+    for path in used {
+        let bytes = assets.read_file(path)?;
+        source_hashes.push(diskcache::hash64(&bytes));
+    }
+    let identity = diskcache::BakeIdentity::from_land(land);
+    let key_bytes = diskcache::bake_key_bytes(&identity);
+    Some((
+        diskcache::key_hash(&key_bytes),
+        diskcache::combined_source_hash(&source_hashes),
+    ))
+}
+
+/// The bake cache-hit path (rev2 §1.2): reconstruct the 1024²
+/// sRGB image exactly as the bake does (`Image::new`, single
+/// mip) — the payload is the bake's own output bytes. (The read
+/// path already validated the stored dims as 1024² × 1 level.)
+fn bake_cache_read(
+    disk: &diskcache::DiskCache,
+    key_hash: u64,
+    combined_source_hash: u64,
+) -> Option<Image> {
+    let entry = disk.read(&diskcache::EntryExpectation {
+        entry_type: diskcache::EntryType::Bake,
+        key_hash,
+        source_hash: combined_source_hash,
+        gradient_hash: 0,
+    })?;
+    Some(Image::new(
+        Extent3d {
+            width: BAKE_SIZE as u32,
+            height: BAKE_SIZE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        entry.data,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    ))
+}
+
+/// The bake cache-write path (rev2 §2.7): best-effort, after a
+/// successful bake. The header stores the texture version
+/// current at bake time (the correction-2 coupling, §2.11.4).
+fn bake_cache_write(
+    disk: &diskcache::DiskCache,
+    key_hash: u64,
+    combined_source_hash: u64,
+    image: &Image,
+) {
+    let Some(data) = image.data.as_deref() else {
+        return;
+    };
+    disk.write(&diskcache::EntryWrite {
+        entry_type: diskcache::EntryType::Bake,
+        key_hash,
+        source_hash: combined_source_hash,
+        gradient_hash: 0,
+        texture_version: disk.texture_version(),
+        width: BAKE_SIZE as u32,
+        height: BAKE_SIZE as u32,
+        levels: 1,
+        format: diskcache::PixelFormat::Srgb,
+        payload: data,
+    });
+}
+
+/// The per-pixel blend loop (extracted from
+/// `bake_terrain_texture` so the cache seam can skip it on a
+/// hit — the math is unchanged). Pixel row 0 = the south edge
+/// (v = 0 in the mesh UVs); each pixel blends the base texture
+/// toward its quadrant's layers by bilinearly sampled opacity.
+fn bake_blend(base: Arc<DecodedTexture>, by_quadrant: [QuadrantLayers; 4]) -> Image {
     let mut data = vec![0u8; BAKE_SIZE * BAKE_SIZE * 4];
     for py in 0..BAKE_SIZE {
         // Pixel row 0 = the south edge (v = 0 in the mesh UVs).
@@ -222,7 +376,7 @@ pub fn bake_terrain_texture(
             data[i + 3] = 255;
         }
     }
-    Some(Image::new(
+    Image::new(
         Extent3d {
             width: BAKE_SIZE as u32,
             height: BAKE_SIZE as u32,
@@ -232,7 +386,7 @@ pub fn bake_terrain_texture(
         data,
         TextureFormat::Rgba8UnormSrgb,
         bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -323,5 +477,188 @@ mod tests {
         assert_eq!(misses, vec!["textures\\nonexistent\\dirt.dds".to_string()]);
         assert!(bake_terrain_texture(&land, &mut assets, &mut cache, &mut misses).is_none());
         assert_eq!(misses.len(), 1);
+    }
+
+    // ---- Persistent disk cache (rev2 §1.1, §2.11.4): T17 ----
+
+    /// A fresh temp dir for one test (the save.rs/pause.rs
+    /// pattern: pid + name under `std::env::temp_dir()`),
+    /// cleaned first so a previous run's leftovers cannot
+    /// leak into this test.
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dovah-vtxt-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Open a test cache with a generous fake volume (100 GB
+    /// free of 200 GB total) so the free-space guard (§2.10)
+    /// never trips in tests: the test dirs live on /tmp (a
+    /// 512 MB tmpfs), whose real free space is below the
+    /// guard's 2 GB floor.
+    fn test_cache(
+        dir: std::path::PathBuf,
+        budget_bytes: u64,
+    ) -> crate::diskcache::DiskCache {
+        let cache = crate::diskcache::DiskCache::open(dir, budget_bytes);
+        cache.set_free_space_override(100 * 1024 * 1024 * 1024, 200 * 1024 * 1024 * 1024);
+        cache
+    }
+
+    /// Minimal uncompressed RGBA DDS (the convert.rs test
+    /// builder, copied — test helpers are not shared across
+    /// modules in this crate). NOTE: writes BGRA-order pixels
+    /// (its masks put R at 0x00FF0000), so the input bytes are
+    /// (B, G, R, A) — the decoder swaps back to RGBA.
+    fn make_rgba_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut dds: Vec<u8> = Vec::new();
+        dds.extend_from_slice(b"DDS ");
+        let mut header = vec![0u32; 31];
+        header[0] = 124;
+        header[1] = 0x1007;
+        header[2] = height;
+        header[3] = width;
+        header[4] = width * 4;
+        header[6] = 1;
+        header[18] = 32;
+        header[19] = 0x41;
+        header[21] = 32;
+        header[22] = 0x00FF0000;
+        header[23] = 0x0000FF00;
+        header[24] = 0x000000FF;
+        header[25] = 0xFF000000;
+        header[26] = 0x1000;
+        for word in header {
+            dds.extend_from_slice(&word.to_le_bytes());
+        }
+        dds.extend_from_slice(pixels);
+        dds
+    }
+
+    /// The T17 bake fixture: a data dir with a solid-red base
+    /// and a solid-green layer, the `LandData` for cell (5,-11)
+    /// (one layer, quadrant 0, full opacity), and the raw DDS
+    /// bytes (for the combined source hash).
+    fn bake_fixture(
+        name: &str,
+    ) -> (std::path::PathBuf, LandData, Vec<u8>, Vec<u8>) {
+        let data_dir = test_dir(name);
+        let red = make_rgba_dds(4, 4, &vec![0u8, 0, 255, 255].repeat(16));
+        let green = make_rgba_dds(4, 4, &vec![0u8, 255, 0, 255].repeat(16));
+        let base_path = data_dir.join("textures/landscape/dirt02.dds");
+        let layer_path = data_dir.join("textures/landscape/grass02.dds");
+        std::fs::create_dir_all(base_path.parent().expect("textures dir"))
+            .expect("textures dir");
+        std::fs::write(&base_path, &red).expect("base fixture");
+        std::fs::write(&layer_path, &green).expect("layer fixture");
+        let mut opacity = [0.0f32; QUADRANT_SIZE * QUADRANT_SIZE];
+        opacity.fill(1.0);
+        let land = LandData {
+            grid: (5, -11),
+            heights: [0.0; crate::land::LAND_SIZE * crate::land::LAND_SIZE],
+            colors: None,
+            normals: None,
+            base_ltex: Some(0x123),
+            base_diffuse: Some("textures/landscape/dirt02.dds".to_string()),
+            layers: vec![crate::land::LandTextureLayer {
+                ltex: 0x456,
+                quadrant: 0,
+                layer: 0,
+                opacity,
+                diffuse: Some("textures/landscape/grass02.dds".to_string()),
+            }],
+        };
+        (data_dir, land, red, green)
+    }
+
+    /// T17 (hit) `disk_cache_hit_skips_blend`: an entry
+    /// pre-populated with bytes that DIFFER from a fresh bake
+    /// (all 0xAB vs red/green) is returned by the seam —
+    /// proving the hit path skips the blend.
+    #[test]
+    fn disk_cache_hit_skips_blend() {
+        let (data_dir, land, red, green) = bake_fixture("t17-hit-data");
+        let cache = test_cache(test_dir("t17-hit-cache"), 64 * 1024 * 1024);
+        let identity = crate::diskcache::BakeIdentity::from_land(&land);
+        let key_bytes = crate::diskcache::bake_key_bytes(&identity);
+        let combined = crate::diskcache::combined_source_hash(&[
+            crate::diskcache::hash64(&red),
+            crate::diskcache::hash64(&green),
+        ]);
+        let cached_payload = vec![0xABu8; 1024 * 1024 * 4];
+        assert!(cache.write(&crate::diskcache::EntryWrite {
+            entry_type: crate::diskcache::EntryType::Bake,
+            key_hash: crate::diskcache::key_hash(&key_bytes),
+            source_hash: combined,
+            gradient_hash: 0,
+            texture_version: crate::diskcache::TEXTURE_CACHE_FORMAT_VERSION,
+            width: 1024,
+            height: 1024,
+            levels: 1,
+            format: crate::diskcache::PixelFormat::Srgb,
+            payload: &cached_payload,
+        }));
+        let mut assets = AssetProvider::new(&data_dir);
+        let mut tex_cache = HashMap::new();
+        let mut misses = Vec::new();
+        let image = bake_terrain_texture_with_cache(
+            &land,
+            &mut assets,
+            &mut tex_cache,
+            &mut misses,
+            Some(&cache),
+        )
+        .expect("hit returns an image");
+        assert_eq!(image.data.as_ref().unwrap(), &cached_payload);
+        assert_eq!(cache.stats().hits, 1);
+    }
+
+    /// T17 (miss) `disk_cache_miss_bakes_and_writes`: an empty
+    /// cache returns the fresh bake (green where the layer
+    /// covers, red where it does not), writes the entry, and
+    /// the next bake hits it with byte-identical output.
+    #[test]
+    fn disk_cache_miss_bakes_and_writes() {
+        let (data_dir, land, _red, _green) = bake_fixture("t17-miss-data");
+        let cache = test_cache(test_dir("t17-miss-cache"), 64 * 1024 * 1024);
+        let mut assets = AssetProvider::new(&data_dir);
+        let mut tex_cache = HashMap::new();
+        let mut misses = Vec::new();
+        let image = bake_terrain_texture_with_cache(
+            &land,
+            &mut assets,
+            &mut tex_cache,
+            &mut misses,
+            Some(&cache),
+        )
+        .expect("miss bakes");
+        let data = image.data.as_ref().unwrap();
+        assert_eq!(&data[0..4], &[0, 255, 0, 255], "quadrant 0 is the layer");
+        assert_eq!(
+            &data[(1023 * 1024 + 1023) * 4..][..4],
+            &[255, 0, 0, 255],
+            "quadrant 3 is the base"
+        );
+        let first_hash = crate::diskcache::hash64(data);
+        assert_eq!(cache.stats().misses, 1);
+        assert_eq!(cache.stats().writes, 1);
+        let image = bake_terrain_texture_with_cache(
+            &land,
+            &mut assets,
+            &mut tex_cache,
+            &mut misses,
+            Some(&cache),
+        )
+        .expect("second bake hits");
+        assert_eq!(
+            crate::diskcache::hash64(image.data.as_ref().unwrap()),
+            first_hash,
+            "cached bake is byte-identical to the fresh bake"
+        );
+        assert_eq!(cache.stats().hits, 1);
     }
 }

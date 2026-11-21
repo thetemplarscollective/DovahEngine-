@@ -49,13 +49,15 @@ image = "0.25"
 # primitive for the cache.
 twox-hash = "2"
 
-# Map-bake fix: the ignored real-ESM timing test measures the
-# baker's per-step THREAD CPU time (libc::clock_gettime,
-# CLOCK_THREAD_CPUTIME_ID) — wall time is meaningless on this
-# shared box (a concurrent link/render deschedules the test
-# for 10s of ms), but CPU time is the work bound. Dev-only:
-# never ships in the APK.
-[dev-dependencies]
+# Persistent disk cache: statvfs for the free-space guard
+# (diskcache.rs, rev2 §2.10 — never write if doing so would
+# leave less than max(2 GB, 10% of the volume) free). Already
+# in the lockfile (0.2.191) — no new download. Also used by the
+# ignored real-ESM timing test (libc::clock_gettime,
+# CLOCK_THREAD_CPUTIME_ID — wall time is meaningless on this
+# shared box, but CPU time is the work bound). libc is FFI
+# bindings only; it adds no binary dependency (Android links
+# it via std already).
 libc = "0.2"
 
 # M8.1: immersive fullscreen on Android needs the activity object

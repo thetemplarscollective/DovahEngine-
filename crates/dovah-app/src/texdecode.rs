@@ -65,6 +65,7 @@
 //! exercise the synchronous path.
 
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -73,6 +74,7 @@ use std::time::Instant;
 
 use crate::assets::AssetProvider;
 use crate::convert;
+use crate::diskcache;
 
 /// Identity of a decoded texture in the cache.
 ///
@@ -248,7 +250,28 @@ impl TextureWorkers {
 /// `real_material`'s branches exactly (same functions, same
 /// fallbacks): a gradient that fails to read falls back to the
 /// plain source; a missing or undecodable file yields `None`.
+/// The disk cache rides the process-wide static (rev2 §1.4) —
+/// when it is unset (the default), this is exactly today's
+/// decode path.
 fn decode_one(provider: &mut AssetProvider, key: &TextureKey) -> Option<Image> {
+    let cache = crate::diskcache::disk_cache().map(|c| &**c);
+    decode_one_with_cache(provider, key, cache)
+}
+
+/// `decode_one` with an explicit disk cache (rev2 §1.1, §2.1):
+/// between the BSA read and the convert call, look up the
+/// entry; on a hit, skip the BCn decode; on a miss, decode
+/// exactly as today and write the entry best-effort. Tests pass
+/// a temp-dir cache directly and never touch the static
+/// (rev2 §1.4); production passes the static (see `decode_one`).
+/// With `cache == None` this is byte-for-byte today's decode —
+/// the source hash is computed only when a cache is present,
+/// so the off state costs one atomic load per job (§1.4).
+fn decode_one_with_cache(
+    provider: &mut AssetProvider,
+    key: &TextureKey,
+    cache: Option<&diskcache::DiskCache>,
+) -> Option<Image> {
     match key {
         TextureKey::Color {
             diffuse,
@@ -256,27 +279,142 @@ fn decode_one(provider: &mut AssetProvider, key: &TextureKey) -> Option<Image> {
             palette_color,
             palette_alpha,
         } => {
-            provider.read_file(diffuse).and_then(|bytes| {
-                match gradient {
-                    Some(grad_path) => match provider.read_file(grad_path) {
-                        Some(grad_bytes) => {
-                            convert::dds_palette_remap_to_bevy_image(
-                                &bytes,
-                                &grad_bytes,
-                                *palette_color,
-                                *palette_alpha,
-                            )
-                        }
-                        None => convert::dds_to_bevy_image(&bytes),
-                    },
-                    None => convert::dds_to_bevy_image(&bytes),
+            // The BSA bytes are the authority (§2.1): they are
+            // always read first, and the source hash is
+            // computed from exactly these bytes.
+            let bytes = provider.read_file(diffuse)?;
+            let grad_bytes = match gradient {
+                Some(grad_path) => provider.read_file(grad_path),
+                None => None,
+            };
+            // A gradient that fails to read falls back to the
+            // plain source (today's behavior) — and the entry
+            // is neither read nor written: the lookup cannot
+            // verify a gradient hash it cannot compute, and a
+            // stored entry could never hit.
+            let gradient_failed = gradient.is_some() && grad_bytes.is_none();
+            // Hashes only exist when a cache is present (zero
+            // overhead when the cache is off).
+            let hashes = cache.map(|_| {
+                (
+                    diskcache::hash64(&bytes),
+                    grad_bytes
+                        .as_ref()
+                        .map(|b| diskcache::hash64(b))
+                        .unwrap_or(0),
+                )
+            });
+            if let (Some(cache), Some((source_hash, gradient_hash))) = (cache, hashes) {
+                if !gradient_failed {
+                    if let Some(image) =
+                        cache_lookup_texture(cache, key, source_hash, gradient_hash)
+                    {
+                        return Some(image);
+                    }
                 }
-            })
+            }
+            let image = match grad_bytes {
+                Some(grad_bytes) => convert::dds_palette_remap_to_bevy_image(
+                    &bytes,
+                    &grad_bytes,
+                    *palette_color,
+                    *palette_alpha,
+                ),
+                None => convert::dds_to_bevy_image(&bytes),
+            };
+            if let (Some(cache), Some(image), Some((source_hash, gradient_hash))) =
+                (cache, image.as_ref(), hashes)
+            {
+                if !gradient_failed {
+                    cache_store_texture(cache, key, source_hash, gradient_hash, image);
+                }
+            }
+            image
         }
-        TextureKey::Normal { path } => provider
-            .read_file(path)
-            .and_then(|bytes| convert::dds_normal_to_bevy_image(&bytes)),
+        TextureKey::Normal { path } => {
+            let bytes = provider.read_file(path)?;
+            let hashes = cache.map(|_| diskcache::hash64(&bytes));
+            if let (Some(cache), Some(source_hash)) = (cache, hashes) {
+                if let Some(image) = cache_lookup_texture(cache, key, source_hash, 0) {
+                    return Some(image);
+                }
+            }
+            let image = convert::dds_normal_to_bevy_image(&bytes);
+            if let (Some(cache), Some(image), Some(source_hash)) =
+                (cache, image.as_ref(), hashes)
+            {
+                cache_store_texture(cache, key, source_hash, 0, image);
+            }
+            image
+        }
     }
+}
+
+/// The cache-hit path (rev2 §1.2): the read returns
+/// (width, height, levels, format, data) and the `Image` is
+/// constructed through `image_from_rgba_mips` — the same
+/// function the decode path uses — so the sampler is applied
+/// fresh at construction and never goes stale.
+fn cache_lookup_texture(
+    cache: &diskcache::DiskCache,
+    key: &TextureKey,
+    source_hash: u64,
+    gradient_hash: u64,
+) -> Option<Image> {
+    let key_bytes = diskcache::texture_key_bytes(key);
+    let entry = cache.read(&diskcache::EntryExpectation {
+        entry_type: diskcache::EntryType::Texture,
+        key_hash: diskcache::key_hash(&key_bytes),
+        source_hash,
+        gradient_hash,
+    })?;
+    let format = match entry.format {
+        diskcache::PixelFormat::Srgb => TextureFormat::Rgba8UnormSrgb,
+        diskcache::PixelFormat::Linear => TextureFormat::Rgba8Unorm,
+    };
+    Some(convert::image_from_rgba_mips(
+        entry.width,
+        entry.height,
+        entry.levels,
+        entry.data,
+        format,
+    ))
+}
+
+/// The cache-write path (rev2 §2.7): best-effort, after a
+/// successful decode. The payload is the exact `Image.data`
+/// bytes the decoder produced — bit-identical by construction.
+/// Images in a format the decoders never produce are not
+/// stored (defensive: the decoders produce exactly sRGB and
+/// linear).
+fn cache_store_texture(
+    cache: &diskcache::DiskCache,
+    key: &TextureKey,
+    source_hash: u64,
+    gradient_hash: u64,
+    image: &Image,
+) {
+    let Some(data) = image.data.as_deref() else {
+        return;
+    };
+    let format = match image.texture_descriptor.format {
+        TextureFormat::Rgba8UnormSrgb => diskcache::PixelFormat::Srgb,
+        TextureFormat::Rgba8Unorm => diskcache::PixelFormat::Linear,
+        _ => return,
+    };
+    let key_bytes = diskcache::texture_key_bytes(key);
+    cache.write(&diskcache::EntryWrite {
+        entry_type: diskcache::EntryType::Texture,
+        key_hash: diskcache::key_hash(&key_bytes),
+        source_hash,
+        gradient_hash,
+        texture_version: 0,
+        width: image.width(),
+        height: image.height(),
+        levels: image.texture_descriptor.mip_level_count,
+        format,
+        payload: data,
+    });
 }
 
 /// One worker thread: open its own provider, then read + decode
@@ -1139,5 +1277,159 @@ mod tests {
         assert!(!timer.window_due(now), "fresh window is not due");
         timer.reset(now - Duration::from_secs(6));
         assert!(timer.window_due(now), "reset restarts the cadence");
+    }
+
+    // ---- Persistent disk cache (rev2 §1.1, §2.1): T16 + T9 ----
+
+    /// A fresh temp dir for one test (the save.rs/pause.rs
+    /// pattern: pid + name under `std::env::temp_dir()`),
+    /// cleaned first so a previous run's leftovers cannot
+    /// leak into this test.
+    fn test_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dovah-texdecode-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    /// Open a test cache with a generous fake volume (100 GB
+    /// free of 200 GB total) so the free-space guard (§2.10)
+    /// never trips in tests: the test dirs live on /tmp (a
+    /// 512 MB tmpfs), whose real free space is below the
+    /// guard's 2 GB floor.
+    fn test_cache(
+        dir: std::path::PathBuf,
+        budget_bytes: u64,
+    ) -> crate::diskcache::DiskCache {
+        let cache = crate::diskcache::DiskCache::open(dir, budget_bytes);
+        cache.set_free_space_override(100 * 1024 * 1024 * 1024, 200 * 1024 * 1024 * 1024);
+        cache
+    }
+
+    /// Minimal uncompressed RGBA DDS (the convert.rs test
+    /// builder, copied — test helpers are not shared across
+    /// modules in this crate). NOTE: writes BGRA-order pixels
+    /// (its masks put R at 0x00FF0000), so the input bytes are
+    /// (B, G, R, A) — the decoder swaps back to RGBA.
+    fn make_rgba_dds(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+        let mut dds: Vec<u8> = Vec::new();
+        dds.extend_from_slice(b"DDS ");
+        let mut header = vec![0u32; 31];
+        header[0] = 124;
+        header[1] = 0x1007;
+        header[2] = height;
+        header[3] = width;
+        header[4] = width * 4;
+        header[6] = 1;
+        header[18] = 32;
+        header[19] = 0x41;
+        header[21] = 32;
+        header[22] = 0x00FF0000;
+        header[23] = 0x0000FF00;
+        header[24] = 0x000000FF;
+        header[25] = 0xFF000000;
+        header[26] = 0x1000;
+        for word in header {
+            dds.extend_from_slice(&word.to_le_bytes());
+        }
+        dds.extend_from_slice(pixels);
+        dds
+    }
+
+    /// A data dir holding one loose 4x4 solid-red RGBA DDS at
+    /// `textures/landscape/dirt02.dds`, plus the DDS bytes and
+    /// the `TextureKey` that decodes it.
+    fn red_fixture(name: &str) -> (std::path::PathBuf, Vec<u8>, TextureKey) {
+        let data_dir = test_dir(name);
+        let dds = make_rgba_dds(4, 4, &vec![0u8, 0, 255, 255].repeat(16));
+        let diffuse_path = data_dir.join("textures/landscape/dirt02.dds");
+        std::fs::create_dir_all(diffuse_path.parent().expect("textures dir"))
+            .expect("textures dir");
+        std::fs::write(&diffuse_path, &dds).expect("fixture");
+        let key = TextureKey::Color {
+            diffuse: "textures/landscape/dirt02.dds".to_string(),
+            gradient: None,
+            palette_color: false,
+            palette_alpha: false,
+        };
+        (data_dir, dds, key)
+    }
+
+    /// T16 (hit) `disk_cache_hit_returns_cached_bytes`: an
+    /// entry pre-populated with bytes that DIFFER from a fresh
+    /// decode (all 0xAB vs solid red) is returned by the seam
+    /// — proving the hit path, not a re-decode.
+    #[test]
+    fn disk_cache_hit_returns_cached_bytes() {
+        let (data_dir, dds, key) = red_fixture("t16-hit-data");
+        let cache = test_cache(test_dir("t16-hit-cache"), 64 * 1024 * 1024);
+        let key_bytes = crate::diskcache::texture_key_bytes(&key);
+        let cached_payload = vec![0xABu8; 64];
+        assert!(cache.write(&crate::diskcache::EntryWrite {
+            entry_type: crate::diskcache::EntryType::Texture,
+            key_hash: crate::diskcache::key_hash(&key_bytes),
+            source_hash: crate::diskcache::hash64(&dds),
+            gradient_hash: 0,
+            texture_version: 0,
+            width: 4,
+            height: 4,
+            levels: 1,
+            format: crate::diskcache::PixelFormat::Srgb,
+            payload: &cached_payload,
+        }));
+        let mut provider = AssetProvider::new(&data_dir);
+        let image = decode_one_with_cache(&mut provider, &key, Some(&cache))
+            .expect("hit returns an image");
+        assert_eq!(image.data.as_ref().unwrap(), &cached_payload);
+        assert_eq!(cache.stats().hits, 1);
+    }
+
+    /// T16 (miss) `disk_cache_miss_decodes_and_writes`: an
+    /// empty cache returns the fresh decode (solid red), writes
+    /// the entry, and the next decode hits it.
+    #[test]
+    fn disk_cache_miss_decodes_and_writes() {
+        let (data_dir, _dds, key) = red_fixture("t16-miss-data");
+        let cache = test_cache(test_dir("t16-miss-cache"), 64 * 1024 * 1024);
+        let mut provider = AssetProvider::new(&data_dir);
+        let image = decode_one_with_cache(&mut provider, &key, Some(&cache))
+            .expect("miss decodes");
+        assert_eq!(
+            image.data.as_ref().unwrap(),
+            &vec![255u8, 0, 0, 255].repeat(16)
+        );
+        assert_eq!(cache.stats().misses, 1);
+        assert_eq!(cache.stats().writes, 1);
+        let image = decode_one_with_cache(&mut provider, &key, Some(&cache))
+            .expect("second decode hits");
+        assert_eq!(
+            image.data.as_ref().unwrap(),
+            &vec![255u8, 0, 0, 255].repeat(16)
+        );
+        assert_eq!(cache.stats().hits, 1);
+    }
+
+    /// T9 (texdecode half)
+    /// `disk_cache_write_failure_falls_back_to_decode`: the
+    /// cache root is a regular file, so every write fails —
+    /// the decode still returns the fresh image.
+    #[test]
+    fn disk_cache_write_failure_falls_back_to_decode() {
+        let (data_dir, _dds, key) = red_fixture("t9-texdecode-data");
+        let broken_dir = test_dir("t9-texdecode-broken");
+        let file_path = broken_dir.join("not-a-dir");
+        std::fs::write(&file_path, b"i am a file").expect("blocker file");
+        let cache = test_cache(file_path, 64 * 1024 * 1024);
+        let mut provider = AssetProvider::new(&data_dir);
+        let image = decode_one_with_cache(&mut provider, &key, Some(&cache))
+            .expect("decode succeeds despite broken cache");
+        assert_eq!(
+            image.data.as_ref().unwrap(),
+            &vec![255u8, 0, 0, 255].repeat(16)
+        );
+        assert_eq!(cache.stats().write_failures, 1);
     }
 }

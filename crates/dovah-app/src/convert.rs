@@ -401,6 +401,9 @@ pub fn skyrim_reflectance(specular_strength: f32) -> f32 {
 
 /// Decode a DDS file's bytes into a Bevy image with mipmaps.
 /// Returns `None` when the file is not a decodable DDS.
+///
+/// Changing this function's output requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
 pub fn dds_to_bevy_image(bytes: &[u8]) -> Option<Image> {
     let dds = dovah_dds::DdsImage::from_bytes(bytes).ok()?;
     let mut data: Vec<u8> = Vec::new();
@@ -428,6 +431,9 @@ pub fn dds_to_bevy_image(bytes: &[u8]) -> Option<Image> {
 
 /// Decode a normal-map DDS (`*_n.dds`) into a Bevy image. Two
 /// differences from the diffuse path, both load-bearing:
+///
+/// Changing this function's output requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
 ///
 /// 1. The format is linear `Rgba8Unorm`, NOT sRGB — an sRGB
 ///    decode would bend every normal toward the flat direction.
@@ -479,6 +485,9 @@ pub fn dds_normal_to_bevy_image(bytes: &[u8]) -> Option<Image> {
 /// the green channel's DirectX flip (`flip_normal_map_y`). Both
 /// channels are negated, i.e. the NIF tangent frame is 180
 /// degrees from the baker's frame. Z is unaffected (x^2).
+///
+/// Changing this function's output requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
 fn invert_normal_x(data: &mut [u8]) {
     for px in data.as_chunks_mut::<4>().0 {
         px[0] = 255 - px[0];
@@ -490,6 +499,9 @@ fn invert_normal_x(data: &mut [u8]) {
 /// `sqrt(max(0, 1 - x^2 - y^2))` — the unit-normal constraint.
 /// BC5 maps arrive with B = 0 (no Z stored); BC3 maps arrive
 /// with a stored Z this reproduces. Alpha is untouched.
+///
+/// Changing this function's output requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
 fn reconstruct_normal_z(data: &mut [u8]) {
     for px in data.as_chunks_mut::<4>().0 {
         let x = px[0] as f32 / 255.0 * 2.0 - 1.0;
@@ -518,6 +530,9 @@ fn reconstruct_normal_z(data: &mut [u8]) {
 /// rainbow slabs; under the LUT, the flame atlas's max alpha
 /// (0.702) never reaches those rows. Pure, so the remap is
 /// unit-testable without a DDS in the room.
+///
+/// Changing this function's output requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
 pub fn palette_remap_rgba8(
     src: &[u8],
     src_w: u32,
@@ -579,6 +594,9 @@ pub fn palette_remap_rgba8(
 /// smallest); a source that fails to decode returns `None`, a
 /// gradient that fails falls back to the plain source (a
 /// missing gradient must not lose the fog).
+///
+/// Changing this function's output requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
 pub fn dds_palette_remap_to_bevy_image(
     source: &[u8],
     gradient: &[u8],
@@ -629,8 +647,16 @@ pub fn dds_palette_remap_to_bevy_image(
 /// Build a Bevy image from concatenated RGBA8 mip levels (level 0
 /// first, tightly packed). Shared by `dds_to_bevy_image` and
 /// `dds_palette_remap_to_bevy_image` so the sampler rule lives in one
-/// place.
-fn image_from_rgba_mips(
+/// place. `pub(crate)` so the disk-cache read path
+/// (`texdecode::decode_one_with_cache`) constructs cache-hit
+/// images through the same function as the decode path (rev2
+/// §1.2) — the sampler is applied fresh at construction, never
+/// stored in the entry.
+///
+/// Changing this function's output (width/height/levels/format/
+/// data — NOT a sampler-only change) requires bumping
+/// `diskcache::TEXTURE_CACHE_FORMAT_VERSION` (rev2 §2.3).
+pub(crate) fn image_from_rgba_mips(
     width: u32,
     height: u32,
     levels: u32,
