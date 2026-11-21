@@ -2772,3 +2772,93 @@ constraints, and a dedicated §6 determination
 on AssetProvider index sharing. Measurements
 (A) and (B) are Dylan's phone measurements;
 (C) awaits his next launch + log.
+
+## §33 — Persistent cache implementation plan (2026-11-21 ~01:55 EST)
+
+EDI delivered the revised implementation plan:
+`docs/persistent-cache-implementation-plan-20261121.md`
+(1,152 lines, untracked, read-only — no code touched).
+**IMPLEMENTATION IS STILL NOT AUTHORIZED.** Jarvis
+verified the load-bearing claims: `LandData`
+carries no form ID field (land.rs:86 — EDI's
+bake-key correction is right); Cargo.lock holds
+twox-hash 2.1.5, blake3 1.8.7, crc32fast 1.5.5,
+libc 0.2.191 (no new downloads); `catch_unwind`
+at texdecode.rs:312; `TEXTURE_CACHE_BUDGET_MB_
+DEFAULT` :368, `mark_in_flight` :521,
+`bake_terrain_texture` vtxt.rs:164;
+`begin_spawning`'s 16-param cap comment
+(scene.rs:3781-3784, verbatim) and `spawn_chunk`
+at the cap (:4034); the AssetProvider index is
+immutable after construction (only reads outside
+`new`); `extract(&mut self)` seeks then reads
+(dovah-bsa:280-287 — the non-atomicity is the
+real sharing hazard); NO default budget number
+is set anywhere in the plan; all §3 requirements
+are addressed point by point (§2.1–2.11) with
+17 named tests (T1–T17).
+
+**HEADLINE: the design is complete against owner
+§3 — every requirement is met as specified, with
+two honest qualifications stated in the plan:**
+(a) the no-`unwrap` rule is enforceable by rule
++ review + grep, not by the compiler (no clippy
+gate in this workflow); the backstop is the
+worker's existing `catch_unwind` — a cache panic
+inside `decode_one` costs one texture, not the
+build. (b) The format-version discipline remains
+a human process even with the golden-vector
+tests — residual risk low, never zero.
+
+**TWO CORRECTIONS to the investigation's sketch:**
+palette entries need TWO source hashes (diffuse
++ gradient — a single hash would serve a stale
+remap after a gradient swap); the bake key
+CANNOT use a LAND form ID (`LandData` has none)
+— bake identity is grid + parsed layer data +
+texture source hashes.
+
+**OTHER LOAD-BEARING FINDINGS:** both
+`begin_spawning` and `spawn_chunk` are at Bevy's
+16-param cap, so the cache handle must ride a
+process-wide `OnceLock` static (following the
+`ANISOTROPY_OVERRIDE` pattern) — no new system
+parameter can reach the bake path.
+`DefaultHasher` is unusable for persistent
+hashes (per-process random keys). The A/B visual
+tolerance is zero on the deterministic desktop
+diff. The §7 sequence is 7 packages with
+acceptance checks and NO invented durations;
+the default stays OFF until a separate owner
+approval after the A/B passes.
+
+**ASSETPROVIDER INDEX SHARING (§5, owner §6):
+SAFE WITH CONDITIONS — option (B), Arc-shared
+index + per-thread File handles; NEVER a single
+Mutex around the whole provider (option A
+serializes decompression and risks a load-time
+regression).** The index is provably immutable
+after construction, so sharing it is safe by
+construction; only the per-archive file cursor
+is mutable. Saves ~72–108 MB (INFERRED from
+Order 4's estimate) and NO wall time (worker
+indexing overlaps the ESM parse). It does NOT
+fix the nrjv death, does NOT reduce startup
+wall, and must NOT ship in the same build as
+the disk cache. EDI's plain verdict: "a cleanup,
+not a fix." Confirming measurement: desktop
+peak-RSS comparison (5 providers vs 1 shared
+index) + build walls to prove no regression.
+
+**BENCHMARK METHOD (agreed after §32):**
+AndroBench was rejected by Dylan as too old;
+**CPDT Benchmark** (Play Store, updated Sep
+2024, sequential + random read/write, 0.5–16 GB
+file sizes, caching off by default) is the
+agreed method — 2 GB file, sequential read +
+random read numbers. The plan's §6.1 names the
+numbers, not the app ("the method is Dylan's
+call"), so there is no conflict. Dylan's free-
+space measurement is still owed. Crash
+classification still awaits his next launch +
+log.
