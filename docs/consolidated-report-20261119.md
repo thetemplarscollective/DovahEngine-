@@ -3082,3 +3082,166 @@ mode is silent over-consumption, not a loud miss.
 **STATUS:** rev2 delivered to Dylan for review
 (2026-11-21 ~02:13 EST). Implementation remains
 unauthorized. No code edited, no build started.
+
+## §36 — v0.4.21 run #2 verdict (log oy6r, 2026-11-21 ~03:57 EST) — nrjv death CLASSIFIED
+
+Log: `gameplay/dovahengine-startup-v0421-oy6r-
+20261121.log` (924 lines, +197.2 s run). Build
+commit fad43a0, v0.4.21, NO dovahengine.cfg →
+defaults 4096 MB / 4×. `device: Android unknown
+(unknown)` still (investigation 5 open). ESM
+920,181 records (parse 13.36 s this run);
+18 BSAs, 177,748 files. Route: inn → exterior
+(5,-11) only. Actions: 10 USE (3 doors, 4
+pickups, 3 empty), 1 menu, 1 jump, 1 attack
+(no target). No errors (0 failed NIF parses;
+2 "not in data" mesh files in the exterior,
+pre-existing). 0 render-diag lines (no config
+file). swapio STILL absent (0 occurrences —
+follow-up stands).
+
+### GATE 1 CLEARS — the nrjv death is a low-memory kill
+
+Startup exit info (+2.016 s): LMK reporting
+supported, 5 records. Converted to EST:
+- [0] 01:14:19 USER_REQUESTED (10), status 0,
+  rss 0 — [REMOVE TASK]; Dylan closed the app
+  himself.
+- [1] 01:12:37 USER_REQUESTED (10), status 0,
+  rss 0 — same. Two unlogged launches after
+  the nrjv death, both user-closed, not crashes.
+  (They fall in the window when Dylan was
+  looking at the app's Storage screen, ~01:13
+  EST — consistent with launching to check it,
+  then swiping the app away.)
+- **[2] 00:33:17 LOW_MEMORY (3), rss 522,656
+  kB — THE NRJV RUN. CONFIRMED low-memory
+  kill (lmkd).** The timestamp fits exactly
+  (nrjv log received ~00:34 EST, 219.6 s run).
+  Its rss (522,656 kB) is the highest of any
+  confirmed kill (#5: 413,920; #6: 432,752;
+  relaunch: 83,244) — consistent with the
+  run doing 5 scene transitions.
+- [3] 21:42:50 SIGNALED (2), status 9, rss 0 —
+  the mystery SIGKILL, still unexplained.
+  Dylan has not answered whether he closed the
+  app himself at 21:42.
+- [4] 18:58:44 LOW_MEMORY (3), rss 83,244 kB —
+  the relaunch death (matches §29).
+
+**Death tally is now 10 confirmed + 1 pending.**
+Of the 10: five confirmed LMKD (#3 bugreport;
+#5, #6, relaunch, nrjv by exit info); one
+Samsung AL_Kill (18:38:30); one SIGKILL, not
+lmkd, mechanism unknown (21:42:50); three
+unproven (#1, #2, #4 — rotated out of the
+exit-info window). The oy6r run itself is the
+pending one (below).
+
+**Consequence for the persistent cache:** gate 1
+(nrjv classification) is CLEARED. Remaining
+gates: (2) DevCheck benchmark, (3) free space,
+(4) rev2 review, (5) Dylan's explicit
+authorization. The classification does not by
+itself authorize anything — it removes the
+§30/§32 bar on loading-path work.
+
+### The oy6r run
+
+**Doors.** USE #1 (+52.151 s) opened inn door
+0x000e3a79 (interior door, no transition —
+correct). **USE #2 (+55.886 s) opened the
+SECRET DOOR 0x00093bcd — the first time it has
+been opened on the phone** (it was on the
+untested list; it is a swinging interior door
+to Delphine's room, so no transition is
+expected, and none fired). USE #3 (+72.623 s)
+opened inn door 0x00013419 → transition to
+Exterior (5,-11), spawn (23259.8, -44476.2,
+-8.3) yaw -0.842, feet (332.28, -0.12, 635.37)
+— outside, correct. Full phase chain fired
+(worker start +72.955 → worker done +74.493 →
+load received → spawn start → progress replaced
++74.622 → progress applied +74.660 → objects
+done +91.641 → build done +100.792).
+
+**Loading.** Inn wall 13,821 ms (stages 4,748,
+gap 9,073); exterior wall 16,961 ms (stages
+7,530, gap 9,432); **door-to-outside 28.2 s**
+(USE +72.623 → build done +100.792) — near the
+best (27.4 s, v0.4.20 run #2). 0 re-decodes,
+0 evictions. Cache at end: 444 ready, 3,726 MB
+decoded/uploaded (91% of budget).
+
+**Pickups.** Four, all completed cleanly with
+detail lines: Woodcutter's Axe (+141.766 s),
+Bucket (+143.201 s), Basket (+143.709 s),
+Basket (+144.486 s). The run continued ~53 s
+past the last pickup — the pickup-as-trigger
+hypothesis is further weakened.
+
+**FPS.** Inn windows 0–7: 12.2, 4.2 (settle
+dip), 16.2, 18.8, 17.6, 17.2, 16.9, 15.9 —
+steady ~16–19. Exterior windows 8–26: **22.9,
+22.7, 21.4, 23.3, 22.3** (strong start) then a
+steady decline: 17.5, 16.7, 19.9, 21.5, 17.5,
+18.1, 17.3, 14.7, 16.5, 13.5, 17.1, 12.6, 11.0,
+**7.9** (final window, avg 126.1 ms/frame). The
+decline tracks the major-fault growth (81,497
+at exterior entry → 275,931 at w25) — the same
+swap-thrash signature as the ad2k run.
+
+**THERMAL — new maximum, and it is in the
+spawn phase.** The hottest-zone reading peaked
+at **101.9 C at +27.782 s, during the INN
+SPAWN** (`mem: spawning 10`) — the hottest
+phone reading yet (previous max 89.6 C, nrjv,
+a gameplay reading). The whole inn spawn runs
+93.4–101.9 C (+19.6–29.8 s); the exterior
+rebuild runs 91.5–98.0 C (+76.8–80.8 s).
+Gameplay thermal is normal: 56–73 C. The
+spawn is the most CPU-intensive phase (4 decode
+workers + main-thread spawning + GPU uploads,
+cpu 2745–2918 MHz through it — no visible
+frequency drop in the samples). The exact sensor
+behind the hottest-zone reading is not
+identified in the log — report it as the
+hottest-zone reading, not as a named component.
+The exterior fps decline happened while gameplay
+thermal was 64–73 C, so the spawn-phase peak
+does NOT explain the decline. (Late-window cpu
+reads 1996 MHz vs 2918 MHz earlier — noted,
+not claimed as throttling; the data cannot
+distinguish throttling from DVFS.)
+
+**Memory at end** (w25, +196.400 s): RSS 470 MB
+(peak 1815 MB), swap 1919 MB, sys avail 1052 MB,
+sys swap free 11698/16383 MB, faults
+4,654,603/275,931, assets img 489 mesh 831 mat
+214, cache 444 ready 3726 MB decoded/uploaded
+0 evict, thermal 69.6 C, img cpu 10 MB, img gpu
+est 3797 MB = img extracted 3797 MB (identical
+— nothing released).
+
+**How the run ended: UNKNOWN.** The log ends
+abruptly at +197.218 s (a cluster diag line),
+mid-exterior, with fps at 7.9 and falling. No
+crash signal, no closing line — the engine
+writes no graceful-shutdown line either, so
+this log cannot distinguish "Dylan closed it"
+from "it died". The next launch's exit info
+names it. Do NOT count oy6r as death #11 until
+then. If it was a kill, it is the eleventh
+death and the pattern (falling fps, swap
+~1.9 GB, sys avail ~1 GB) fits the LMKD
+signature — but that is SUSPECTED, not
+confirmed.
+
+**P0 gate status after run #2:** the ordinary
+interior→exterior transition is now verified
+twice (nrjv + oy6r). Still outstanding: a
+COMPLETED Sven's-exit rebuild, the upper Trader
+door from the upper floor, render_diag=
+flame-opaque, the Order 3/P5 A/B, and the
+21:42 question (asked again in the delivery
+reply).
