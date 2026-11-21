@@ -2954,3 +2954,131 @@ CPDT both rejected as too old to install on
 Android 17; PassMark could not be found by
 Dylan). Return the revised plan only. No code
 edits, no build.
+
+## §35 — Revised plan rev2 complete + Jarvis-verified (2026-11-21 ~02:12 EST)
+
+EDI delivered the revised implementation plan
+(`docs/persistent-cache-implementation-plan-
+20261121-rev2.md`, 1,823 lines, 120,153 bytes,
+untracked). Rev1 is untouched (md5 bd7bd90b…).
+Jarvis verified the revision before delivery:
+
+**All six corrections are addressed, each in
+its own revised section:**
+
+1. **File handles (§5.2/§5.3/§5.5/§5.6).**
+   `File::try_clone` is FORBIDDEN, with the
+   Rust std doc quoted verbatim — Jarvis
+   verified the quote against doc.rust-lang.org
+   (1.9.0): "Creates a new `File` instance that
+   shares the same underlying file handle as the
+   existing `File` instance. Reads, writes, and
+   seeks will affect both `File` instances
+   simultaneously." Revised option (B): each
+   consumer opens its own `File` per archive via
+   `File::open` — 90 fds total, the SAME count
+   as today, no new cost. Option (D) `read_at`
+   stays as the documented long-term shape, not
+   the first step (bigger refactor for a saving
+   of 72 fds that are not scarce). The verdict
+   is explicitly conditional on independent
+   cursors, with falsification criteria and a
+   cursor-independence test (plus a negative
+   test proving clones DO share an offset).
+
+2. **Bake invalidation (§2.11.4, §2.3, T18).**
+   Option A picked: `TEXTURE_CACHE_FORMAT_VERSION`
+   is stored in the bake header (offset 44) and
+   verified on read alongside the separate bake
+   version. A decoder change invalidates bakes
+   automatically, with no human step. Option B
+   (requiring a bake bump per decoder change)
+   was rejected — it adds a second forgettable
+   step to the exact process that fails by
+   forgetting. T18 proves it in both directions.
+
+3. **Key serialization (§2.2, T19).** Complete
+   hand-rolled little-endian byte encoding:
+   entry-type tag (0x01 texture / 0x02 bake),
+   variant tags, length-prefixed UTF-8 normalized
+   paths, presence bytes for options, 0x00/0x01
+   booleans, `to_bits()` floats, xxhash64 seed 0
+   (seed is part of the format). T19 pins it with
+   golden byte/hash/filename literals.
+
+4. **Index initialization (§5.6).** A dedicated
+   builder thread spawned before
+   `TextureWorkers::new` (lib.rs:1011) delivers
+   an `Arc<SharedIndex>` via an index cell
+   (`Arc<(Mutex<Option<Arc<SharedIndex>>>,
+   Condvar)>` — the Mutex guards only the handoff
+   pointer, never extraction). Workers wait on the
+   cell at `worker_loop` start (free — jobs do not
+   arrive until ~19.8 s); `load_first` takes it
+   after the ESM parse (ready since ~2.4 s). The
+   BSA-indexing/ESM-parse overlap is preserved
+   exactly — zero added wall time. Failure modes
+   covered: build failure → empty index set
+   unconditionally (no hang); builder death → 30 s
+   timeout + private-provider fallback.
+
+5. **Concurrent accounting (§2.12, T20–T22).**
+   Atomic budget reservation under a
+   `Mutex<Accounting>` held only for counter ops +
+   `statvfs` (µs), never across entry I/O;
+   reservation guard with `Drop`-release so failed
+   writes leak no budget; LRU in-memory only
+   (header last-access field dropped, cold start
+   seeded from mtimes); lazy writer-driven
+   eviction decided + accounted under the lock,
+   files deleted outside it (map removal is the
+   claim — two threads cannot evict the same
+   entry); free-space check uses `effective_free =
+   statvfs_free − reserved_bytes`, so our own
+   writers' overshoot is exactly 0. Plain `Mutex`
+   over `RwLock` justified (every hit is a write).
+   Poisoning follows the existing `drain`
+   precedent — Jarvis verified the citation:
+   `texdecode.rs:238`
+   `lock().unwrap_or_else(|e| e.into_inner())`.
+
+6. **Telemetry (§3.3).** Four separated
+   quantities with exact start/stop points
+   (extract+hash around `provider.read_file` +
+   xxhash in `decode_one`; cache-read around
+   `DiskCache::read`; BCn decode around the
+   `convert.rs` calls; bake split into load vs
+   blend inside `bake_terrain_texture`). Extended
+   `disk cache:` line with exact fields.
+   Attribution rule: a warm-run saving must appear
+   in BCn decode (≈0) + bake blend (≈0);
+   extract+hash explicitly does NOT go away on
+   warm runs; a faster warm run that cannot
+   attribute its saving is not accepted. Reused vs
+   new instrumentation distinguished; no existing
+   log line changes format.
+
+**Also verified:** §6.1 names DevCheck as the
+agreed benchmark method (AndroBench and CPDT
+rejected as too old for Android 17; PassMark not
+named as the method); §0 restates the five gates
+unchanged; disk cache disabled by default;
+AssetProvider sharing stays a separate change,
+build, and A/B test. Two behavior changes from
+rev1 are flagged in the revision note: header
+last-access field dropped (LRU in-memory only)
+and header palette-flag fields dropped (subsumed
+by key-hash verification). Tests T18–T22 all
+present in §2.13; §7 packages updated for rev2.
+
+**EDI's judgment (most consequential change):**
+correction 5, the concurrent accounting — rev1
+had no concurrency design at all, and a
+four-worker cache with check-then-write
+accounting would have blown its budget on the
+first busy build and raced evictions. Its failure
+mode is silent over-consumption, not a loud miss.
+
+**STATUS:** rev2 delivered to Dylan for review
+(2026-11-21 ~02:13 EST). Implementation remains
+unauthorized. No code edited, no build started.
