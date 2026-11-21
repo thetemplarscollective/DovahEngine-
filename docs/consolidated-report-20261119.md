@@ -1932,3 +1932,83 @@ and actual phone measurements.
 - P5: the A/B (Order 3) — already briefed; the residency
   estimates need v0.4.21's P1/P4 counters, so the v0.4.20
   runs record what's available now.
+
+## 25. Priority 3 complete — GPU residency (EDI, 2026-11-20 ~19:36 EST)
+
+Report: `docs/gpu-residency-investigation-20261120.md`
+(583 lines, read-only — no code edits, no builds, no
+renders; base HEAD 9a4a8a3). Jarvis re-verified the two
+decision-changing claims before accepting it: (a) the
+eviction/replacement order in scene.rs (evict_at_boundary
+at :3806, new SpawnProgress at :3943 — eviction runs
+FIRST); (b) Bevy's render_asset.rs:331-335 (the extraction
+step IGNORES `AssetEvent::Removed` — "An asset is only
+removed from RenderAssets<T> when its last handle is
+dropped (AssetEvent::Unused)").
+
+**Headline findings (all CONFIRMED from code):**
+1. **The old scene's GPU resources survive the despawn.**
+   `door_transition` drops only entity handles. Mesh/
+   material handles live in `SpawnProgress`, replaced only
+   by the next scene's `begin_spawning` (deferred). Only
+   entity-only assets (terrain, water, dome, arrows,
+   capsules) die ~1 frame after despawn.
+2. **Boundary eviction cannot free old-scene GPU textures
+   at the boundary.** It runs at scene.rs:3806, BEFORE the
+   `SpawnProgress` replacement — old materials still hold
+   image handles, so dropping the cache's handle frees
+   nothing. GPU release waits for the replacement, during
+   the new build. **Old and new GPU resources overlap BY
+   CONSTRUCTION — this answers Order 6's overlap question
+   from code; Order 6's instrumentation measures it on the
+   phone.**
+3. **`meshes.remove` does NOT free merged sub-mesh GPU
+   buffers — the merge doc is wrong.** Bevy's render world
+   ignores `AssetEvent::Removed` for unloading (only
+   `Unused` unloads). `mesh_cache` still holds the handles,
+   so merged meshes AND their source sub-meshes both occupy
+   GPU memory for the whole scene (inn: ≥108 sub-meshes'
+   vertex data duplicated, in practice more).
+4. **Mesh GPU memory frees at slab granularity, not per
+   mesh.** Bevy 0.20 stores mesh data in shared slab buffers
+   (1 MiB min, 512 MiB max, 1.5× growth); a slab buffer is
+   destroyed only when the slab is completely empty.
+   Partially-empty slabs retain full buffers across
+   transitions.
+5. **Destroyed resources' memory returns to the OS only at
+   block granularity.** gpu-allocator frees the block's
+   `VkDeviceMemory` only when the block empties AND is
+   dedicated or not the last general block; the last general
+   block per memory type is retained even when empty.
+
+Also in the report: a complete 20-owner handle inventory
+with creation/release for each; the 8-step transition
+timeline (handle drop → GPU destroy lags ~1 frame); the
+full Unused→destroy chain traced for textures AND meshes
+with every hop cited; permanent residents quantified
+(~21 MB GPU: map 10.9, HUD ≤3.5, item target 1.2, doll
+target 1.5 unused, dialogue ≤3.5); 8 ruled-out claims
+(incl. the doll — `spawn_doll` has zero call sites; the
+Ruffle HUD texture is outside Bevy's asset system
+entirely); 8 unknowns with closing measurements; 5
+probe/test specs (incl. a unit test locking in the
+Removed-vs-Unused behavior and a desktop probe for the
+merged-mesh trap).
+
+**Recommendations (NOT implemented — flagged for the
+builders):** (a) drop merged sub-mesh handles from
+`mesh_cache` at Finish (small, verifiable by Probe 2);
+(b) reconsider eviction timing (a second eviction pass
+after the SpawnProgress replacement). **No phone
+measurements exist for any GPU figure here — the ~3.7 GB
+GPU total remains INFERRED; Priority 2 (bugreport
+GPU/KGSL) and Priority 4 (mesh accounting) are the
+closing measurements.**
+
+**Cortana's commits landed during this window:**
+`058b789` Order 6 transition-peak instrumentation (lib.rs
++134, scene.rs +78) and `9a4a8a3` P1 relabels (scene.rs +
+texdecode.rs; "MB decoded/uploaded" and "evicted
+decoded-byte accounting MB" now live in the log lines).
+Order 8 logging still pending from her; Ultron still on
+Orders 2/5/7.
