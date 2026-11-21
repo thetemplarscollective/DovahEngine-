@@ -2515,3 +2515,65 @@ upper floor; `render_diag=flame-opaque` (no config
 file this run, 0 render-diag lines); the Order 3/P5
 A/B; the P2 bug report during a long session; this
 run's exit info (next launch).
+
+## §30 — GPT review of the v0.4.21 run #1 log (2026-11-21 ~01:09 EST)
+
+GPT inspected `dovahengine-startup.log` (nrjv). All four
+confirmations AGREE with §29: (1) Trader ground-floor
+exit targeting works (USE 0x000133e9 → Exterior
+(5,-12), spawn matches the XTEL destination); (2) the
+21:42:50 exit record is SIGNALED, status 9, explicitly
+not LOW_MEMORY; (3) three earlier exits in this
+startup's history are classified LOW_MEMORY; (4) the
+final Sven's exit selects the correct Riverwood
+destination, but the log ends during the exterior
+loading worker.
+
+**DIAGNOSTIC DISTINCTION (GPT, Jarvis-verified):**
+the final transition reaches despawn start → despawn
+queued → worker start, and NOTHING further — zero
+"worker done" lines after the final worker start, no
+load received, no progress replacement, no spawning,
+no objects done. **This death occurred before the new
+exterior scene reached main-thread spawning or GPU
+asset upload.** Do NOT attribute this particular
+failure to the new scene's GPU upload peak without
+further evidence. The investigation narrows to
+worker-side loading/decoding allocations and system
+memory pressure. (The OLD scene's GPU resources were
+still resident — img gpu est 4,101 MB at the last mem
+line — but the NEW scene had uploaded nothing.)
+
+**THERMAL CORRECTION (Jarvis owns this):** the 89.6 C
+reading is at **+191.988s** (mem window 13); the
+exterior (5,-12) build done was **+186.334s**. The
+reading is ~5.7 s AFTER that build completed — after
+the Trader→exterior transition, during the early
+exterior scene — NOT during the final Sven's-exit
+rebuild. §29's wording "during the exterior (5,-12)
+build" is imprecise, and the reply's "during the
+exterior rebuild" was ambiguous. Corrected here;
+keep the timestamps separate. (The 89.6 C value
+itself is real — it is the hottest phone reading so
+far — it just belongs to the earlier transition.)
+
+**MEMORY EVIDENCE AT THE FINAL TRANSITION**
+(despawn-start phase line, +218.895s): RSS 482 MB,
+swap 1,693 MB, sys avail 916 MB, sys swap free
+12,815 MB, cache 4,087/4,096 MB, thermal 69.5 C.
+Upload-mirror figures from the mem: lines: img gpu
+est 4,101 MB (w15/w16), img cpu 15 MB at w16 (21 MB
+at w13 — GPT's "21 MB" is the w13 sample; both are
+small, the point stands), mesh gpu 2 MB live. The
+cache accounting value is not a measurement of
+physical GPU allocation.
+
+**NEXT ACTION (GPT, accepted):** wait for the next
+startup's ApplicationExitInfo record for the final
+death. Capture the complete new startup log and
+classify the exit before changing memory
+architecture. **Do not change cache budget, asset
+resolution, eviction behaviour, mesh content, or
+visual quality before this classification.** Keep the
+upper Trader door test separate from the now-
+confirmed ground-floor fix.
