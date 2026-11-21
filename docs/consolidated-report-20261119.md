@@ -3245,3 +3245,41 @@ door from the upper floor, render_diag=
 flame-opaque, the Order 3/P5 A/B, and the
 21:42 question (asked again in the delivery
 reply).
+
+## §37 — DevCheck dropped (Dylan, 2026-11-21 ~04:21 EST)
+
+Dylan: "Move past the devcheck thing."
+
+The benchmark-app route is over. Four apps in
+sequence: AndroBench (too old), CPDT (would not
+install on Android 17), PassMark (not findable
+in his Play Store), DevCheck (recommended
+~01:58 EST, never installed — Dylan has now
+closed the line). No more benchmark-app asks.
+
+**Consequence for the gates.** Gate 2 (the S25
+Ultra storage benchmark) can no longer be met
+by the agreed method. Rev2 §6.1 names DevCheck
+as that method — that section is now stale;
+it needs updating if the plan is ever revised
+again. The gate itself is Dylan's to waive or
+keep; the recommendation recorded here is to
+waive it, because the cache A/B (cold vs warm
+on the phone, behind the OFF-by-default toggle)
+measures the actual outcome the benchmark was
+only a proxy for — whether warm cache reads
+actually speed up scene builds on the phone.
+A spec-sheet figure (S25 Ultra ships UFS 4.0,
+rated ~4,200 MB/s sequential read) is supporting
+context, NOT a phone measurement, and must not
+be presented as one.
+
+**Gate 3 (free space) is unaffected** — it needs
+no app: Settings → Storage gives the number
+directly. It still sizes the cache budget, and
+the 2 GB / 10% free-space guard still stands.
+
+Gate 1 (nrjv classification) cleared by §36.
+Gates 4 (rev2 review) and 5 (explicit
+authorization) unchanged. Nothing built, no
+code touched.
