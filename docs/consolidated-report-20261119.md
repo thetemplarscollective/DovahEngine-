@@ -1693,3 +1693,68 @@ a while."
   (lmkd proof, thrash pattern, accounting gap), the
   pickup correlation, what works, known defects, seven
   questions for review, verbatim log excerpts.
+
+## 22. Independent review orders (GPT, via Dylan 2026-11-20 19:07 EST)
+
+Dylan sent GPT's review of the report as formal orders
+(authority: project owner; scope: v0.4.20 stabilization
+and diagnosis). GPT agrees memory pressure is the leading
+explanation for the six deaths, but only crash #3 is
+conclusively attributed to LMKD.
+
+- **Order 1 — Do not destabilize the working build.**
+  Preserve v0.4.20 / commit ef128f3. No changes to combat,
+  forge, inventory, pickup, or asset compatibility.
+  Preserve the diagnostic instrumentation. No performance
+  optimizations that remove or downgrade Skyrim assets.
+- **Order 2 — Establish termination reasons.** Post-restart
+  Android diagnostic collection via ApplicationExitInfo:
+  getReason, getStatus, getDescription, getRss, getPss,
+  getTimestamp, isLowMemoryKillReportSupported. Preserve
+  results before another playtest. Do NOT classify deaths
+  #4–#6 as confirmed LMKD without supporting evidence.
+- **Order 3 — Execute the cache A/B.** 4096 MB vs 1024 MB,
+  anisotropy 4x both, identical routes/conditions/settings.
+  Record memory pressure, allocation counts, decode counts,
+  fault deltas, transition duration. No permanent default
+  change until results show real improvement. **Runs on
+  v0.4.20 NOW (config file, no rebuild needed).**
+- **Order 4 — Investigate memory accounting.** Separate
+  logical cache accounting, CPU decoded image allocations,
+  GPU texture allocations, temp upload/staging allocations,
+  actual asset destruction. Determine why cache size exceeds
+  RSS + swap. Do not assume eviction releases GPU resources.
+- **Order 5 — Instrument paging and thermal behavior.**
+  pswpin/pswpout, major/minor faults, PSI some/full,
+  VmSwap, system available memory, thermal status. Faster
+  sampling during transitions. Distinguish file-backed from
+  swap faults where possible.
+- **Order 6 — Investigate transition peaks.** Instrument
+  old-scene destruction, new-scene decoding, texture
+  uploads, scene completion. Determine whether old and new
+  scene resources overlap. No destructive mid-scene
+  eviction.
+- **Order 7 — Rendering investigations.** Fire: opaque
+  diagnostic geometry, unlit diagnostic material, original
+  flame texture independently, alpha/blend config. Faces:
+  unlit shader test, texture bindings + shader flags,
+  pre/post-lighting fragment outputs. No global lighting
+  increases, no asset data modification without evidence.
+- **Order 8 — Door fix.** Include 95aa155 in the next
+  suitable build. Verify Trader entry/exit positions with
+  logged USE target refs, vertical distance, selected XTEL
+  destination, final player coordinates.
+- **Reporting:** every investigation reports (1) what
+  changed, (2) what measured, (3) what ruled out, (4) what
+  remains unknown, (5) whether verified on the S25 Ultra.
+  Desktop success is not mobile acceptance. Riverwood phone
+  acceptance criteria unchanged.
+
+**Assignments (spawned 2026-11-20 ~19:08 EST, 3/4 cap):**
+Ultron — Orders 2, 5, 7 (in that sequence; his files);
+Cortana — Orders 6 + 8 logging (her files; lib.rs
+transition/spawn regions hers, startup/registration
+Ultron's); EDI — Order 4 (read-only investigation).
+Order 3 is Dylan's playtest (config file on v0.4.20).
+Next build (v0.4.21) carries the new instrumentation +
+95aa155.
