@@ -1867,3 +1867,68 @@ to 586a854 (§22 docs commit) during her work — code findings
 unaffected. She also noted Cortana's uncommitted Order 6 work
 (229 lines in lib.rs/scene.rs/startup_log.rs) in the tree and
 re-verified every line citation against the current tree.
+
+## 24. Order 4 follow-up (GPT, via Dylan 2026-11-20 19:26 EST)
+
+EDI's Order 4 investigation is ACCEPTED. The follow-up
+sets five priorities + restrictions. All findings must
+distinguish code-confirmed behavior, inferred allocation,
+and actual phone measurements.
+
+- **Priority 1 — Correct misleading instrumentation.**
+  Rename "MB held" → "MB decoded/uploaded"; "evictions
+  freed MB" → "evicted decoded-byte accounting MB". Do
+  not claim CPU or GPU memory was freed based on these
+  counters. ADD: CPU-resident image bytes, pending upload
+  bytes, pending image count, pending mesh count,
+  cumulative uploaded texture payload, cumulative uploaded
+  mesh payload.
+- **Priority 2 — Investigate GPU memory.** BEFORE raw
+  Vulkan instrumentation, obtain a full Android bug report
+  during a LONG DovahEngine session. Investigate: GPU
+  memory reporting, KGSL allocation reporting (if exposed),
+  DMA-BUF accounting, process GPU memory accounting,
+  system MemAvailable changes. Evaluate VK_EXT_memory_budget
+  via an appropriate Vulkan integration if device reporting
+  is insufficient. Do NOT assume decoded texture bytes equal
+  physical GPU allocation bytes.
+- **Priority 3 — GPU residency.** Document all texture and
+  mesh handle owners. Determine which resources survive:
+  interior despawn, exterior loading, interior-to-interior
+  transitions, cache eviction, final scene shutdown. Verify
+  dropping the last strong handle causes the corresponding
+  Bevy render resource to disappear. Distinguish resource
+  destruction from allocator memory returning to Android.
+- **Priority 4 — Mesh accounting.** Add mesh GPU payload
+  estimates using the existing Bevy mesh byte-length logic
+  (GpuMesh::byte_len). Report vertex buffers, index buffers
+  and other mesh allocations separately from textures.
+- **Priority 5 — Controlled A/B.** Proceed with the approved
+  4096 vs 1024 MB cache experiment. Record: actual eviction
+  counts, texture/mesh residency estimates, transition
+  durations, system available memory, process RSS and swap,
+  PSI and page faults, FPS and frame-time degradation. Do
+  not change anisotropy or asset fidelity.
+- **Restrictions:** no combat or forge work; no asset
+  removal, reduced texture resolution, mesh simplification,
+  or visual downgrades; no destructive mid-scene eviction;
+  no permanent cache-budget change until the experiment
+  demonstrates an improvement.
+
+**Assignments (2026-11-20 ~19:26 EST, 3/4 cap):**
+- P1 split: Cortana — cache-snapshot + eviction-line
+  relabels (her files; follow-up sent to her running
+  agent, submission pending). Ultron — mem: line relabel
+  + all six new counters (folded into his Order 5 work;
+  follow-up sent, submission pending).
+- P4: Ultron — mesh byte accounting in the mem: line
+  (same follow-up).
+- P3: EDI respawned (read-only investigation; report
+  `docs/gpu-residency-investigation-20261120.md` owed).
+- P2: Dylan's part — a bug report during a LONG session
+  (same procedure as the 14:11 one; the GPU/KGSL/dma-buf
+  sections are what GPT wants). VK_EXT_memory_budget is a
+  later evaluation, not current work.
+- P5: the A/B (Order 3) — already briefed; the residency
+  estimates need v0.4.21's P1/P4 counters, so the v0.4.20
+  runs record what's available now.
