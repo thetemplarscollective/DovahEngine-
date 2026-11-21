@@ -3794,19 +3794,20 @@ pub fn begin_spawning(
     ));
     // Fix 1 (Phase 2): evict at the scene boundary — the old
     // scene's entities were despawned at the door transition
-    // (lib.rs), so eviction actually reclaims memory here, and
-    // the new build has not started, so no deferred object
-    // waits on any key. First scene: the cache is empty, this
-    // is a no-op. (Lifetime safety: see
-    // `TextureCache::evict_at_boundary` — Bevy refcounting is
-    // the floor, the boundary timing is the rest.)
+    // (lib.rs), and the new build has not started, so no
+    // deferred object waits on any key. First scene: the cache
+    // is empty, this is a no-op. (Order 4: the MB figure below
+    // is decoded-byte ACCOUNTING, not freed memory — the
+    // decoded Vecs left CPU RAM at extraction, and whether the
+    // GPU texture drops depends on Bevy refcounting; see
+    // `TextureCache::evict_at_boundary`.)
     if let Some(mut cache) = tex_cache {
         let before = cache.stats();
         cache.evict_at_boundary();
         let after = cache.stats();
         if after.evictions != before.evictions {
             crate::startup_log::log(&format!(
-                "texture cache: boundary eviction freed {} MB ({} entries); {} ready, {} MB held (budget {} MB)",
+                "texture cache: boundary eviction: {} evicted decoded-byte accounting MB ({} entries); {} ready, {} MB decoded/uploaded (budget {} MB)",
                 (after.evicted_bytes - before.evicted_bytes) / (1024 * 1024),
                 after.evictions - before.evictions,
                 after.ready,
@@ -4549,7 +4550,7 @@ pub(crate) fn spawn_chunk(
         if let Some(cache) = tex_cache.as_ref() {
             let stats = cache.stats();
             crate::startup_log::log(&format!(
-                "texture cache: {} ready textures, {} MB held, {} evictions ({} MB freed), {} distinct / {} jobs / {} re-decodes, {} hits / {} misses",
+                "texture cache: {} ready textures, {} MB decoded/uploaded, {} evictions ({} evicted decoded-byte accounting MB), {} distinct / {} jobs / {} re-decodes, {} hits / {} misses",
                 stats.ready,
                 stats.bytes / (1024 * 1024),
                 stats.evictions,

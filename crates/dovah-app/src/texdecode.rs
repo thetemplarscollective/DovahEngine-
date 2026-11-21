@@ -408,10 +408,15 @@ impl CacheStats {
     /// snapshots the same way they read the build-done line).
     /// The caller adds its own prefix (`texture cache: ` at
     /// build-done, `texture cache snapshot: window N: ` for
-    /// the periodic line).
+    /// the periodic line). The "decoded/uploaded" wording is
+    /// deliberate (Order 4 follow-up): the MB figure is
+    /// historical decoded bytes, not current RAM — the CPU Vec
+    /// is freed at extraction — and eviction frees no CPU
+    /// memory, so neither counter may claim memory held or
+    /// freed.
     pub fn summary(&self) -> String {
         format!(
-            "{} ready textures, {} MB held, {} evictions ({} MB freed), {} distinct / {} jobs / {} re-decodes, {} hits / {} misses",
+            "{} ready textures, {} MB decoded/uploaded, {} evictions ({} evicted decoded-byte accounting MB), {} distinct / {} jobs / {} re-decodes, {} hits / {} misses",
             self.ready,
             self.bytes / (1024 * 1024),
             self.evictions,
@@ -1115,7 +1120,7 @@ mod tests {
         };
         assert_eq!(
             stats.summary(),
-            "188 ready textures, 3726 MB held, 2 evictions (150 MB freed), 259 distinct / 260 jobs / 1 re-decodes, 41 hits / 260 misses"
+            "188 ready textures, 3726 MB decoded/uploaded, 2 evictions (150 evicted decoded-byte accounting MB), 259 distinct / 260 jobs / 1 re-decodes, 41 hits / 260 misses"
         );
     }
 
