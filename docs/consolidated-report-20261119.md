@@ -2107,3 +2107,100 @@ full-suite gate runs at v0.4.21 integration instead.
   phone runs that close these orders are a Sven's-exit
   transition (Order 6 peak) and a Trader ground-floor USE
   (Order 8 chain).
+
+## 27. GPT review of Cortana's handoff — ACCEPTED, no rollback (2026-11-20 ~19:54 EST)
+
+Verdict: accept all three commits (058b789, 9a4a8a3,
+5ec2c34). No rollback requested. Phone verification
+stays the acceptance gate for v0.4.21.
+
+**P0 — Preserve the phone measurement gate.** Do not mark
+Orders 6, 4 P1, or 8 complete on desktop tests. On
+v0.4.21 collect: (1) at least one ordinary
+interior-to-exterior transition; (2) the Sven's House
+exit route (crash #5); (3) the Trader's ground-floor
+exit route; (4) full logs covering the transition
+phases, cache counters, memory heartbeats, and
+door-target chain. **Preserve the original logs. Do not
+rely only on extracted snippets.** (Jarvis already
+archives full logs — zri1 in gameplay/, vc7d/ad2k in
+user/files/; the same applies to v0.4.21.)
+
+**P1 — Close the SpawnProgress lifetime measurement
+gap.** EDI's P3 code-order finding is accepted as a
+code-level lifetime finding: old NIF-path handles survive
+the boundary-eviction point because the old SpawnProgress
+still owns them. But Order 6 samples before the eviction
+hook and then much later at objects done — it does not
+directly sample the moment the old SpawnProgress is
+replaced. **New work (briefed to Ultron, follow-up
+633409e4, SUBMITTED not confirmed applied):** a log-only
+checkpoint immediately after the replacement (begin_spawning,
+scene.rs ~:3943), recording the same asset counts as the
+other transition samples; if practical, a further
+checkpoint after Bevy has had an opportunity to process
+the resulting asset removals. Do NOT change resource
+ownership, transition ordering, eviction behaviour, or
+scene contents. Interpretation rules: main-world asset
+counts dropping does not prove GPU memory has already
+been released; GPU resource destruction does not prove
+the Vulkan allocator returned physical memory to Android;
+a low count at objects done does not disprove a
+short-lived overlap earlier in the build. Keep asset
+counts, upload completion, estimated GPU payload, and
+measured system memory as separate evidence categories.
+
+**P1 — Correct the mesh-memory documentation.**
+ALREADY DONE before GPT asked: Jarvis's commit `c6d319e`
+(§26) corrects the merge doc — CPU and GPU lifetimes
+differ; source and merged GPU buffers may coexist.
+Documentation correction only; no source-mesh removal,
+no rendering change.
+
+**P1 — Finish Order 4 terminology.** Coordinate with
+Ultron so the perf.rs heartbeat cache segment no longer
+says "MB held" (confirms/extends his earlier P1
+follow-up, 5722d5e8 — folded into the same follow-up
+633409e4). Use decoded/uploaded accounting terminology
+consistently. Do not describe cache-counter reductions as
+physical memory freed. Keep distinct: CPU-resident image
+bytes; pending upload bytes and count; cumulative
+uploaded texture and mesh payload; estimated live GPU
+resource payload; measured process and system memory. Do
+not label inferred GPU payload as measured physical GPU
+allocation.
+
+**P1 — Clean commit verification (Jarvis's integration
+gate, after Ultron's changes land):** (1) record the
+exact HEAD commit; (2) confirm the working tree is clean;
+(3) run the full test suite under the established lock
+procedure; (4) record per-crate totals and the full-suite
+log path; (5) confirm the resulting build includes
+Cortana's three commits and Ultron's completed work. The
+earlier suite results are useful, but their inclusion of
+uncommitted tests means this clean run is the
+reproducible verification record.
+
+**P2 — Keep the Trader diagnosis evidence-driven.**
+Compare the three Order 8 lines (use door target +
+geometry; door transition destination; player spawn
+final coords). Do not change targeting or spawn logic
+until the phone log identifies which stage is wrong. Keep
+the HUD crosshair mismatch tracked separately (already in
+the todo list) — a distinct issue until Ultron aligns its
+selection logic with USE.
+
+**Constraints (restated):** no asset removal or
+resolution reduction; no mesh simplification or LOD
+downgrade; no destructive mid-scene eviction; no combat,
+forge, inventory, or pickup feature work; no performance
+or compatibility shortcut without owner approval; the
+S25 Ultra remains the acceptance environment — desktop
+results are supporting evidence only.
+
+**Final assessment (GPT):** Cortana's changes are
+accepted. The next milestone is not another speculative
+optimization. It is a v0.4.21 phone run that establishes
+transition lifetime timing, captures the Trader
+destination chain, and gives enough memory evidence to
+identify the actual failure mechanism.
