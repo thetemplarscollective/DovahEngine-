@@ -3352,3 +3352,49 @@ in her files (texdecode.rs `decode_one` seam,
 vtxt.rs bake). Spawned 2026-11-21 ~07:29 EST.
 EDI's role is done (research-only); Ultron is
 not on this line.
+
+## §40 — Free space supplied: 27 GB (Dylan, 2026-11-21 ~07:32 EST)
+
+Gate 3 is SUPPLIED: **27 GB free** on the S25
+Ultra (Settings → Storage). All five gates are
+now resolved (1 cleared, 2 waived, 3 supplied,
+4 discharged, 5 granted).
+
+**The budget math — and a problem with the
+guard.** The Riverwood route needs ~4.15 GB of
+cache (textures ~4.1 GB measured + bakes
+~36 MB per exterior build). Against 27 GB free,
+the cache itself fits comfortably. But the
+mandatory free-space guard (owner §2B, rev2
+§2.12) reads: never write if doing so would
+leave less than 2 GB free, **or less than 10%
+of the volume free, whichever is greater**
+— `effective_free − size ≥ max(2 GB, 10% of
+volume)`. The binding constraint is the guard,
+not the cache size, and it depends on Dylan's
+TOTAL storage, which is not yet known:
+- **256 GB total:** 10% = 25.6 GB must remain
+  free. Writable headroom = 27 − 25.6 =
+  **1.4 GB** — the cache would stop growing at
+  ~1.4 GB, well short of Riverwood's ~4.15 GB.
+  The A/B would test a PARTIAL cache.
+- **512 GB total:** 10% = 51.2 GB — already
+  above the 27 GB free. The guard trips on the
+  first write; the cache would NEVER write.
+  Same for 1 TB (10% = 102.4 GB).
+- **2 GB floor alone (no percentage):**
+  27 − 2 = 25 GB writable — the cache fits
+  six times over.
+
+The guard as written may therefore block or
+neuter the cache on this phone. That is the
+owner's rule to revise or keep — it came from
+his §32 orders ("10% free", which rev2 read as
+10% of the volume). Jarvis asked Dylan for the
+total storage (same Settings screen) and flagged
+the consequence; the guard revision, if any, is
+his call. Cortana was NOT told to change the
+guard — packages 1–6 implement rev2 as written;
+a guard change is a plan revision, not a builder
+decision. The number was passed to her for the
+handoff record only.
