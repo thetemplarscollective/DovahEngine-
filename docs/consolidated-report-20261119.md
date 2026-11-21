@@ -3307,3 +3307,48 @@ question; the A/B answers it directly.
 Waiving gate 2 does NOT authorize
 implementation. Three gates remain. Nothing
 built, no code touched.
+
+## §39 — Implementation AUTHORIZED (Dylan, 2026-11-21 ~07:28 EST)
+
+Dylan: "Go ahead."
+
+**Gate status — all five resolved:**
+1. nrjv classification — CLEARED (§36,
+   confirmed low-memory kill).
+2. Storage benchmark — WAIVED (§38).
+3. Free space — DEFERRED to A/B time. Not
+   supplied yet. The budget is a runtime config
+   value (rev2 sets NO default budget number),
+   and the 2 GB / 10% free-space guard is in the
+   design — so the free-space number is needed
+   to SIZE the budget before the A/B runs, not
+   to write the code. It is still owed before
+   any A/B.
+4. Rev2 review — DISCHARGED by the go-ahead.
+   The plan was delivered twice (02:13 and
+   02:23 EST); Dylan's "go ahead" after two
+   deliveries, answering a message that named
+   the review as a remaining gate, is acceptance
+   of the plan as the implementation basis.
+5. Explicit authorization — GRANTED by this
+   message.
+
+**Scope of the authorization:** implementation
+per rev2's §7 sequence (7 packages), OFF by
+default behind the config toggle. All §32
+prohibitions stand: no resolution/mesh/lighting/
+LOD changes, no KTX2/UASTC, no change to the
+4 GiB runtime budget, no GPU residency/eviction
+changes. AssetProvider index sharing is a
+SEPARATE change/build/A/B — NOT part of this
+implementation. **The A/B build is NOT
+authorized by this message** — §32 requires
+separate owner approval for the A/B test.
+Implementation first, verify, then return to
+Dylan for the A/B build approval.
+
+**Builder:** Cortana (slot 02) — the cache sits
+in her files (texdecode.rs `decode_one` seam,
+vtxt.rs bake). Spawned 2026-11-21 ~07:29 EST.
+EDI's role is done (research-only); Ultron is
+not on this line.
