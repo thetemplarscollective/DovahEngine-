@@ -69,6 +69,7 @@ use bevy::render::render_resource::TextureFormat;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -258,6 +259,71 @@ fn decode_one(provider: &mut AssetProvider, key: &TextureKey) -> Option<Image> {
     decode_one_with_cache(provider, key, cache)
 }
 
+// ---------------------------------------------------------------------------
+// §3.3 decode-phase timers (package 6)
+// ---------------------------------------------------------------------------
+
+/// The three worker decode-phase timers (§3.3, quantities
+/// 1–3): source extraction + hash, cache read, BCn decode — in
+/// microseconds, accumulated across all worker threads (and the
+/// sync-fallback path — `decode_one` is the same function
+/// there). A process-wide static, like the disk-cache handle
+/// itself (§1.4): `begin_spawning` is at Bevy's 16-param cap
+/// and does not take `Res<TextureWorkers>`, so the pool cannot
+/// carry the reset point — the static is the only wiring that
+/// reaches both the workers and the build-start reset. (The
+/// plan's §3.3 sketches the counters "in the worker pool"; the
+/// cap forces this shape — see the handoff.) Reset at build
+/// start (`begin_spawning`), snapshotted at build-done (the
+/// `disk cache:` line). `Relaxed` ordering: these are monotonic
+/// counters, never used to synchronize anything.
+struct DecodeTimers {
+    extract_hash_us: AtomicU64,
+    cache_read_us: AtomicU64,
+    bcn_decode_us: AtomicU64,
+}
+
+static DECODE_TIMERS: DecodeTimers = DecodeTimers {
+    extract_hash_us: AtomicU64::new(0),
+    cache_read_us: AtomicU64::new(0),
+    bcn_decode_us: AtomicU64::new(0),
+};
+
+/// Reset all three timers to zero (build start).
+pub fn reset_decode_timers() {
+    DECODE_TIMERS.extract_hash_us.store(0, Ordering::Relaxed);
+    DECODE_TIMERS.cache_read_us.store(0, Ordering::Relaxed);
+    DECODE_TIMERS.bcn_decode_us.store(0, Ordering::Relaxed);
+}
+
+/// Snapshot the three timers (build-done): (extract+hash,
+/// cache read, BCn decode) in microseconds.
+pub fn decode_timers_snapshot() -> (u64, u64, u64) {
+    (
+        DECODE_TIMERS.extract_hash_us.load(Ordering::Relaxed),
+        DECODE_TIMERS.cache_read_us.load(Ordering::Relaxed),
+        DECODE_TIMERS.bcn_decode_us.load(Ordering::Relaxed),
+    )
+}
+
+fn add_extract_hash_us(us: u64) {
+    DECODE_TIMERS
+        .extract_hash_us
+        .fetch_add(us, Ordering::Relaxed);
+}
+
+fn add_cache_read_us(us: u64) {
+    DECODE_TIMERS
+        .cache_read_us
+        .fetch_add(us, Ordering::Relaxed);
+}
+
+fn add_bcn_decode_us(us: u64) {
+    DECODE_TIMERS
+        .bcn_decode_us
+        .fetch_add(us, Ordering::Relaxed);
+}
+
 /// `decode_one` with an explicit disk cache (rev2 §1.1, §2.1):
 /// between the BSA read and the convert call, look up the
 /// entry; on a hit, skip the BCn decode; on a miss, decode
@@ -282,6 +348,11 @@ fn decode_one_with_cache(
             // The BSA bytes are the authority (§2.1): they are
             // always read first, and the source hash is
             // computed from exactly these bytes.
+            // §3.3 quantity 1: extraction + hash — from the
+            // first read to the hash computation. (A missing
+            // file returns before the timer add: no extraction
+            // completed, nothing to attribute.)
+            let extract_start = Instant::now();
             let bytes = provider.read_file(diffuse)?;
             let grad_bytes = match gradient {
                 Some(grad_path) => provider.read_file(grad_path),
@@ -304,6 +375,7 @@ fn decode_one_with_cache(
                         .unwrap_or(0),
                 )
             });
+            add_extract_hash_us(extract_start.elapsed().as_micros() as u64);
             if let (Some(cache), Some((source_hash, gradient_hash))) = (cache, hashes) {
                 if !gradient_failed {
                     if let Some(image) =
@@ -313,6 +385,10 @@ fn decode_one_with_cache(
                     }
                 }
             }
+            // §3.3 quantity 3: BCn decode — around the convert
+            // call. A cache hit returns above, so a warm run
+            // accumulates ~0 here (the attribution rule).
+            let decode_start = Instant::now();
             let image = match grad_bytes {
                 Some(grad_bytes) => convert::dds_palette_remap_to_bevy_image(
                     &bytes,
@@ -322,6 +398,7 @@ fn decode_one_with_cache(
                 ),
                 None => convert::dds_to_bevy_image(&bytes),
             };
+            add_bcn_decode_us(decode_start.elapsed().as_micros() as u64);
             if let (Some(cache), Some(image), Some((source_hash, gradient_hash))) =
                 (cache, image.as_ref(), hashes)
             {
@@ -332,14 +409,20 @@ fn decode_one_with_cache(
             image
         }
         TextureKey::Normal { path } => {
+            // §3.3 quantity 1: extraction + hash.
+            let extract_start = Instant::now();
             let bytes = provider.read_file(path)?;
             let hashes = cache.map(|_| diskcache::hash64(&bytes));
+            add_extract_hash_us(extract_start.elapsed().as_micros() as u64);
             if let (Some(cache), Some(source_hash)) = (cache, hashes) {
                 if let Some(image) = cache_lookup_texture(cache, key, source_hash, 0) {
                     return Some(image);
                 }
             }
+            // §3.3 quantity 3: BCn decode.
+            let decode_start = Instant::now();
             let image = convert::dds_normal_to_bevy_image(&bytes);
+            add_bcn_decode_us(decode_start.elapsed().as_micros() as u64);
             if let (Some(cache), Some(image), Some(source_hash)) =
                 (cache, image.as_ref(), hashes)
             {
@@ -362,12 +445,17 @@ fn cache_lookup_texture(
     gradient_hash: u64,
 ) -> Option<Image> {
     let key_bytes = diskcache::texture_key_bytes(key);
+    // §3.3 quantity 2: cache read — around `DiskCache::read`
+    // only (not the `Image` construction below).
+    let read_start = Instant::now();
     let entry = cache.read(&diskcache::EntryExpectation {
         entry_type: diskcache::EntryType::Texture,
         key_hash: diskcache::key_hash(&key_bytes),
         source_hash,
         gradient_hash,
-    })?;
+    });
+    add_cache_read_us(read_start.elapsed().as_micros() as u64);
+    let entry = entry?;
     let format = match entry.format {
         diskcache::PixelFormat::Srgb => TextureFormat::Rgba8UnormSrgb,
         diskcache::PixelFormat::Linear => TextureFormat::Rgba8Unorm,
@@ -1431,5 +1519,33 @@ mod tests {
             &vec![255u8, 0, 0, 255].repeat(16)
         );
         assert_eq!(cache.stats().write_failures, 1);
+    }
+
+    /// §3.3 timer mechanism: the static counters accumulate
+    /// adds, and reset clears them. The assertions are
+    /// noise-robust (other tests decode concurrently and only
+    /// ADD microseconds): the adds use multi-second values, so
+    /// a broken reset leaves millions behind, while genuine
+    /// concurrent noise is microseconds. The attribution
+    /// itself (warm run: BCn decode ≈ 0) is proven by the
+    /// synthetic warm run, not here.
+    #[test]
+    fn decode_timers_accumulate_and_reset() {
+        reset_decode_timers();
+        add_extract_hash_us(5_000_000);
+        add_cache_read_us(6_000_000);
+        add_bcn_decode_us(7_000_000);
+        let (extract, cache_read, bcn) = decode_timers_snapshot();
+        assert!(extract >= 5_000_000, "extract accumulates");
+        assert!(cache_read >= 6_000_000, "cache read accumulates");
+        assert!(bcn >= 7_000_000, "BCn decode accumulates");
+        reset_decode_timers();
+        let (extract, cache_read, bcn) = decode_timers_snapshot();
+        assert!(extract < 1_000_000, "reset clears extract ({extract})");
+        assert!(
+            cache_read < 1_000_000,
+            "reset clears cache read ({cache_read})"
+        );
+        assert!(bcn < 1_000_000, "reset clears BCn decode ({bcn})");
     }
 }

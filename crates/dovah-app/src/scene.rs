@@ -1272,6 +1272,19 @@ pub struct SpawnProgress {
     worker_decode_bytes: u64,
     sync_fallbacks: usize,
     max_object_ms: f64,
+    /// Terrain-bake split (§3.3, package 6): accumulated bake
+    /// load / blend time in microseconds, this build. Load =
+    /// texture resolution (+ cache lookup on a hit); blend =
+    /// the per-pixel blend (+ cache write on a miss). A warm
+    /// exterior build shows blend ≈ 0.
+    bake_load_us: u64,
+    bake_blend_us: u64,
+    /// Disk-cache counters at build start (§3.3): the
+    /// build-done line reports the DELTA (per-build hits /
+    /// misses / bytes / evictions / corrupt / stale). `None`
+    /// when the cache is off (or when the progress was built
+    /// directly by a test, bypassing `begin_spawning`).
+    disk_cache_start: Option<crate::diskcache::CacheStats>,
 }
 
 /// The per-NIF pre-flight memo (material round, see
@@ -1364,6 +1377,9 @@ impl SpawnProgress {
             worker_decode_bytes: 0,
             sync_fallbacks: 0,
             max_object_ms: 0.0,
+            bake_load_us: 0,
+            bake_blend_us: 0,
+            disk_cache_start: None,
         }
     }
 
@@ -3960,6 +3976,16 @@ pub fn begin_spawning(
         cell.objects.len(),
         cell.lands.len(),
     );
+    // §3.3 telemetry (package 6): reset the decode-phase
+    // timers and snapshot the disk-cache counters — the
+    // build-done line reports this build's deltas. The timers
+    // ride a process-wide static (texdecode.rs): this system
+    // is at Bevy's 16-param cap and cannot take
+    // `Res<TextureWorkers>`. No decode job is in flight here
+    // (jobs only come from `spawn_chunk`, which runs after
+    // this), so the reset is clean.
+    crate::texdecode::reset_decode_timers();
+    progress.disk_cache_start = crate::diskcache::disk_cache().map(|c| c.stats());
     // The world map bakes once per app run (the MapBake
     // phase): if it is already built, no baker is created
     // and the phase is skipped.
@@ -4615,32 +4641,62 @@ pub(crate) fn spawn_chunk(
                 stats.misses
             ));
         }
-        // Persistent disk cache (rev2 §3.3): the companion line
-        // — one per scene build, alongside the texture-cache
-        // line above. The counters are cumulative since the
-        // cache opened; package 6 makes them per-build and adds
-        // the four timers (extract+hash, cache read, BCn decode,
-        // bake load/blend). Emitted even when the cache is off
-        // so the A/B arms are distinguishable in the log.
+        // Persistent disk cache (rev2 §3.3): the companion
+        // lines — one pair per scene build, alongside the
+        // texture-cache line above. The counters are PER-BUILD
+        // deltas (this build's snapshot minus the build-start
+        // snapshot taken in `begin_spawning`); the timers are
+        // the four §3.3 quantities (extract+hash, cache read,
+        // BCn decode, bake load/blend), reset at build start.
+        // The bake segment appears only on exterior builds
+        // (interiors bake no terrain). Emitted even when the
+        // cache is off so the A/B arms are distinguishable in
+        // the log.
         match crate::diskcache::disk_cache() {
             Some(cache) => {
                 let stats = cache.stats();
+                let start = progress.disk_cache_start.unwrap_or_default();
+                let (extract_us, cache_read_us, bcn_us) =
+                    crate::texdecode::decode_timers_snapshot();
                 crate::startup_log::log(&format!(
                     "disk cache: enabled, budget {} MB, used {} MB, entries {}",
                     cache.budget_bytes() / (1024 * 1024),
                     cache.accounted_bytes() / (1024 * 1024),
                     cache.entry_count()
                 ));
-                crate::startup_log::log(&format!(
-                    "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, evictions {}, corrupt {}, stale {}",
-                    stats.hits,
-                    stats.misses,
-                    stats.bytes_read / (1024 * 1024),
-                    stats.bytes_written / (1024 * 1024),
-                    stats.evictions,
-                    stats.corrupt,
-                    stats.stale
-                ));
+                if summary.terrain_cells > 0 {
+                    crate::startup_log::log(&format!(
+                        "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, extract+hash {} ms, cache read {} ms, BCn decode {} ms, bake load {} ms / blend {} ms, evictions {}, corrupt {}, stale {}",
+                        stats.hits.saturating_sub(start.hits),
+                        stats.misses.saturating_sub(start.misses),
+                        stats.bytes_read.saturating_sub(start.bytes_read) / (1024 * 1024),
+                        stats.bytes_written.saturating_sub(start.bytes_written)
+                            / (1024 * 1024),
+                        extract_us / 1000,
+                        cache_read_us / 1000,
+                        bcn_us / 1000,
+                        progress.bake_load_us / 1000,
+                        progress.bake_blend_us / 1000,
+                        stats.evictions.saturating_sub(start.evictions),
+                        stats.corrupt.saturating_sub(start.corrupt),
+                        stats.stale.saturating_sub(start.stale)
+                    ));
+                } else {
+                    crate::startup_log::log(&format!(
+                        "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, extract+hash {} ms, cache read {} ms, BCn decode {} ms, evictions {}, corrupt {}, stale {}",
+                        stats.hits.saturating_sub(start.hits),
+                        stats.misses.saturating_sub(start.misses),
+                        stats.bytes_read.saturating_sub(start.bytes_read) / (1024 * 1024),
+                        stats.bytes_written.saturating_sub(start.bytes_written)
+                            / (1024 * 1024),
+                        extract_us / 1000,
+                        cache_read_us / 1000,
+                        bcn_us / 1000,
+                        stats.evictions.saturating_sub(start.evictions),
+                        stats.corrupt.saturating_sub(start.corrupt),
+                        stats.stale.saturating_sub(start.stale)
+                    ));
+                }
             }
             None => {
                 crate::startup_log::log("disk cache: off");
@@ -4679,12 +4735,21 @@ fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
     // record as object materials (drained into the summary
     // below), not just logged.
     let mut bake_misses = Vec::new();
-    let material = match crate::vtxt::bake_terrain_texture(
+    // §3.3 quantity 4: the bake runs through the `_with_cache`
+    // variant so its load/blend split accumulates into the
+    // progress (the public function keeps its signature — it
+    // is the same call with the timing discarded).
+    let disk_cache = crate::diskcache::disk_cache().map(|c| &**c);
+    let (baked, timing) = crate::vtxt::bake_terrain_texture_with_cache(
         land,
         builder.assets,
         &mut builder.progress.tex_cache,
         &mut bake_misses,
-    ) {
+        disk_cache,
+    );
+    builder.progress.bake_load_us += timing.load_us;
+    builder.progress.bake_blend_us += timing.blend_us;
+    let material = match baked {
         Some(baked) => {
             let image = builder.images.add(baked);
             builder.materials.add(StandardMaterial {

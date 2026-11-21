@@ -31,6 +31,7 @@ use bevy::image::Image;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Baked terrain texture size (pixels per side). 9 cells x 4 MB.
 pub const BAKE_SIZE: usize = 1024;
@@ -162,6 +163,22 @@ fn texture_for(
     decoded
 }
 
+/// The bake load/blend split (§3.3, quantity 4, package 6):
+/// microseconds spent resolving textures (load) vs running the
+/// per-pixel blend (blend). Load runs from function entry to
+/// the blend decision (it includes the cache-lookup inputs on
+/// a cache build); blend runs from the blend start to the
+/// return (it includes the best-effort cache write on a miss).
+/// Load + blend == the whole `bake_terrain_texture` call — the
+/// §3.3 consistency check against the dressing-line total. On
+/// a cache hit the blend is skipped, so blend == 0 — the
+/// warm-run attribution rule in code.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BakeTiming {
+    pub load_us: u64,
+    pub blend_us: u64,
+}
+
 /// Bake one cell's terrain texture. Returns `None` when the cell
 /// has no resolvable base texture (the caller falls back to the
 /// plain VCLR material). Missed texture paths are pushed to
@@ -178,7 +195,7 @@ pub fn bake_terrain_texture(
     misses: &mut Vec<String>,
 ) -> Option<Image> {
     let disk_cache = crate::diskcache::disk_cache().map(|c| &**c);
-    bake_terrain_texture_with_cache(land, assets, cache, misses, disk_cache)
+    bake_terrain_texture_with_cache(land, assets, cache, misses, disk_cache).0
 }
 
 /// `bake_terrain_texture` with an explicit disk cache (rev2
@@ -189,16 +206,29 @@ pub fn bake_terrain_texture(
 /// on a miss the bake runs as today and the entry is written
 /// best-effort. Tests pass a temp-dir cache directly and never
 /// touch the static (rev2 §1.4). With `disk_cache == None`
-/// this is byte-for-byte today's bake.
+/// this is byte-for-byte today's bake. Returns the image plus
+/// the §3.3 load/blend split.
 pub fn bake_terrain_texture_with_cache(
     land: &LandData,
     assets: &mut AssetProvider,
     cache: &mut HashMap<String, Option<Arc<DecodedTexture>>>,
     misses: &mut Vec<String>,
     disk_cache: Option<&diskcache::DiskCache>,
-) -> Option<Image> {
-    let base_path = land.base_diffuse.as_ref()?;
-    let base = texture_for(base_path, assets, cache, misses)?;
+) -> (Option<Image>, BakeTiming) {
+    let start = Instant::now();
+    // The load timer covers the resolution even on the
+    // early-None paths (the load phase ran — and failed — so
+    // load + blend still sums to the whole call).
+    let load_so_far = |start: Instant| BakeTiming {
+        load_us: start.elapsed().as_micros() as u64,
+        blend_us: 0,
+    };
+    let Some(base_path) = land.base_diffuse.as_ref() else {
+        return (None, load_so_far(start));
+    };
+    let Some(base) = texture_for(base_path, assets, cache, misses) else {
+        return (None, load_so_far(start));
+    };
     // Resolve the layers' textures up front, grouped by quadrant
     // and sorted ascending by layer (the blend order).
     let mut by_quadrant: [QuadrantLayers; 4] = Default::default();
@@ -225,14 +255,23 @@ pub fn bake_terrain_texture_with_cache(
         disk_cache.and_then(|_| bake_cache_lookup_inputs(land, &mut *assets, &*cache));
     if let (Some(disk), Some((key_hash, combined))) = (disk_cache, lookup) {
         if let Some(image) = bake_cache_read(disk, key_hash, combined) {
-            return Some(image);
+            // Hit: the blend is skipped — blend == 0.
+            return (Some(image), load_so_far(start));
         }
     }
+    let blend_start = Instant::now();
+    let load_us = blend_start.duration_since(start).as_micros() as u64;
     let image = bake_blend(base, by_quadrant);
     if let (Some(disk), Some((key_hash, combined))) = (disk_cache, lookup) {
         bake_cache_write(disk, key_hash, combined, &image);
     }
-    Some(image)
+    (
+        Some(image),
+        BakeTiming {
+            load_us,
+            blend_us: blend_start.elapsed().as_micros() as u64,
+        },
+    )
 }
 
 /// The bake lookup inputs (rev2 §2.11.4): the bake identity's
@@ -605,16 +644,20 @@ mod tests {
         let mut assets = AssetProvider::new(&data_dir);
         let mut tex_cache = HashMap::new();
         let mut misses = Vec::new();
-        let image = bake_terrain_texture_with_cache(
+        let (image, timing) = bake_terrain_texture_with_cache(
             &land,
             &mut assets,
             &mut tex_cache,
             &mut misses,
             Some(&cache),
-        )
-        .expect("hit returns an image");
+        );
+        let image = image.expect("hit returns an image");
         assert_eq!(image.data.as_ref().unwrap(), &cached_payload);
         assert_eq!(cache.stats().hits, 1);
+        // §3.3 attribution: a hit skips the blend (blend == 0)
+        // but still runs the load (texture resolution).
+        assert_eq!(timing.blend_us, 0, "hit skips the blend");
+        assert!(timing.load_us > 0, "load still runs on a hit");
     }
 
     /// T17 (miss) `disk_cache_miss_bakes_and_writes`: an empty
@@ -628,14 +671,17 @@ mod tests {
         let mut assets = AssetProvider::new(&data_dir);
         let mut tex_cache = HashMap::new();
         let mut misses = Vec::new();
-        let image = bake_terrain_texture_with_cache(
+        let (image, timing) = bake_terrain_texture_with_cache(
             &land,
             &mut assets,
             &mut tex_cache,
             &mut misses,
             Some(&cache),
-        )
-        .expect("miss bakes");
+        );
+        let image = image.expect("miss bakes");
+        // §3.3: a miss runs both phases.
+        assert!(timing.load_us > 0, "miss loads");
+        assert!(timing.blend_us > 0, "miss blends");
         let data = image.data.as_ref().unwrap();
         assert_eq!(&data[0..4], &[0, 255, 0, 255], "quadrant 0 is the layer");
         assert_eq!(
@@ -646,19 +692,20 @@ mod tests {
         let first_hash = crate::diskcache::hash64(data);
         assert_eq!(cache.stats().misses, 1);
         assert_eq!(cache.stats().writes, 1);
-        let image = bake_terrain_texture_with_cache(
+        let (image, timing) = bake_terrain_texture_with_cache(
             &land,
             &mut assets,
             &mut tex_cache,
             &mut misses,
             Some(&cache),
-        )
-        .expect("second bake hits");
+        );
+        let image = image.expect("second bake hits");
         assert_eq!(
             crate::diskcache::hash64(image.data.as_ref().unwrap()),
             first_hash,
             "cached bake is byte-identical to the fresh bake"
         );
         assert_eq!(cache.stats().hits, 1);
+        assert_eq!(timing.blend_us, 0, "second bake skips the blend");
     }
 }
