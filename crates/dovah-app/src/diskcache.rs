@@ -2033,6 +2033,40 @@ mod tests {
         }
     }
 
+    /// Write a bake entry directly (bypassing the bake seam —
+    /// the storage layer under test here). The texture version
+    /// is the caller's: the seam passes the cache's current
+    /// version, and T18 varies it deliberately.
+    fn write_bake(
+        cache: &DiskCache,
+        key_hash: u64,
+        source_hash: u64,
+        texture_version: u32,
+        payload: &[u8],
+    ) -> bool {
+        cache.write(&EntryWrite {
+            entry_type: EntryType::Bake,
+            key_hash,
+            source_hash,
+            gradient_hash: 0,
+            texture_version,
+            width: 1024,
+            height: 1024,
+            levels: 1,
+            format: PixelFormat::Srgb,
+            payload,
+        })
+    }
+
+    fn expect_bake(key_hash: u64, source_hash: u64) -> EntryExpectation {
+        EntryExpectation {
+            entry_type: EntryType::Bake,
+            key_hash,
+            source_hash,
+            gradient_hash: 0,
+        }
+    }
+
     /// A deterministic key hash for test entries (not a real
     /// texture key — the storage layer only sees the hash).
     fn test_key_hash(n: u64) -> u64 {
@@ -2776,5 +2810,47 @@ mod tests {
         }
         assert_eq!(cache.reserved_bytes(), 0, "all reservations returned");
         assert_eq!(cache.accounted_bytes(), 0, "nothing accounted after release");
+    }
+
+    /// T18 `decoder_change_invalidates_bakes` (rev2 §2.13): a
+    /// bake entry written at texture version N is a miss at
+    /// texture version N+1 with the bake version unchanged
+    /// (the §2.11.4 coupling — a decoder change invalidates
+    /// bakes automatically), and a hit at version N with all
+    /// other inputs matching (no over-invalidation). Part C
+    /// closes the symmetry: a bake-version bump invalidates
+    /// bake entries too (§2.11.5).
+    #[test]
+    fn decoder_change_invalidates_bakes() {
+        let dir = test_dir("t18-bake-coupling");
+        let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+        let payload = vec![0x77u8; 1024 * 1024 * 4];
+        let n = TEXTURE_CACHE_FORMAT_VERSION;
+        // Part A — invalidates: written at N, read at N+1.
+        let e1 = test_key_hash(401);
+        assert!(write_bake(&cache, e1, 0xAAAA, n, &payload));
+        cache.set_texture_version(n + 1);
+        assert!(cache.read(&expect_bake(e1, 0xAAAA)).is_none(), "miss at N+1");
+        assert_eq!(cache.stats().stale, 1, "counted stale, not corrupt");
+        assert!(
+            !dir.join(entry_relative_path(e1)).exists(),
+            "stale entry deleted"
+        );
+        // Part B — does not over-invalidate: written at N,
+        // read at N (bake version unchanged throughout).
+        cache.set_texture_version(n);
+        let e2 = test_key_hash(402);
+        assert!(write_bake(&cache, e2, 0xBBBB, n, &payload));
+        let hit = cache.read(&expect_bake(e2, 0xBBBB)).expect("hit at N");
+        assert_eq!(hit.data, payload);
+        assert_eq!(cache.stats().hits, 1);
+        // Part C — the bake version: a bake-version bump
+        // invalidates bake entries too (§2.11.5).
+        cache.set_bake_version(BAKE_CACHE_FORMAT_VERSION + 1);
+        assert!(
+            cache.read(&expect_bake(e2, 0xBBBB)).is_none(),
+            "miss at bake N+1"
+        );
+        assert_eq!(cache.stats().stale, 2);
     }
 }
