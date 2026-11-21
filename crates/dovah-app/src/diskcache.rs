@@ -949,6 +949,30 @@ impl DiskCache {
             .len()
     }
 
+    /// Test-only: the (key hash, size) of every Present entry
+    /// (T20/T21's map/directory agreement checks).
+    #[cfg(test)]
+    pub fn present_entries(&self) -> Vec<(u64, u64)> {
+        self.accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .iter()
+            .filter(|(_, m)| m.state == EntryState::Present)
+            .map(|(k, m)| (*k, m.size))
+            .collect()
+    }
+
+    /// Test-only: bytes held by outstanding reservations
+    /// (T21/T22's leak checks).
+    #[cfg(test)]
+    pub fn reserved_bytes(&self) -> u64 {
+        self.accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reserved_bytes
+    }
+
     /// Test-only: simulate a format-version bump on a live cache
     /// (T8's read-path check, T18's decoder bump). Production
     /// never calls this — versions are set at construction.
@@ -1894,6 +1918,31 @@ mod tests {
         total
     }
 
+    /// Every entry file under `dir`, parsed back to its key
+    /// hash (dir name + file name = the 16 hex chars of the
+    /// hash). Panics on a file that does not parse — after all
+    /// threads join there must be no temp files left.
+    fn dir_entry_hashes(dir: &Path) -> Vec<u64> {
+        let mut hashes = Vec::new();
+        let Ok(root) = std::fs::read_dir(dir) else {
+            return hashes;
+        };
+        for sub in root.flatten() {
+            let sub_name = sub.file_name().to_string_lossy().into_owned();
+            let Ok(entries) = std::fs::read_dir(sub.path()) else {
+                continue;
+            };
+            for file in entries.flatten() {
+                let file_name = file.file_name().to_string_lossy().into_owned();
+                let hex = format!("{sub_name}{file_name}");
+                let hash = u64::from_str_radix(&hex, 16)
+                    .expect("cache files parse as key hashes");
+                hashes.push(hash);
+            }
+        }
+        hashes
+    }
+
     /// Minimal uncompressed RGBA DDS (the convert.rs test
     /// builder, copied — test helpers are not shared across
     /// modules in this crate). NOTE: writes BGRA-order pixels
@@ -2518,5 +2567,214 @@ mod tests {
         );
         assert_eq!(hash64(data), 0x27e4dc5411eab373);
         assert_eq!(BAKE_CACHE_FORMAT_VERSION, 1);
+    }
+
+    /// T20 `concurrent_writes_respect_budget` (rev2 §2.13):
+    /// 8 threads (twice the worker count) each write entries
+    /// totaling 3x the budget concurrently; the final accounted
+    /// bytes are within budget, the on-disk bytes are within
+    /// budget + one entry, and no reservation leaks (accounted
+    /// == sum of present entries == on-disk bytes).
+    #[test]
+    fn concurrent_writes_respect_budget() {
+        let dir = test_dir("t20-concurrent-budget");
+        // 16x16x1 payload = 1024 bytes; file = 1152 bytes.
+        // Budget 9216 fits 8 files; each thread writes 24
+        // entries (3x budget), 192 total.
+        let cache = Arc::new(test_cache(dir.clone(), 9216));
+        let payload = vec![0x55u8; 1024];
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let cache = Arc::clone(&cache);
+            let payload = payload.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..24u64 {
+                    // Some writes may be refused (outstanding
+                    // reservations hold the budget) — the
+                    // invariants below are what matter, not
+                    // the success count.
+                    let _ = write_texture(
+                        &cache,
+                        test_key_hash(10000 + t * 100 + i),
+                        0xBEEF + i,
+                        0,
+                        &payload,
+                        16,
+                        16,
+                        1,
+                    );
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread");
+        }
+        assert!(cache.accounted_bytes() <= 9216, "within budget");
+        assert!(
+            dir_bytes(&dir) <= 9216 + 1152,
+            "on disk within budget + one entry"
+        );
+        // No leaked reservation: accounted == sum of present
+        // entries == on-disk bytes, and no entry is InFlight.
+        let present = cache.present_entries();
+        let present_sum: u64 = present.iter().map(|(_, s)| s).sum();
+        assert_eq!(cache.accounted_bytes(), present_sum, "no leaked reservation");
+        assert_eq!(cache.accounted_bytes(), dir_bytes(&dir), "accounting == disk");
+        assert_eq!(cache.entry_count(), present.len(), "no InFlight entries remain");
+        assert_eq!(cache.reserved_bytes(), 0, "no outstanding reservations");
+        // Non-vacuous: writes happened and eviction ran.
+        assert!(cache.stats().writes > 0, "some writes succeeded");
+        assert!(cache.stats().evictions > 0, "eviction ran under load");
+    }
+
+    /// T21 `concurrent_eviction_is_exact` (rev2 §2.13): fill
+    /// the cache to the budget, then have 8 threads reserve new
+    /// entries concurrently (forcing eviction); the entry map
+    /// and the directory agree exactly, every evicted entry is
+    /// deleted exactly once, and no InFlight entry is evicted
+    /// (a reservation held open through the storm survives it
+    /// with its bytes intact).
+    #[test]
+    fn concurrent_eviction_is_exact() {
+        let dir = test_dir("t21-concurrent-eviction");
+        // 16x16x1 payload = 1024 bytes; file = 1152 bytes.
+        // Budget 9216 fits 8 files.
+        let cache = Arc::new(test_cache(dir.clone(), 9216));
+        let payload = vec![0x66u8; 1024];
+        for i in 0..8u64 {
+            assert!(write_texture(
+                &cache,
+                test_key_hash(300 + i),
+                0xC0DE + i,
+                0,
+                &payload,
+                16,
+                16,
+                1
+            ));
+        }
+        assert_eq!(cache.accounted_bytes(), 9216, "filled to budget");
+        // Hold one reservation open through the storm: it
+        // evicts the LRU entry to fit, then sits InFlight
+        // while 8 threads force eviction around it.
+        let held_key = test_key_hash(999);
+        let held = cache.reserve(held_key, 1152).expect("held reservation granted");
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let cache = Arc::clone(&cache);
+            let payload = payload.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..8u64 {
+                    let _ = write_texture(
+                        &cache,
+                        test_key_hash(20000 + t * 100 + i),
+                        0xD00D + i,
+                        0,
+                        &payload,
+                        16,
+                        16,
+                        1,
+                    );
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread");
+        }
+        // Release the held reservation: its bytes return, and
+        // nothing leaked — had the storm evicted the InFlight
+        // entry, the release could not find its record and the
+        // reserved bytes would leak.
+        held.release();
+        assert_eq!(cache.reserved_bytes(), 0, "held reservation returned cleanly");
+        // Eviction actually ran (the storm had teeth).
+        assert!(cache.stats().evictions > 0, "eviction ran");
+        // Map/directory agreement, exact: every map entry has
+        // a file, every file has a map entry, sizes agree.
+        assert!(cache.accounted_bytes() <= 9216, "within budget");
+        assert_eq!(cache.accounted_bytes(), dir_bytes(&dir), "accounting == disk");
+        let present = cache.present_entries();
+        assert_eq!(cache.entry_count(), present.len(), "no InFlight entries remain");
+        let present_sum: u64 = present.iter().map(|(_, s)| s).sum();
+        assert_eq!(cache.accounted_bytes(), present_sum, "accounted == present sum");
+        let present_keys: std::collections::HashSet<u64> =
+            present.iter().map(|(k, _)| *k).collect();
+        for (key_hash, _) in &present {
+            assert!(
+                dir.join(entry_relative_path(*key_hash)).exists(),
+                "map entry {key_hash:016x} has a file"
+            );
+        }
+        let disk_hashes = dir_entry_hashes(&dir);
+        assert_eq!(disk_hashes.len(), present.len(), "one file per map entry");
+        for hash in disk_hashes {
+            assert!(present_keys.contains(&hash), "file {hash:016x} has a map entry");
+        }
+    }
+
+    /// T22 `free_space_guard_counts_outstanding_reservations`
+    /// (rev2 §2.13): with a small fake volume (3 GB free of
+    /// 10 GB total — floor 2 GB, headroom 1 GB), 8 threads
+    /// reserve 256 MB entries concurrently behind a barrier;
+    /// exactly 4 are granted (4 x 256 MB == the 1 GB headroom)
+    /// and the rest are refused — the guard counts outstanding
+    /// reservations, so the check-then-write race is closed for
+    /// our own writers. No files are written: `reserve` is the
+    /// unit under test.
+    #[test]
+    fn free_space_guard_counts_outstanding_reservations() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let dir = test_dir("t22-guard-reservations");
+        // Budget 4 GB — far above the 1 GB guard headroom, so
+        // the guard (not the budget) is the binding constraint.
+        let cache = Arc::new(DiskCache::open(dir, 4 * 1024 * 1024 * 1024));
+        cache.set_free_space_override(3 * 1024 * 1024 * 1024, 10 * 1024 * 1024 * 1024);
+        let entry_size = 256 * 1024 * 1024u64;
+        let attempt = Arc::new(std::sync::Barrier::new(8));
+        let attempted = Arc::new(std::sync::Barrier::new(9));
+        let measured = Arc::new(std::sync::Barrier::new(9));
+        let granted = Arc::new(AtomicU64::new(0));
+        let mut handles = Vec::new();
+        for t in 0..8u64 {
+            let cache = Arc::clone(&cache);
+            let attempt = Arc::clone(&attempt);
+            let attempted = Arc::clone(&attempted);
+            let measured = Arc::clone(&measured);
+            let granted = Arc::clone(&granted);
+            handles.push(std::thread::spawn(move || {
+                // All 8 attempt at once, so every reservation
+                // is outstanding while the others decide.
+                attempt.wait();
+                let reservation = cache.reserve(test_key_hash(500 + t), entry_size);
+                if reservation.is_some() {
+                    granted.fetch_add(1, Ordering::SeqCst);
+                }
+                // All 8 have attempted; hold the reservation
+                // while the main thread measures.
+                attempted.wait();
+                measured.wait();
+                // Dropped here: released, bytes returned.
+                drop(reservation);
+            }));
+        }
+        // All 8 attempts have landed; the workers are holding
+        // their reservations at the `measured` barrier.
+        attempted.wait();
+        let n = granted.load(Ordering::SeqCst);
+        // Exactly 4 x 256 MB == the 1 GB headroom (the guard
+        // allows landing exactly on the floor).
+        assert_eq!(n, 4, "guard grants exactly the headroom");
+        assert_eq!(
+            cache.reserved_bytes(),
+            4 * entry_size,
+            "granted total never exceeds free - floor"
+        );
+        // Release the workers; they drop their reservations.
+        measured.wait();
+        for h in handles {
+            h.join().expect("worker thread");
+        }
+        assert_eq!(cache.reserved_bytes(), 0, "all reservations returned");
+        assert_eq!(cache.accounted_bytes(), 0, "nothing accounted after release");
     }
 }
