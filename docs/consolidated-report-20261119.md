@@ -3398,3 +3398,31 @@ guard — packages 1–6 implement rev2 as written;
 a guard change is a plan revision, not a builder
 decision. The number was passed to her for the
 handoff record only.
+
+## §41 — Free space revised: 93 GB (Dylan, 2026-11-21 ~07:43 EST)
+
+Dylan now reports **93 GB free**, superseding
+the 27 GB figure from ~07:32 EST (whether space
+was freed in between or the first reading was a
+misread is not established — the record uses the
+latest figure, 93 GB). The guard math changes
+completely:
+- **256 GB total:** 10% = 25.6 GB floor.
+  Headroom = 93 − 25.6 = **67.4 GB** — the
+  ~4.15 GB cache fits easily.
+- **512 GB total:** 10% = 51.2 GB floor.
+  Headroom = 93 − 51.2 = **41.8 GB** — fits
+  easily.
+- **1 TB total:** 10% = 102.4 GB — still above
+  the 93 GB free, so the guard would still trip.
+  This is the only remaining blocking case.
+
+The guard problem from §40 is therefore resolved
+for the 256 GB and 512 GB phones (the common
+S25 Ultra sizes). The total storage is still
+needed to close the 1 TB edge case — Dylan was
+asked again, phrased as "256 or 512 GB total".
+No guard revision is needed unless the phone is
+1 TB. Cortana was passed the revised number for
+the handoff record; packages 1–6 are unaffected
+(the guard is a formula, not a hardcoded number).
