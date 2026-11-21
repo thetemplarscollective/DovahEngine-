@@ -1631,3 +1631,65 @@ nearly black in vanilla), not claimed as a defect. The
 room is dim but readable. A wooden door is visible at
 the right edge (one of the two Trader doors; which one
 is not determinable from the shot).
+
+## 21. Crash #6 — salmon pickup + fps decline (ad2k, 2026-11-20 ~18:59 EST)
+
+Log: `~/workspace/user/files/dovahengine-startup_0_ad2k.log`
+(814 lines, v0.4.20 commit ef128f3, no cfg file → 4 GiB /
+4× defaults). Route: inn → exterior only (~124 s outdoors).
+Dylan: "Crashed when I picked up salmon, frames drop after
+a while."
+
+- USE #1 (+53.096 s) inn door `0x00013419` → transition
+  +53.360 s (Riverwood 5,-11). Actions after: 2 sprints,
+  3 jumps, then USE #2 (+177.483 s) took the salmon.
+- **THE PICKUP DETAIL LINE FIRED FOR THE FIRST TIME**
+  (phone-gated instrumentation now proven):
+  `picked up Salmon (ref 0x00031742, 0 entities despawned)`
+  +177.475 s, then `pickup detail: Salmon ref 0x00031742
+  base 0x00065c9f | inventory: +[1x 0x00065c9f] (stacks
+  4->5, items 4->5, gold 0->0) | entities: 0 spawned, 0
+  despawned | save: picked_up recorded=true` +177.480 s.
+- **CRASH #6 — the pickup COMPLETED and the process died
+  0.34 s later** (log ends +177.823 s, perf window 21).
+  The pickup code path finished (all lines flushed, 0
+  spawned, trivial inventory change). The death is
+  consistent with lmkd under sustained pressure, not with
+  a pickup code crash. **But 2 of 6 deaths now have a
+  pickup as the last action** (Iron Mace #2, Salmon #6) —
+  noted honestly; the other four had no pickup, and the
+  common factor across all six is memory pressure. The
+  pickup has no mechanism behind it (one inventory entry
+  + one save record).
+- Final mem line (+177.756 s): RSS 426 MB (peak 1,827
+  MB), swap 1,742 MB, sys avail 1,392 MB, sys swap free
+  12,866/16,383 MB, faults 4,404,801/240,825, cache 444
+  ready / 3,726 MB held, 0 evict. Sys avail 1,392 MB is
+  HIGHER than the other crash runs (886 / 1,036 MB) —
+  the pressure was severe (swap 1.7 GB, 240k major
+  faults) but the RAM low-water mark was less extreme.
+- **FPS — Dylan's "frames drop after a while" exactly:**
+  exterior windows 5–12: 25.0, 24.0, 25.9, 20.6, 22.5,
+  26.3, **28.0 (best exterior fps yet)**, 27.8 — then
+  windows 13–21: 17.5, 17.4, 17.4, 19.7, 15.9, 22.4,
+  17.8, 13.8, **11.1**. A strong ~40 s outdoors, then a
+  steady decline to 11 fps over ~45 s, then death. Major
+  faults over the same span: 44,515 → 240,825 — the
+  decline tracks the thrashing.
+- Builds: inn wall 13,032 ms; exterior wall 20,761 ms
+  (stages 9,279, gap 11,482); door-to-outside ~34 s.
+  Variance again (±40% vs the other v0.4.20 runs).
+- Screenshots archived: `gameplay/phone-exterior-signpost-20261120.jpg`
+  (Riften/Solitude/Whiterun/Windhelm/Riverwood signpost,
+  text readable, terrain/pines/mountains — the exterior
+  reads well) and `gameplay/phone-river-salmon-20261120.jpg`
+  ("Take Salmon" prompt; the salmon floats above a dark
+  textured surface — the river does NOT read as water,
+  consistent with the water correction in §10/v050).
+- **GPT report delivered:** Dylan asked for a report to
+  send to GPT. Written to the goal's files dir:
+  `dovahengine-report-for-gpt-20261120.md` — project
+  summary, all six crashes with evidence, memory analysis
+  (lmkd proof, thrash pattern, accounting gap), the
+  pickup correlation, what works, known defects, seven
+  questions for review, verbatim log excerpts.
