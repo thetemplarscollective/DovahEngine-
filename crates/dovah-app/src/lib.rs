@@ -2098,6 +2098,29 @@ fn inside_door_trigger(trigger: bevy::math::Vec3, feet: bevy::math::Vec3) -> boo
     horizontal < DOOR_TRIGGER_RADIUS_M && vertical < DOOR_TRIGGER_HEIGHT_M
 }
 
+/// One `door transition:` destination line (Order 8): the door
+/// ref that fired, the selected XTEL destination spelled out
+/// (interior EDID + form id, or exterior grid), and the spawn
+/// position + yaw in Skyrim units. `display_name()` drops the
+/// interior form id, so this formats the target explicitly —
+/// it is the line that settles which destination a USE press
+/// selected (the Trader "upstairs" question). Pure —
+/// unit-tested.
+fn door_transition_target_line(door_ref: u32, target: &SceneTarget, spawn: &SpawnPoint) -> String {
+    let dest = match target {
+        SceneTarget::Interior { form_id, edid } => {
+            format!("Interior {edid} (0x{form_id:08x})")
+        }
+        SceneTarget::Exterior { grid } => {
+            format!("Exterior ({}, {})", grid.0, grid.1)
+        }
+    };
+    format!(
+        "door transition: door 0x{door_ref:08x} -> {dest} spawn ({:.1}, {:.1}, {:.1}) yaw {:.3}",
+        spawn.position[0], spawn.position[1], spawn.position[2], spawn.yaw
+    )
+}
+
 /// USE a door, load the scene on the other side (M9, M15
 /// reworked 2026-11-20). Swinging load doors fire on the USE
 /// request: `door_use` sets `transition_requested` on the
@@ -2161,7 +2184,7 @@ fn door_transition(
     if door_state.grace_frames > 0 {
         door_state.grace_frames -= 1;
     }
-    let mut fired: Option<(SceneTarget, SpawnPoint)> = None;
+    let mut fired: Option<(u32, SceneTarget, SpawnPoint)> = None;
     let mut doors = doors;
     for door in &cell.doors {
         match doors
@@ -2175,7 +2198,7 @@ fn door_transition(
             // re-fire. No doorway-plane crossing is required.
             Some(runtime) => {
                 if firing && doors::use_door_fires(runtime) {
-                    fired = Some((door.target.clone(), door.spawn));
+                    fired = Some((door.ref_form_id, door.target.clone(), door.spawn));
                     break;
                 }
             }
@@ -2190,13 +2213,13 @@ fn door_transition(
                     door_state.inside.remove(&door.ref_form_id);
                 }
                 if firing && inside && !was_inside {
-                    fired = Some((door.target.clone(), door.spawn));
+                    fired = Some((door.ref_form_id, door.target.clone(), door.spawn));
                     break;
                 }
             }
         }
     }
-    let Some((target, spawn)) = fired else {
+    let Some((door_ref, target, spawn)) = fired else {
         return;
     };
     let Some(plugin) = plugin else {
@@ -2206,6 +2229,10 @@ fn door_transition(
         "door transition: loading {}",
         target.display_name()
     ));
+    // Order 8: the selected XTEL destination, spelled out — the
+    // door ref that fired, the target cell/grid, and the spawn
+    // position + yaw. The `loading` line above is unchanged.
+    startup_log::log(&door_transition_target_line(door_ref, &target, &spawn));
     // Save system: Skyrim autosaves on door transition. The
     // capture is the pre-transition state (at the doorway) —
     // safe to load back, because the 30-frame grace period +
@@ -2889,6 +2916,41 @@ mod tests {
         let door = coords::to_bevy_position([23320.5, -44530.2, -8.3]);
         let spawn = coords::to_bevy_position([23259.8, -44476.2, -8.3]);
         assert!(inside_door_trigger(door, spawn));
+    }
+
+    #[test]
+    fn door_transition_target_line_spells_out_the_destination() {
+        // Order 8: the Trader's lower exit door (real probe
+        // data, 2026-11-20) — the destination is the exterior
+        // grid + the XTEL spawn, not just a name.
+        assert_eq!(
+            door_transition_target_line(
+                0x133e9,
+                &SceneTarget::Exterior { grid: (5, -12) },
+                &SpawnPoint {
+                    position: [21950.0, -45679.8, -118.3],
+                    yaw: 1.571,
+                }
+            ),
+            "door transition: door 0x000133e9 -> Exterior (5, -12) spawn (21950.0, -45679.8, -118.3) yaw 1.571"
+        );
+        // Interior: the form id rides along (display_name drops
+        // it). The door ref here is synthetic; the cell + spawn
+        // are the inn's real XTEL arrival (door_pair).
+        assert_eq!(
+            door_transition_target_line(
+                0xabcd,
+                &SceneTarget::Interior {
+                    form_id: 0x133c6,
+                    edid: "SleepingGiantInn".to_string(),
+                },
+                &SpawnPoint {
+                    position: [23259.8, -44476.2, -8.3],
+                    yaw: -0.842,
+                }
+            ),
+            "door transition: door 0x0000abcd -> Interior SleepingGiantInn (0x000133c6) spawn (23259.8, -44476.2, -8.3) yaw -0.842"
+        );
     }
 
     #[test]

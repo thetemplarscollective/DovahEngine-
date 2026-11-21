@@ -4915,13 +4915,40 @@ pub fn spawn_camera(
     // A `--camera` override pins the viewpoint exactly; a spawn
     // point (door arrival) pins it next; without either the
     // interior viewpoint frames the room.
-    let (position, look_at) = match &camera_override {
-        Some(ov) => (ov.position, ov.look_at),
+    // Order 8: log the FINAL player coordinates after the spawn
+    // — the camera IS the player (the Player marker rides this
+    // entity), so the eye position + the feet position (eye -
+    // EYE_HEIGHT) are where the player actually landed. The
+    // source label says which viewpoint won: the XTEL arrival
+    // (with its Skyrim spawn position + yaw, so the log ties
+    // back to the `door transition:` line), the default room
+    // viewpoint (first scene / no spawn point), or the desktop
+    // `--camera` override.
+    let (position, look_at, source) = match &camera_override {
+        Some(ov) => (ov.position, ov.look_at, "camera override".to_string()),
         None => match &cell.spawn {
-            Some(spawn) => spawn_viewpoint(spawn),
-            None => screenshot_viewpoint(&cell, &bounds),
+            Some(spawn) => {
+                let (eye, look) = spawn_viewpoint(spawn);
+                (
+                    eye,
+                    look,
+                    format!(
+                        "XTEL ({:.1}, {:.1}, {:.1}) yaw {:.3}",
+                        spawn.position[0], spawn.position[1], spawn.position[2], spawn.yaw
+                    ),
+                )
+            }
+            None => {
+                let (eye, look) = screenshot_viewpoint(&cell, &bounds);
+                (eye, look, "default viewpoint".to_string())
+            }
         },
     };
+    let feet = position - Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0);
+    crate::startup_log::log(&format!(
+        "player spawn: {source} -> eye ({:.2}, {:.2}, {:.2}) feet ({:.2}, {:.2}, {:.2})",
+        position.x, position.y, position.z, feet.x, feet.y, feet.z
+    ));
     let transform = bevy::transform::components::Transform::from_translation(position)
         .looking_at(look_at, Vec3::Y);
     let angles = crate::player::LookAngles::from_forward(look_at - position);

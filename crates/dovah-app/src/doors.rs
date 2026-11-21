@@ -436,6 +436,27 @@ pub fn nearest_door_in_range(doors: &Doors, feet: Vec3) -> Option<u32> {
     best.map(|(id, _)| id)
 }
 
+/// The USE-target geometry for one door (Order 8): horizontal
+/// distance from the feet, vertical distance from the EYE (feet
+/// + EYE_HEIGHT — the targeting gate measures from the eye) and
+/// from the FEET, and the 3D distance from the feet (the
+/// ranking metric). The two verticals differ by exactly
+/// EYE_HEIGHT when the door is below the eye; both are logged
+/// because the order asked for feet-to-door and the gate uses
+/// the eye. Pure — unit-tested with the Trader's real stacked
+/// trigger positions.
+pub fn door_target_distances(feet: Vec3, plane_point: Vec3) -> (f32, f32, f32, f32) {
+    let dx = feet.x - plane_point.x;
+    let dz = feet.z - plane_point.z;
+    let horizontal = (dx * dx + dz * dz).sqrt();
+    let eye_y = feet.y + crate::player::EYE_HEIGHT;
+    let vertical_eye = (eye_y - plane_point.y).abs();
+    let vertical_feet = (feet.y - plane_point.y).abs();
+    let dy = feet.y - plane_point.y;
+    let dist3d = (dx * dx + dy * dy + dz * dz).sqrt();
+    (horizontal, vertical_eye, vertical_feet, dist3d)
+}
+
 /// USE (E on keyboard, the USE touch button): toggle the nearest
 /// door in range open/closed. The target flips immediately; the
 /// swing animates in `door_swing`. The memory records the intent
@@ -485,6 +506,17 @@ pub(crate) fn door_use(
     let Some(door) = doors.doors.get_mut(&ref_form_id) else {
         return;
     };
+    // Order 8: log the press-time targeting geometry — the ref,
+    // the horizontal + vertical components, and the 3D ranking
+    // distance. This is the evidence that settles which door a
+    // USE press targeted (the Trader's stacked doors are ~1 m
+    // apart horizontally, 3.4 m vertically). The `press: use`
+    // line below is unchanged.
+    let (horizontal, vertical_eye, vertical_feet, dist3d) =
+        door_target_distances(feet, door.plane_point);
+    crate::startup_log::log(&format!(
+        "use door: target ref {ref_form_id:#010x} horizontal {horizontal:.2} m, vertical (eye) {vertical_eye:.2} m, vertical (feet) {vertical_feet:.2} m, 3D {dist3d:.2} m"
+    ));
     // Skyrim rule (Dylan 2026-11-20): USE on a load door
     // transitions — the player never walks through it. The USE
     // press requests the transition; `door_transition` fires it
@@ -964,6 +996,32 @@ mod tests {
             nearest_door_in_range(&doors, Vec3::new(20.0, 0.0, 0.0)),
             None
         );
+    }
+
+    #[test]
+    fn door_target_distances_reports_all_four_components() {
+        // Order 8: the USE-press log's geometry, on the Trader's
+        // real stacked doors (same positions as
+        // nearest_door_stacked_trader_doors_each_floor_wins_its_own).
+        let lower = crate::coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        let upper = crate::coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        let ground_feet = lower;
+        // Standing AT the bottom door: everything is 0 except the
+        // eye, which is EYE_HEIGHT above the trigger.
+        let (h, ve, vf, d3) = door_target_distances(ground_feet, lower);
+        assert!(h.abs() < 0.001);
+        assert!((ve - crate::player::EYE_HEIGHT).abs() < 0.001);
+        assert!(vf.abs() < 0.001);
+        assert!(d3.abs() < 0.001);
+        // The same press, measured against the UPPER door: ~1 m
+        // away horizontally, 1.73 m above the eye, 3.43 m above
+        // the feet — the vertical split the old horizontal-only
+        // targeting could not see.
+        let (h, ve, vf, d3) = door_target_distances(ground_feet, upper);
+        assert!((h - 0.96).abs() < 0.01, "horizontal {h}");
+        assert!((ve - 1.73).abs() < 0.01, "vertical (eye) {ve}");
+        assert!((vf - 3.43).abs() < 0.01, "vertical (feet) {vf}");
+        assert!((d3 - 3.56).abs() < 0.01, "3D {d3}");
     }
 
     #[test]
