@@ -3760,3 +3760,152 @@ Dylan's tap approved the build only, not the pin.**
 - §3.5 water pinning — still his call.
 - The cache-ab evidence (`~/workspace/cache-ab*`) stays
   until the A/B report is written.
+
+## §45 — v0.4.22 run #1: cold arm WORKS on the phone; UI crash after the 2nd Delphine click (Dylan, 2026-11-21 ~18:53 EST)
+
+**HEADLINE: oy6r's fate is CONFIRMED — death #11, low-memory
+kill at 02:08:18 EST (rss 469,800 kB) — and a 12th death
+surfaced (03:41:06 relaunch kill, rss 66,436 kB). The v0.4.22
+cold arm works on the phone exactly as designed: the config
+file loaded, the cache started empty, and the inn build wrote
+all 256 textures (1,872 MB, 0 corrupt, 0 stale). The run died
+in the inn: the log stops dead at +118.505s on the second
+click of "The Greybeards might know." — no panic, no error.
+The UI rendered the response (screenshot), then the process
+stopped logging. lmkd and a main-thread wedge are both live
+suspects; the next launch's exit info decides.**
+
+Log archived:
+`gameplay/dovahengine-startup-v0422-r7t9-20261121.log` (805
+lines); screenshot archived:
+`gameplay/phone-dialogue-delphine-20261121.jpg`.
+
+### Exit info: oy6r CONFIRMED + death #12
+
+- r7t9's exit-info block (5 records; `MAX_RECORDS = 5`
+  confirmed in exit_info.rs:53 — the engine requests only
+  the 5 most recent):
+  [0] 03:41:06 LOW_MEMORY rss 66,436 kB; [1] 02:08:18
+  LOW_MEMORY rss 469,800 kB; [2] 01:14:19 USER_REQUESTED;
+  [3] 01:12:37 USER_REQUESTED; [4] 00:33:17 LOW_MEMORY rss
+  522,656 kB (nrjv). Timestamps verified with `date -d`.
+- oy6r's own exit-info block (archived log, lines 23–28)
+  showed [0] = 01:14:19 USER_REQUESTED as its most recent
+  record — so oy6r was the first launch after 01:14:19,
+  and the next exit after it is 02:08:18. **oy6r = death
+  #11, LOW_MEMORY, rss 469,800 kB.** Cross-check: oy6r's
+  log spans +197.2s; launching ~02:05 and dying 02:08:18
+  fits exactly.
+- [0] 03:41:06 is death #12: a relaunch killed early at 66
+  MB RSS (same shape as the 18:58:44 relaunch death at 83
+  MB). No exits between 03:41:06 and r7t9's launch (~18:5x)
+  — r7t9 is the first launch since.
+- Death tally: 12 confirmed.
+
+### Config + cold arm (both CONFIRMED on the phone)
+
+- `config: loaded
+  /storage/emulated/0/Download/dovahengine.cfg
+  (texture_cache_budget_mb=4096, anisotropy=4,
+  persistent_cache=on, persistent_cache_budget_mb=4096)`
+  — investigation 6 CLOSED: first real-file config load
+  proven on the phone.
+- Disk-cache startup line: enabled, budget 4096 MB,
+  entries 0, used 0 MB — he cleared the cache correctly;
+  this is a true cold arm. Dir
+  `dovahcache-09710639188ebf73`.
+- Inn build done: `disk cache: hits 0, misses 256, bytes
+  read 0 MB, bytes written 1872 MB, extract+hash 18758 ms,
+  cache read 2 ms, BCn decode 55284 ms, evictions 0,
+  corrupt 0, stale 0`. Entries 256, used 1,872 MB.
+- Scene: 419 real-mesh objects (812 sub-meshes), 0
+  placeholders, 3 actors, 8 lights, 256 textures, 0
+  missing, 5 doors, 166 materials, 6 shadow views.
+
+### The run
+
+- ESM parse 23.6s (vs 13.5s oy6r — slow; CPU held 1785
+  MHz through the spawn, SUSPECTED frequency/thermal, not
+  proven). BSA: 18 archives, 177,748 files.
+- Inn objects wall 21,701 ms, stages 6,885 ms, gap 14,816
+  ms (the ~15s gap persists). 256 worker decodes (1,872
+  MB), 0 sync fallbacks, materials deferred 421 objects.
+- Cold-arm cost note: inn wall 21.7s vs oy6r's 13.8s (no
+  disk cache). The 1,872 MB of disk writes during the build
+  are the SUSPECT for the slower wall — NOT proven
+  (run-to-run variance ±40%, and the ESM parse was slow
+  too, pointing at a generally slower run).
+- FPS (inn): windows 2–7: 10.9 → 12.1 → 13.4 → 14.9 →
+  15.0 → 15.0; dialogue open: 12.3, 10.2; window 10: 15.6
+  (best). Below nrjv's 23.6 inn peak — NOT a clean
+  regression claim (different run, dialogue open for the
+  late windows, fps still rising when the run died).
+- Memory: RSS peak 1,747 MB during spawn; during gameplay
+  RSS fell 1,442 → 791 MB while swap rose 258 → 1,262 MB
+  (the kernel paging the process out); sys avail 1.5–1.8
+  GB; major faults 34,194 → 60,223. Thermal 55–70.6 C
+  (peak window 9).
+- Interactions: jump #1 (+90.4s); use #1/#2; dialogue
+  opened Delphine (103 topics, ref 0x00013485) at +97.65s;
+  Ruffle dialogue built + settled (open cost 4,223 ms;
+  slow settle step 2,513.6 ms); ExitButton label + speaker
+  color ok; first frame captured + uploaded.
+- NO door transitions — inn only. The A/B route did not
+  happen.
+
+### The UI crash (cause UNPROVEN — two suspects)
+
+- Last log line (805/805): +118.505s `ruffle dialogue:
+  TopicClicked(0) — "The Greybeards might know."` (second
+  click; first at +105.053s, SkipText at +106.726s). No
+  panic, no error, no wgpu error, no exit line. Next
+  perf/mem lines (due ~+121s) never appear.
+- The screenshot proves the response rendered after the
+  click ("You're probably right...") — the UI worked
+  through the response, then the process stopped logging
+  within ~3s.
+- Suspect A — lmkd: the silent-death signature (every
+  previous LMKD death looks exactly like this) + the
+  pressure trend (swap 1.26 GB, major faults 60k, sys
+  avail down to 1,547 MB at window 9).
+- Suspect B — main-thread wedge in the Ruffle/dialogue
+  step: the click handler itself is code-confirmed
+  wedge-free (ruffle_dialogue.rs
+  `consume_ruffle_dialogue_calls`: straight-line set +
+  log, no loop; the click's log line printed, so it
+  completed). But window 7 showed a 3,795.9 ms max update
+  / 3,755.4 ms max render hitch around the FIRST click —
+  dialogue interaction can stall the main thread for
+  seconds. If the second click's post-response step never
+  returned, logging stops exactly as observed.
+- Distinguisher: the next launch's exit info —
+  LOW_MEMORY = lmkd, ANR = wedge, USER_REQUESTED = he
+  closed it. Also asked Dylan: home screen, freeze, or
+  a "not responding" popup?
+- What the crash is NOT: a Ruffle/dialogue logic failure
+  — no Ruffle error lines; the dialogue player built,
+  settled, first-framed, and served two TopicClicks + a
+  SkipText cleanly.
+
+### Screenshot notes
+
+- Delphine's face is still BLACK (body lit, face black) —
+  the black-mask issue is unchanged in v0.4.22.
+- The Goodbye button shows a green block beside the blue
+  "Goodbye" bar (appearance only; function untested — the
+  crash came before he could click it).
+
+### A/B status
+
+- Cold inn half BANKED: 256 textures now on his phone's
+  disk cache. The warm run will hit them.
+- Still owed: exterior cold + the full warm run (inn →
+  exterior → Trader → Sven's). This run never left the
+  inn.
+
+### Log hygiene
+
+- The Embry deferral-retry lines (scene.rs:3019 idx<3
+  rule) dominate the log — hundreds of identical lines
+  across the spawn. Known open item (Embry log throttle);
+  the log is 805 lines mostly spam.
