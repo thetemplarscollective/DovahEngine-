@@ -415,6 +415,103 @@ fn external_cache_dir() -> Option<PathBuf> {
     None
 }
 
+/// The display's current refresh rate in Hz (frame-rate phase,
+/// 2026-11-22): `Display.getRefreshRate()` via JNI, following
+/// the `getExternalCacheDir` pattern (a plain Context/Window
+/// call — no View involvement, so the UI thread is not
+/// required; the v0.2.0 lesson was about Window calls that
+/// reach ViewRootImpl). `None` on ANY failure — the caller
+/// logs "unknown" instead of a number. Wrapped in
+/// `catch_unwind`: a JNI bug must never crash startup.
+///
+/// This is the 120 fps gate: if the compositor runs at 60 Hz,
+/// 120 fps is impossible regardless of frame time — so the
+/// rate is logged at startup, not assumed. The rate is the
+/// CURRENT rate (the S25 Ultra varies it by content), not the
+/// panel's maximum.
+///
+/// Why JNI, not winit: Bevy 0.20's `Window` exposes no
+/// monitor accessor (`current_monitor` does not exist), and
+/// the monitor list lives in `WinitMonitors` (bevy_winit) —
+/// the JNI call is one function and is the authoritative
+/// Android answer.
+#[cfg(target_os = "android")]
+pub fn display_refresh_rate() -> Option<f32> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        display_refresh_rate_jni()
+    }));
+    result.ok().flatten()
+}
+
+/// The JNI call itself (Android only): the activity's
+/// `getWindowManager().getDefaultDisplay().getRefreshRate()`.
+/// Hardening (same as `external_cache_dir_jni`): null
+/// VM/activity/window-manager/display bail out instead of
+/// calling into a null object, and a pending Java exception
+/// is described (logcat) and cleared before this returns, on
+/// the error path as well as the success path.
+/// `getDefaultDisplay()` is deprecated since API 30 but
+/// still works — it is the one-call path to the rate.
+#[cfg(target_os = "android")]
+fn display_refresh_rate_jni() -> Option<f32> {
+    use jni::{objects::JObject, JavaVM};
+    let app = bevy::android::ANDROID_APP.get()?;
+    let vm_ptr = app.vm_as_ptr();
+    let activity_ptr = app.activity_as_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return None;
+    }
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let outcome = (|| -> Option<f32> {
+        let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
+        let wm = env
+            .call_method(
+                &activity,
+                "getWindowManager",
+                "()Landroid/view/WindowManager;",
+                &[],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        if wm.is_null() {
+            return None;
+        }
+        let display = env
+            .call_method(&wm, "getDefaultDisplay", "()Landroid/view/Display;", &[])
+            .ok()?
+            .l()
+            .ok()?;
+        if display.is_null() {
+            return None;
+        }
+        let rate = env
+            .call_method(&display, "getRefreshRate", "()F", &[])
+            .ok()?
+            .f()
+            .ok()?;
+        // A 0 or negative rate is not a rate — treat it as
+        // unknown rather than logging a bogus number.
+        if rate > 0.0 {
+            Some(rate)
+        } else {
+            None
+        }
+    })();
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    outcome
+}
+
+/// Desktop has no Android display — no refresh rate.
+#[cfg(not(target_os = "android"))]
+pub fn display_refresh_rate() -> Option<f32> {
+    None
+}
+
 /// Why the message screen is showing.
 #[derive(Resource)]
 pub enum MissingReason {
@@ -610,6 +707,15 @@ mod tests {
         assert!(ns_a["dovahcache-".len()..]
             .chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn display_refresh_rate_is_none_on_desktop() {
+        // No Android display on desktop — the JNI call does
+        // not exist here, so the rate is unknown (never a
+        // faked number).
+        assert_eq!(display_refresh_rate(), None);
     }
 
     #[test]

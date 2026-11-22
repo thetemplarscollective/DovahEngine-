@@ -979,6 +979,15 @@ fn run() -> Result<(), String> {
             mode.name()
         ));
     }
+    // Frame-rate phase (2026-11-22): the display's refresh
+    // rate is the 120 fps gate — if the compositor runs at
+    // 60 Hz, 120 fps is impossible regardless of frame time.
+    // Android only (JNI); desktop has no rate to report.
+    #[cfg(target_os = "android")]
+    match android::display_refresh_rate() {
+        Some(hz) => startup_log::log(&format!("display: refresh_rate={hz:.1} Hz")),
+        None => startup_log::log("display: refresh_rate=unknown (JNI failed)"),
+    }
     if args.scripts {
         // M7 wiring: report the cell's scripts, no window.
         // Synchronous — no app, no loading screen. The report is

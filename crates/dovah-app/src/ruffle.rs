@@ -386,6 +386,14 @@ impl Plugin for RuffleHudPlugin {
                 Update,
                 crate::perf::log_frame_time.run_if(in_state(AppState::InGame)),
             )
+            // Frame-rate phase (2026-11-22): the render
+            // resolution + present mode, once the primary
+            // window exists. No state gate — the window
+            // exists in Loading already. The refresh rate is
+            // NOT here: it comes from the JNI call in `run()`
+            // (Bevy 0.20's `Window` exposes no monitor
+            // accessor).
+            .add_systems(Update, log_display_facts)
             // Rendering round 3: phase timing — split the frame
             // delta into update / render / present (see
             // `perf.rs`). The mailbox Arc is cloned into the
@@ -529,6 +537,46 @@ impl Plugin for RuffleHudPlugin {
                 .insert_non_send(RuffleHudPlayer::default());
         }
     }
+}
+
+/// Log the render resolution + present mode once the primary
+/// window exists (frame-rate phase, 2026-11-22). Runs every
+/// frame until the window appears, then never again
+/// (`Local<bool>`). The screenshot path has no primary window,
+/// so it logs nothing there (the screenshot target's size is
+/// already in the screenshot log lines).
+fn log_display_facts(window: Query<&Window, With<PrimaryWindow>>, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    let Ok(window) = window.single() else {
+        return;
+    };
+    *done = true;
+    crate::startup_log::log(&format_display_facts(
+        window.physical_width(),
+        window.physical_height(),
+        window.scale_factor(),
+        &format!("{:?}", window.present_mode),
+    ));
+}
+
+/// The `display:` line's body, pure for testing. The render
+/// resolution is the PHYSICAL size (the swapchain size — what
+/// the GPU actually rasterizes), not the logical size. The
+/// present mode is the CONFIGURED mode (`AutoVsync` by
+/// default) — Bevy does not expose which mode `AutoVsync`
+/// resolved to, so the line says what was requested, not what
+/// the compositor granted.
+fn format_display_facts(
+    physical_width: u32,
+    physical_height: u32,
+    scale_factor: f32,
+    present_mode: &str,
+) -> String {
+    format!(
+        "display: render target {physical_width}x{physical_height} physical (scale {scale_factor:.2}), present_mode={present_mode}"
+    )
 }
 
 /// Read the HUD SWF + fonts from the game's data, synthesize the
@@ -2243,6 +2291,22 @@ mod tests {
             .flush(Instant::now() + std::time::Duration::from_secs(12))
             .expect("second window flushes");
         assert!(line2.contains("window 1: 1 steps"), "line was: {line2}");
+    }
+
+    #[test]
+    fn display_facts_line_names_physical_size_and_present_mode() {
+        // The render resolution is the PHYSICAL size (the
+        // swapchain — what the GPU rasterizes), not the
+        // logical size; the present mode is the configured
+        // mode, Debug-formatted by the caller.
+        assert_eq!(
+            format_display_facts(3120, 1440, 2.75, "AutoVsync"),
+            "display: render target 3120x1440 physical (scale 2.75), present_mode=AutoVsync"
+        );
+        assert_eq!(
+            format_display_facts(800, 600, 1.0, "Fifo"),
+            "display: render target 800x600 physical (scale 1.00), present_mode=Fifo"
+        );
     }
 
     /// v0.4.11 perf work: the movie step gate never steps more
