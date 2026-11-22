@@ -3984,3 +3984,38 @@ the log exactly)
 - Ultron (read-only investigation) spawned 2026-11-21
   ~22:2x EST with this brief; NO code changes until the
   mechanism is identified (Dylan's rules).
+
+## §47 — Dylan: he closed r7t9 himself — "I couldn't do anything" (2026-11-21 ~22:28 EST)
+
+**HEADLINE: r7t9's end is settled — Dylan closed the app
+himself, so it is NOT death #13 (tally stays 12
+confirmed). His second message adds the key detail: after
+the second Delphine click he "couldn't do anything" — the
+dialogue went unresponsive, and he closed it because of
+that. The missing heartbeat is now the telling evidence:
+the log's last line is +118.505s and the perf/mem lines
+due ~+121s never appear — if the process lived past +121s
+while he tried things, the heartbeat should have fired.
+That points at the main loop stopping after the second
+click (the §45 wedge suspect, now leading) rather than a
+quick close — but it is NOT proven: if he closed it within
+~3s of the click, no wedge is needed. Asked him how long
+he tried before closing (seconds vs a minute) — that
+decides it.**
+
+### Two distinct defects, not one
+
+1. **Visible placeholder (§46)**: shape 21 renders bare in
+   the ExitButton (green keycap slot + blue bar) — cause
+   FOUND, fix investigation running (Ultron).
+2. **Dialogue freeze (NEW)**: after the second topic click
+   the UI stopped responding entirely. Cause UNPROVEN —
+   wedge suspected (no heartbeat after +118.5s); the click
+   handler itself is code-confirmed clean (straight-line,
+   logged), so the wedge is downstream of it (response
+   re-show path / the 2.5s slow settle step from §45 are
+   the suspects). Added to Ultron's investigation brief.
+   The next launch's exit info will show USER_REQUESTED
+   (confirms his close) but cannot prove the wedge —
+   reproducibility (does the second click freeze again?)
+   is the real test.
