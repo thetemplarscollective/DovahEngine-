@@ -39,6 +39,13 @@
 //!   sets it from the free-space measurement). Clamped to
 //!   [0, 16384] (the ceiling is a typo guard: 16 GiB is the
 //!   largest sane budget on a 512 GB phone).
+//! - `no_shadows` — the frame-rate phase's shadow A/B:
+//!   `on` / `off`. Default `off` (shadows on). When on, no
+//!   point light casts shadows (0 shadow views everywhere) —
+//!   the phone measurement that sizes the D8
+//!   static-shadow-maps lever. The CLI flag `--no-shadows`
+//!   wins over this key (see `effective_no_shadows` in
+//!   lib.rs). Inert when unset.
 //!
 //! This module is std-only on purpose: it has no Bevy or
 //! crate dependencies, so the parser is unit-testable in
@@ -90,6 +97,8 @@ pub struct DovahConfig {
     pub persistent_cache: bool,
     /// Disk cache budget in MiB (default 0 = disabled).
     pub persistent_cache_budget_mb: u64,
+    /// Shadow A/B toggle (default off = shadows on).
+    pub no_shadows: bool,
 }
 
 impl Default for DovahConfig {
@@ -100,6 +109,7 @@ impl Default for DovahConfig {
             render_diag: None,
             persistent_cache: false,
             persistent_cache_budget_mb: 0,
+            no_shadows: false,
         }
     }
 }
@@ -200,6 +210,16 @@ pub fn parse_contents(contents: &str) -> (DovahConfig, Vec<String>) {
                     config.persistent_cache_budget_mb
                 )),
             },
+            // The shadow A/B toggle: on/off only. Anything
+            // else is noted and the default (off = shadows on)
+            // is kept — a typo must not silently kill shadows.
+            "no_shadows" => match value {
+                "on" => config.no_shadows = true,
+                "off" => config.no_shadows = false,
+                _ => notes.push(format!(
+                    "config: no_shadows '{value}' is not on/off, keeping off"
+                )),
+            },
             _ => notes.push(format!("config: unknown key '{key}' ignored")),
         }
     }
@@ -226,10 +246,11 @@ pub fn load(data_dir: &Path) -> (DovahConfig, Vec<String>) {
             } else {
                 "off"
             };
+            let shadows = if config.no_shadows { "on" } else { "off" };
             notes.insert(
                 0,
                 format!(
-                    "config: loaded {} (texture_cache_budget_mb={}, anisotropy={}, persistent_cache={disk}, persistent_cache_budget_mb={}{diag})",
+                    "config: loaded {} (texture_cache_budget_mb={}, anisotropy={}, persistent_cache={disk}, persistent_cache_budget_mb={}, no_shadows={shadows}{diag})",
                     path.display(),
                     config.texture_cache_budget_mb,
                     config.anisotropy,
@@ -241,7 +262,7 @@ pub fn load(data_dir: &Path) -> (DovahConfig, Vec<String>) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
             DovahConfig::default(),
             vec![format!(
-                "config: no {} (defaults: texture_cache_budget_mb={}, anisotropy={}, persistent_cache=off, persistent_cache_budget_mb=0)",
+                "config: no {} (defaults: texture_cache_budget_mb={}, anisotropy={}, persistent_cache=off, persistent_cache_budget_mb=0, no_shadows=off)",
                 path.display(),
                 DEFAULT_TEXTURE_CACHE_BUDGET_MB,
                 DEFAULT_ANISOTROPY
@@ -271,11 +292,26 @@ mod tests {
         assert!(!config.persistent_cache, "disk cache off by default");
         assert_eq!(config.persistent_cache_budget_mb, 0, "no default disk budget");
         assert_eq!(config.persistent_cache_budget_bytes(), 0);
+        assert!(!config.no_shadows, "shadows on by default");
         assert_eq!(
             BASELINE_TEXTURE_CACHE_BUDGET_MB * 1024 * 1024,
             1u64 << 30,
             "the 1024 MB baseline is exactly the old 1 GiB bound"
         );
+    }
+
+    #[test]
+    fn parse_no_shadows_key() {
+        let (config, notes) = parse_contents("no_shadows=on\n");
+        assert!(config.no_shadows);
+        assert!(notes.is_empty(), "a clean file yields no notes");
+        let (config, _) = parse_contents("no_shadows=off\n");
+        assert!(!config.no_shadows);
+        // A typo must not silently kill shadows.
+        let (config, notes) = parse_contents("no_shadows=yes\n");
+        assert!(!config.no_shadows, "bad toggle keeps shadows on");
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("not on/off"));
     }
 
     #[test]

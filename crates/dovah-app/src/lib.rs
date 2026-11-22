@@ -389,10 +389,13 @@ struct Args {
     /// this. The inn floor proof runs with normals ON.
     no_normal_maps: bool,
     /// Disable all point-light shadows (`--no-shadows`): a
-    /// desktop-proof diagnostic, NOT a quality setting. It
-    /// separates a shadow defect (a face dark because its key
-    /// light is blocked) from a light-intensity defect. The
-    /// phone never sets this.
+    /// diagnostic, NOT a quality setting. It separates a
+    /// shadow defect (a face dark because its key light is
+    /// blocked) from a light-intensity defect — and (frame-rate
+    /// phase) it is the phone A/B for the shadow cost: with
+    /// the `no_shadows` config key the phone can run it too
+    /// (the CLI flag wins over the key). Shadows stay ON by
+    /// default everywhere.
     no_shadows: bool,
     /// Enable the sun's shadow maps (`--sun-shadows`): a
     /// desktop-proof diagnostic for the outdoor-shadow
@@ -891,6 +894,21 @@ fn effective_render_diag(
     }
 }
 
+/// Resolve the effective no-shadows state (frame-rate phase).
+/// Precedence: CLI flag > config file > default (shadows on).
+/// The CLI flag can only turn shadows OFF (there is no flag
+/// to force them on — the default is on). Returns the
+/// effective state + where it came from (for the log line).
+fn effective_no_shadows(cli: bool, cfg: &config::DovahConfig) -> (bool, &'static str) {
+    if cli {
+        (true, "cli --no-shadows")
+    } else if cfg.no_shadows {
+        (true, "dovahengine.cfg no_shadows=on")
+    } else {
+        (false, "default")
+    }
+}
+
 fn run() -> Result<(), String> {
     // M8: mutated only by the Android branch below; allow the
     // unused-mut warning on desktop.
@@ -988,6 +1006,19 @@ fn run() -> Result<(), String> {
         Some(hz) => startup_log::log(&format!("display: refresh_rate={hz:.1} Hz")),
         None => startup_log::log("display: refresh_rate=unknown (JNI failed)"),
     }
+    // Frame-rate phase: resolve the shadow A/B (CLI > config
+    // > default) and insert it before the app branches, so
+    // both the screenshot and the windowed/phone paths see
+    // it — the windowed path never inserted `ShadowsEnabled`
+    // before, so the phone always cast shadows. The scene
+    // build line logs the resulting shadow-view count (0 when
+    // off), which is the A/B's proof. Logged only when on
+    // (shadows on is the default, and the build line already
+    // says how many views the scene has).
+    let (no_shadows, no_shadows_source) = effective_no_shadows(args.no_shadows, &cfg);
+    if no_shadows {
+        startup_log::log(&format!("no-shadows: enabled ({no_shadows_source})"));
+    }
     if args.scripts {
         // M7 wiring: report the cell's scripts, no window.
         // Synchronous — no app, no loading screen. The report is
@@ -1074,6 +1105,11 @@ fn run() -> Result<(), String> {
     // Order 7: the render diagnostic (resolved above) — both
     // paths; `None` is the no-op default.
     app.insert_resource(render_diag::RenderDiag(diag_mode));
+    // Frame-rate phase: the shadow A/B (resolved above) —
+    // both paths; `ShadowsEnabled(true)` is the default
+    // (shadows on), so inserting it unconditionally changes
+    // nothing unless the flag/key turned shadows off.
+    app.insert_resource(scene::ShadowsEnabled(!no_shadows));
 
     match &args.screenshot {
         Some(path) => {
@@ -1097,7 +1133,6 @@ fn run() -> Result<(), String> {
                 .insert_resource(SharedPlugin(plugin));
             let config = screenshot::ScreenshotConfig::new(path.clone(), args.frames);
             app.insert_resource(scene::NormalMaps(!args.no_normal_maps));
-            app.insert_resource(scene::ShadowsEnabled(!args.no_shadows));
             app.insert_resource(scene::SunShadows::from_flags(
                 args.sun_shadows,
                 args.mobile_sun_shadows,
@@ -2601,6 +2636,38 @@ mod tests {
         assert!(
             note.is_some_and(|n| n.contains("bogus-mode")),
             "an unknown config value is noted, not fatal"
+        );
+    }
+
+    #[test]
+    fn effective_no_shadows_precedence() {
+        // Frame-rate phase: CLI wins over the config file;
+        // the config file wins over the default (shadows on).
+        // The CLI flag can only turn shadows OFF.
+        let cfg_default = config::DovahConfig::default();
+        let cfg_off = config::DovahConfig {
+            no_shadows: true,
+            ..config::DovahConfig::default()
+        };
+        assert_eq!(
+            effective_no_shadows(false, &cfg_default),
+            (false, "default"),
+            "no CLI, no config: shadows on"
+        );
+        assert_eq!(
+            effective_no_shadows(false, &cfg_off),
+            (true, "dovahengine.cfg no_shadows=on"),
+            "the config key turns shadows off"
+        );
+        assert_eq!(
+            effective_no_shadows(true, &cfg_default),
+            (true, "cli --no-shadows"),
+            "the CLI flag turns shadows off"
+        );
+        assert_eq!(
+            effective_no_shadows(true, &cfg_off).1,
+            "cli --no-shadows",
+            "CLI wins over the config file"
         );
     }
 
