@@ -166,7 +166,12 @@ pub struct RuffleDialogueAssets {
 /// `show_list_request` is a counter, not state: the SkipText
 /// consumer bumps it, and the render drive calls
 /// `ShowDialogueList` when it changes (a counter so consecutive
-/// skips each re-show the list).
+/// skips each re-show the list). `response_request` is the same
+/// shape for topic clicks: the TopicClicked consumer bumps it,
+/// and the drive shows the response when it changes (a counter
+/// so clicking the SAME topic twice — selection unchanged —
+/// still drives a response; §47: without it the second click
+/// drove nothing and the SWF's progress flag stayed locked).
 #[derive(Debug, Clone, PartialEq, Resource)]
 pub struct RuffleDialogueState {
     pub open: bool,
@@ -175,6 +180,7 @@ pub struct RuffleDialogueState {
     pub topics: Vec<DialogueTopic>,
     pub selected: Option<usize>,
     pub show_list_request: u32,
+    pub response_request: u32,
     /// Whether the Ruffle dialogue is enabled (setting, or CLI
     /// override on the screenshot path). The render system builds
     /// nothing while this is false.
@@ -191,6 +197,7 @@ impl Default for RuffleDialogueState {
             topics: Vec::new(),
             selected: None,
             show_list_request: 0,
+            response_request: 0,
             enabled: false,
             delta_secs: 0.0,
         }
@@ -457,9 +464,10 @@ fn dialogue_size_for(target_size: Option<(u32, u32)>, window_size: Option<(u32, 
 /// Snapshot live dialogue state into [`RuffleDialogueState`]
 /// every InGame frame. `enabled` is the CLI override when
 /// present (screenshot path), else the `ruffle_dialogue` setting
-/// (default on). `show_list_request` is NOT touched here — the
-/// SkipText consumer owns the counter, and this system must not
-/// reset it (the drive would miss the re-show).
+/// (default on). `show_list_request` and `response_request`
+/// are NOT touched here — the SkipText / TopicClicked consumers
+/// own the counters, and this system must not reset them (the
+/// drive would miss the re-show / the response).
 fn drive_ruffle_dialogue_state(
     time: Res<Time>,
     open: Option<Res<DialogueOpen>>,
@@ -603,7 +611,8 @@ fn route_dialogue_input(
 
 /// Consume the SWF→game calls from the render world, making the
 /// SAME mutations the Bevy UI path makes: `TopicClicked` selects
-/// the topic (the drive then shows its response);
+/// the topic and bumps the response counter (the drive then
+/// shows its response);
 /// `SkipText` bumps the re-show counter (the drive then calls
 /// `ShowDialogueList`); `CloseMenu` closes the conversation.
 /// `FadeDone` is informational (the player is already dropped).
@@ -624,6 +633,15 @@ fn consume_ruffle_dialogue_calls(
             DialogueCall::TopicClicked(index) => {
                 if index < dialogue.topics.len() {
                     dialogue.selected = Some(index);
+                    // §47: bump the response counter on EVERY
+                    // click, even a re-click of the already
+                    // selected topic — the drive fires on the
+                    // counter change, not the selection change,
+                    // so a repeat click still re-shows the
+                    // response (and re-arms the SWF's progress
+                    // flag via NotifyVoiceReady).
+                    ruffle_state.response_request =
+                        ruffle_state.response_request.wrapping_add(1);
                     crate::startup_log::log(&format!(
                         "ruffle dialogue: TopicClicked({index}) — \"{}\"",
                         dialogue.topics[index].text
@@ -1068,7 +1086,9 @@ struct DialogueDriveActions {
 /// topics), or when the previous snapshot was closed (belt and
 /// braces — rebuild-on-open resets `last_driven` to `None` on
 /// close, so this should not happen); a response show on a
-/// selection change; a list re-show on a skip-counter change.
+/// topic-click counter change (or a selection change, kept as
+/// belt-and-braces for paths that select without a click); a
+/// list re-show on a skip-counter change.
 fn dialogue_drive_actions(
     prev: Option<&RuffleDialogueState>,
     next: &RuffleDialogueState,
@@ -1086,7 +1106,9 @@ fn dialogue_drive_actions(
     let full = conversation_changed || !prev.open;
     DialogueDriveActions {
         full,
-        show_response: !full && prev.selected != next.selected,
+        show_response: !full
+            && (prev.response_request != next.response_request
+                || prev.selected != next.selected),
         show_list: !full && prev.show_list_request != next.show_list_request,
     }
 }
@@ -1105,9 +1127,10 @@ fn dialogue_drive_actions(
 ///   "[Tab] Goodbye" and the game overrides the label at runtime
 ///   via SetVariable — the injection replicates that override;
 ///   the `label` setter persists across button state changes).
-/// * Selection change: show the newly selected response + voice
-///   ready. The SWF hid the list itself on the click (the
-///   "topicClicked" timeline) — the host must NOT re-show it.
+/// * Topic click (response-counter change) or selection change:
+///   show the newly selected response + voice ready. The SWF hid
+///   the list itself on the click (the "topicClicked" timeline)
+///   — the host must NOT re-show it.
 /// * Skip: re-show the list (the SWF is in TOPIC_CLICKED state,
 ///   which re-enters the list).
 fn drive_dialogue_from_state(
@@ -1207,7 +1230,12 @@ mod tests {
         }
     }
 
-    fn state_with(npc: &str, selected: Option<usize>, show_list_request: u32) -> RuffleDialogueState {
+    fn state_with(
+        npc: &str,
+        selected: Option<usize>,
+        show_list_request: u32,
+        response_request: u32,
+    ) -> RuffleDialogueState {
         RuffleDialogueState {
             open: true,
             npc_name: npc.to_string(),
@@ -1218,6 +1246,7 @@ mod tests {
             ],
             selected,
             show_list_request,
+            response_request,
             enabled: true,
             delta_secs: 0.0,
         }
@@ -1266,20 +1295,20 @@ mod tests {
 
     #[test]
     fn current_line_is_greeting_then_response() {
-        let greeting = state_with("Delphine", None, 0);
+        let greeting = state_with("Delphine", None, 0, 0);
         assert_eq!(greeting.current_line(), "Hello.");
-        let selected = state_with("Delphine", Some(1), 0);
+        let selected = state_with("Delphine", Some(1), 0, 0);
         assert_eq!(selected.current_line(), "Response two.");
         // An out-of-range selection falls back to the greeting
         // (the consumer guards the range, but the snapshot must
         // not panic if one slips through).
-        let bad = state_with("Delphine", Some(9), 0);
+        let bad = state_with("Delphine", Some(9), 0, 0);
         assert_eq!(bad.current_line(), "Hello.");
     }
 
     #[test]
     fn drive_actions_full_on_first_drive_and_conversation_change() {
-        let next = state_with("Delphine", None, 0);
+        let next = state_with("Delphine", None, 0, 0);
         assert_eq!(
             dialogue_drive_actions(None, &next),
             DialogueDriveActions {
@@ -1294,7 +1323,7 @@ mod tests {
             DialogueDriveActions::default()
         );
         // A new NPC: full drive.
-        let orgnar = state_with("Orgnar", None, 0);
+        let orgnar = state_with("Orgnar", None, 0, 0);
         assert!(
             dialogue_drive_actions(Some(&next), &orgnar).full,
             "a new NPC needs a full drive"
@@ -1311,8 +1340,8 @@ mod tests {
 
     #[test]
     fn drive_actions_selection_change_shows_response_only() {
-        let prev = state_with("Delphine", None, 0);
-        let next = state_with("Delphine", Some(1), 0);
+        let prev = state_with("Delphine", None, 0, 0);
+        let next = state_with("Delphine", Some(1), 0, 0);
         assert_eq!(
             dialogue_drive_actions(Some(&prev), &next),
             DialogueDriveActions {
@@ -1325,14 +1354,35 @@ mod tests {
 
     #[test]
     fn drive_actions_skip_counter_reshows_the_list() {
-        let prev = state_with("Delphine", Some(0), 0);
-        let next = state_with("Delphine", Some(0), 1);
+        let prev = state_with("Delphine", Some(0), 0, 0);
+        let next = state_with("Delphine", Some(0), 1, 0);
         assert_eq!(
             dialogue_drive_actions(Some(&prev), &next),
             DialogueDriveActions {
                 full: false,
                 show_response: false,
                 show_list: true,
+            }
+        );
+    }
+
+    #[test]
+    fn drive_actions_repeat_click_reshows_the_response() {
+        // §47: the same topic clicked twice with a skip between
+        // (click 0 → skip → click 0) must drive a response on
+        // the second click — the selection is unchanged
+        // (Some(0) both times), so only the response counter
+        // distinguishes the clicks. Before the fix this diff
+        // drove NOTHING, and the SWF's progress flag stayed
+        // locked forever.
+        let prev = state_with("Delphine", Some(0), 1, 1);
+        let next = state_with("Delphine", Some(0), 1, 2);
+        assert_eq!(
+            dialogue_drive_actions(Some(&prev), &next),
+            DialogueDriveActions {
+                full: false,
+                show_response: true,
+                show_list: false,
             }
         );
     }
