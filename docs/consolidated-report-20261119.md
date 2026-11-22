@@ -4148,3 +4148,35 @@ double-conversion, not blocking either fix.**
   already uses Rgba8Unorm precisely to avoid a second
   conversion (upload_ruffle_dialogue_frame doc) — the
   check starts there.
+
+## §49 — v0.4.23 BUILT + DELIVERED: both HUD fixes ship (2026-11-21 ~22:53 EST)
+
+**HEADLINE: v0.4.23 is built, verified, and delivered — it
+carries both HUD fixes (§46 SetPlatform + §47
+response_request). Ultron implemented (740b7ad + a40114b,
+ruffle_dialogue.rs only); Jarvis re-verified the diffs,
+the SWF behavior (SetPlatform calls RefreshArt
+unconditionally; BSScrollingList.SetPlatform sets only
+iPlatform + bMouseDrivenNav), and re-ran the suite himself
+(446/0/1, zero warnings). Build: clean worktree at
+967453a, dev profile, 64s compile, BUILD_EXIT=0, lockfile
+byte-identical. APK 498,453,153 B (same size as v0.4.22 —
+the code delta is tiny; sha differs), versionCode
+16778263, versionName 0.4.23, apksigner v2+v3 true, Law B
+count 1, new-code string "InitExtensions + SetPlatform
+called" present. Drive:
+1cc3zQ41ZG7G0LHwraYM8z3FPqQ3Dmtle.**
+
+### Phone test (the real gate)
+
+- Talk to Delphine: the green block + blue bar should be
+  GONE from the ExitButton (text-only "Goodbye").
+- Click the same topic twice with a skip between: the
+  menu must stay responsive (response re-shows, topics
+  still clickable, Goodbye works).
+- The settle log line now reads "InitExtensions +
+  SetPlatform called" — phone proof the call ran.
+- Copy the log before relaunching (usual rule).
+- The A/B (cold inn banked in v0.4.22) is unaffected —
+  v0.4.23 keeps the same cache code + config; the warm
+  run can go on this build.
