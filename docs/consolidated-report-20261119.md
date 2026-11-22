@@ -4180,3 +4180,55 @@ called" present. Drive:
 - The A/B (cold inn banked in v0.4.22) is unaffected —
   v0.4.23 keeps the same cache code + config; the warm
   run can go on this build.
+
+## §50 — FRAME-RATE INVESTIGATION: where the time goes + the 120 Hz gate (2026-11-22 ~07:43 EST)
+
+**HEADLINE: Ultron's read-only investigation
+(docs/frame-rate-investigation-20261122.md, 25 KB) maps the
+frame-rate problem from five phone logs. Frame time ≈
+render time in every scene (inn render 65–82 ms, exterior
+41–45 ms, Trader 85–91 ms); update (34–42 ms) hides behind
+it via pipelining. Ruffle costs ~16 ms/frame (run ~10 +
+render ~6) — ~2× the whole 120 fps budget (8.3 ms) on its
+own. Shadow views: 6 in interiors, 0 outdoors; draw count
+ruled out (exterior faster with 3× the draws). Swap-thrash
+decline CONFIRMED (oy6r 22.9→7.9 fps as faults climbed;
+r7t9 single-scene control flat).**
+
+**§8 CORRECTION (Jarvis-verified): the "CPU-bound, not
+GPU-bound" verdict is UNSOUND.** `present` is a residual
+(`frame − update − render`, clamped ≥ 0, perf.rs:356) and
+update+render > frame in every steady window (pipelining)
+— present ~0.0 is a clamp artifact, not a GPU
+measurement. GPU time is UNMEASURED on the phone. The
+CPU-bound claim is plausible inference, not a measurement.
+
+**120 Hz GATE (Jarvis-verified): NO present-mode or
+refresh-rate request exists in the code** (only a perf.rs
+comment mentions vsync). If Android runs the app at 60 Hz,
+120 fps is impossible regardless of frame time. The actual
+rate is unlogged — measurement first.
+
+**Ranked levers:** (1) measurement (GPU timestamps,
+per-system timing, --no-shadows A/B, log refresh rate +
+resolution + preprocessing mode) — gates everything; (2)
+static shadow maps D8 (~20% of inn render if phone
+matches desktop, 15→19 fps); (3) Ruffle cost (run side
+amortizes above 30 fps; render side needs a code look).
+Behind: P3 residency (thrash elimination — keeps fps flat,
+doesn't raise the ceiling), D6 occlusion A/B, render scale
+(last resort, changes the look, Dylan's call), E2 1× A/B.
+
+**Honest 120 assessment:** best frame ever 33.4 ms;
+typical inn 55–67 ms. Gap is 4× from the best window,
+7–8× from the inn. Known levers combine to ~1.5–2× if
+they all work → 30 fps stable is the next honest target.
+120 needs render cut 5–8×, update 2–4×, Ruffle ~2×,
+thrash eliminated, 120 Hz gate confirmed — and if the
+Adreno 830 can't push the scene at native res in 8.3 ms,
+120 at full fidelity is physically impossible on this
+phone; only render scale remains.
+
+**Next:** measurement instrumentation + P3 merge.rs fix
+(Ultron, started 2026-11-22 ~07:45 EST); the 120 Hz
+REQUEST waits on the rate measurement.
