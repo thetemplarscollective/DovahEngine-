@@ -4310,3 +4310,47 @@ whether the P3 fix flattens the fps decline across scenes.
 The no_shadows A/B is a SEPARATE run (add `no_shadows = on`
 to dovahengine.cfg) — do not combine with the baseline run
 or the variables confound.
+
+## §53 — GAME MANIFEST FLAGS: isGame + appCategory (2026-11-22 ~18:55 EST)
+
+**HEADLINE: Dylan asked whether Dovahengine can count as a
+game so Samsung's Gaming Hub picks it up on its own. YES —
+via the manifest: `android:isGame="true"` (the classic flag;
+Samsung Game Launcher keys off it) +
+`android:appCategory="game"` (the modern replacement; isGame
+deprecated in Android 16 docs). Both set, so every launcher
+sees it. No behavior change — purely classificatory.**
+
+**The catch (code-confirmed): stock cargo-apk 0.10.0 /
+ndk-build 0.10.0 CANNOT emit these attributes.** ndk-build's
+`Application` struct (manifest.rs) has no `is_game` /
+`app_category` field — verified against the downloaded
+0.10.0 source (ground truth) and the docs.rs copy. The
+manifest is always generated from the TOML-parsed struct
+(apk.rs `build()` clones `android_manifest`; no
+custom-manifest path, no pre-existing-file check). Adding
+the keys to Cargo.toml under stock cargo-apk would be
+silently dropped (serde ignores unknown fields).
+
+**The fix — patched toolchain (Jarvis, 2026-11-22):**
+vendored sources in `~/workspace/toolchain/`
+(cargo-apk-0.10.0 + ndk-build-0.10.0, .crate files kept);
+added `is_game: Option<bool>` + `app_category:
+Option<String>` to ndk-build's Application struct (serde
+renames android:isGame / android:appCategory, same pattern
+as the existing fields); cargo-apk's Cargo.toml points
+ndk-build at the patched path; `cargo install --path
+--force` (first attempt failed offline on aho-corasick
+v1.1.2 not cached — retried online, INSTALL_EXIT=0). Stock
+binary backed up at
+`~/workspace/toolchain/cargo-apk-0.10.0-stock-backup`. No
+struct literals construct Application anywhere — adding
+fields is safe. Builds WITHOUT the keys are byte-identical
+(None fields skipped).
+
+**Repo change:** `[package.metadata.android.application]
+is_game = true, app_category = "game"` (3b376e6, with the
+comment noting the patched-toolchain requirement). Bump
+0.4.24 → 0.4.25 (1dd4b1a). Build running in the worktree;
+verification must include `aapt dump xmltree` showing both
+attributes.
