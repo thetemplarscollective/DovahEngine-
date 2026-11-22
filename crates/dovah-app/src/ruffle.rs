@@ -60,7 +60,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use bevy::app::{App, AppExit, First, Last, Plugin, Update};
+use bevy::app::{App, AppExit, First, Last, Plugin, PostUpdate, Update};
 use bevy::asset::Assets;
 use bevy::core_pipeline::blit::{BlitPipeline, BlitPipelineKey};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
@@ -400,11 +400,22 @@ impl Plugin for RuffleHudPlugin {
             // render world below.
             .init_resource::<crate::perf::PhaseStats>()
             .init_resource::<crate::perf::PhaseUpdateStart>()
+            .init_resource::<crate::perf::PhaseSegmentStart>()
             .init_resource::<crate::perf::RenderPhaseMailbox>()
             .init_resource::<crate::perf::GpuStats>()
             .add_systems(
                 First,
                 crate::perf::phase_mark_update_start.run_if(in_state(AppState::InGame)),
+            )
+            // Frame-rate phase (2026-11-22): the update split
+            // — the PostUpdate-start mark, ordered before
+            // transform propagation (see
+            // `perf::phase_mark_postupdate_start`).
+            .add_systems(
+                PostUpdate,
+                crate::perf::phase_mark_postupdate_start
+                    .run_if(in_state(AppState::InGame))
+                    .before(bevy::transform::TransformSystems::Propagate),
             )
             .add_systems(
                 Last,
@@ -478,11 +489,21 @@ impl Plugin for RuffleHudPlugin {
                 .insert_resource(RuffleHudTextureView::default())
                 .insert_resource(mailbox)
                 .insert_resource(crate::perf::RenderPhaseStart::default())
+                .insert_resource(crate::perf::RenderScheduleStart::default())
                 .add_systems(ExtractSchedule, extract_ruffle_hud)
                 .add_systems(ExtractSchedule, extract_app_exit)
                 .add_systems(
                     ExtractSchedule,
                     crate::perf::phase_mark_render_start,
+                )
+                // Frame-rate phase (2026-11-22): the render
+                // split — the Render-schedule-start mark,
+                // ordered before the first render set (see
+                // `perf::phase_mark_render_schedule_start`).
+                .add_systems(
+                    Render,
+                    crate::perf::phase_mark_render_schedule_start
+                        .before(RenderSystems::ExtractCommands),
                 )
                 .add_systems(RenderStartup, install_wgpu_error_handlers)
                 .add_systems(RenderStartup, clear_view_ruffle_hud_pipelines)

@@ -201,6 +201,14 @@ pub struct RenderPhaseAccum {
     sum_ms: f64,
     max_ms: f32,
     count: u32,
+    /// The render split (frame-rate phase, 2026-11-22):
+    /// extract-schedule vs render-schedule wall time.
+    /// `split_count` counts frames that recorded a split
+    /// (frames without a render-schedule start contribute to
+    /// the total only).
+    extract_sum_ms: f64,
+    rest_sum_ms: f64,
+    split_count: u32,
 }
 
 impl RenderPhaseAccum {
@@ -213,12 +221,29 @@ impl RenderPhaseAccum {
         self.count += 1;
     }
 
+    /// Record one frame's render split (extract + rest).
+    pub fn record_split(&mut self, extract_ms: f64, rest_ms: f64) {
+        self.extract_sum_ms += extract_ms;
+        self.rest_sum_ms += rest_ms;
+        self.split_count += 1;
+    }
+
     /// Take the accumulated (sum, max, count) and reset.
     pub fn drain(&mut self) -> (f64, f32, u32) {
         let out = (self.sum_ms, self.max_ms, self.count);
         self.sum_ms = 0.0;
         self.max_ms = 0.0;
         self.count = 0;
+        out
+    }
+
+    /// Take the accumulated split (extract sum, rest sum,
+    /// split count) and reset.
+    pub fn drain_split(&mut self) -> (f64, f64, u32) {
+        let out = (self.extract_sum_ms, self.rest_sum_ms, self.split_count);
+        self.extract_sum_ms = 0.0;
+        self.rest_sum_ms = 0.0;
+        self.split_count = 0;
         out
     }
 }
@@ -269,6 +294,31 @@ pub struct PhaseUpdateStart(pub Option<Instant>);
 #[derive(Debug, Resource, Default)]
 pub struct RenderPhaseStart(pub Option<Instant>);
 
+/// The Render schedule's start instant for this frame
+/// (render-world resource), written by
+/// `phase_mark_render_schedule_start` (Render, before
+/// `ExtractCommands`) and read by `phase_mark_render_end`.
+/// `None` when the marker did not run (a test app without it)
+/// — the end then records the total only, no split.
+#[derive(Debug, Resource, Default)]
+pub struct RenderScheduleStart(pub Option<Instant>);
+
+/// The PostUpdate schedule's start instant for this frame,
+/// written by `phase_mark_postupdate_start` (PostUpdate,
+/// ordered before transform propagation) and read by
+/// `phase_mark_update_end` (`Last`). `Option` for the same
+/// transition-frame reason as `PhaseUpdateStart`: in the
+/// Spawning→InGame transition frame PostUpdate runs as
+/// Spawning (start skipped) while `Last` runs as InGame.
+/// `None` means "no PostUpdate start this frame" and the end
+/// records the whole update as one segment (the split is
+/// skipped, the total is kept). Cleared by
+/// `reset_phase_mailbox` on InGame entry (a stale `Some`
+/// from the InGame→Spawning transition frame would otherwise
+/// misattribute the whole update to the finish segment).
+#[derive(Debug, Resource, Default)]
+pub struct PhaseSegmentStart(pub Option<Instant>);
+
 /// Accumulated phase stats for one window. Pure data —
 /// `record_update` / `drain_render` / `flush` are unit-tested
 /// without Bevy.
@@ -279,10 +329,27 @@ pub struct PhaseStats {
     frames: u32,
     update_total_ms: f64,
     update_max_ms: f32,
+    /// The update split (frame-rate phase, 2026-11-22):
+    /// `logic` = First→PostUpdate-start (game logic + input +
+    /// Bevy pre-work), `finish` = PostUpdate-start→Last-end
+    /// (transform propagation + UI + Last bookkeeping). The
+    /// boundary is approximate (see
+    /// `phase_mark_postupdate_start`); frames without a
+    /// segment start contribute to the total only.
+    update_logic_total_ms: f64,
+    update_finish_total_ms: f64,
+    update_split_frames: u32,
     frame_total_ms: f64,
     render_total_ms: f64,
     render_max_ms: f32,
     render_frames: u32,
+    /// The render split: `extract` = ExtractSchedule wall
+    /// time, `rest` = Render-schedule wall time (prepare /
+    /// queue / graph CPU + GPU backpressure). Frames without
+    /// a render-schedule start contribute to the total only.
+    render_extract_total_ms: f64,
+    render_rest_total_ms: f64,
+    render_split_frames: u32,
 }
 
 impl Default for PhaseStats {
@@ -293,10 +360,16 @@ impl Default for PhaseStats {
             frames: 0,
             update_total_ms: 0.0,
             update_max_ms: 0.0,
+            update_logic_total_ms: 0.0,
+            update_finish_total_ms: 0.0,
+            update_split_frames: 0,
             frame_total_ms: 0.0,
             render_total_ms: 0.0,
             render_max_ms: 0.0,
             render_frames: 0,
+            render_extract_total_ms: 0.0,
+            render_rest_total_ms: 0.0,
+            render_split_frames: 0,
         }
     }
 }
@@ -313,6 +386,16 @@ impl PhaseStats {
         self.frame_total_ms += frame_secs as f64 * 1000.0;
     }
 
+    /// Record one frame's update split (logic + finish, see
+    /// the field docs). Called only when the frame had a
+    /// PostUpdate start; frames without one contribute to the
+    /// total only, so `update_split_frames <= frames`.
+    pub fn record_update_split(&mut self, logic_ms: f64, finish_ms: f64) {
+        self.update_logic_total_ms += logic_ms;
+        self.update_finish_total_ms += finish_ms;
+        self.update_split_frames += 1;
+    }
+
     /// Fold in drained render-world durations for the window.
     pub fn drain_render(&mut self, sum_ms: f64, max_ms: f32, count: u32) {
         self.render_total_ms += sum_ms;
@@ -320,6 +403,14 @@ impl PhaseStats {
             self.render_max_ms = max_ms;
         }
         self.render_frames += count;
+    }
+
+    /// Fold in drained render-split durations (extract + rest)
+    /// for the window.
+    pub fn drain_render_split(&mut self, extract_sum_ms: f64, rest_sum_ms: f64, count: u32) {
+        self.render_extract_total_ms += extract_sum_ms;
+        self.render_rest_total_ms += rest_sum_ms;
+        self.render_split_frames += count;
     }
 
     /// Reset for a new window period (called on entering
@@ -331,10 +422,16 @@ impl PhaseStats {
         self.frames = 0;
         self.update_total_ms = 0.0;
         self.update_max_ms = 0.0;
+        self.update_logic_total_ms = 0.0;
+        self.update_finish_total_ms = 0.0;
+        self.update_split_frames = 0;
         self.frame_total_ms = 0.0;
         self.render_total_ms = 0.0;
         self.render_max_ms = 0.0;
         self.render_frames = 0;
+        self.render_extract_total_ms = 0.0;
+        self.render_rest_total_ms = 0.0;
+        self.render_split_frames = 0;
     }
 
     /// Whether the current window is due (same cadence as
@@ -364,7 +461,7 @@ impl PhaseStats {
             0.0
         };
         let present_avg = (frame_avg - update_avg - render_avg).max(0.0);
-        let line = format!(
+        let mut line = format!(
             "perf phase: window {}: update avg {:.1}ms max {:.1}ms, render avg {:.1}ms max {:.1}ms, frame avg {:.1}ms, present ~{:.1}ms",
             self.window_index,
             update_avg,
@@ -374,14 +471,40 @@ impl PhaseStats {
             frame_avg,
             present_avg,
         );
+        // The splits are appended (never interleaved) so the
+        // old prefix compares byte-for-byte with prior phone
+        // logs. A window with no split frames logs the old
+        // format (no split segment at all).
+        if self.update_split_frames > 0 {
+            let n = self.update_split_frames as f64;
+            line.push_str(&format!(
+                ", update split logic {:.1} / finish {:.1}ms",
+                self.update_logic_total_ms / n,
+                self.update_finish_total_ms / n,
+            ));
+        }
+        if self.render_split_frames > 0 {
+            let n = self.render_split_frames as f64;
+            line.push_str(&format!(
+                ", render split extract {:.1} / rest {:.1}ms",
+                self.render_extract_total_ms / n,
+                self.render_rest_total_ms / n,
+            ));
+        }
         self.window_index += 1;
         self.frames = 0;
         self.update_total_ms = 0.0;
         self.update_max_ms = 0.0;
+        self.update_logic_total_ms = 0.0;
+        self.update_finish_total_ms = 0.0;
+        self.update_split_frames = 0;
         self.frame_total_ms = 0.0;
         self.render_total_ms = 0.0;
         self.render_max_ms = 0.0;
         self.render_frames = 0;
+        self.render_extract_total_ms = 0.0;
+        self.render_rest_total_ms = 0.0;
+        self.render_split_frames = 0;
         self.window_start = now;
         Some(line)
     }
@@ -393,19 +516,45 @@ pub fn phase_mark_update_start(mut start: ResMut<PhaseUpdateStart>) {
     start.0 = Some(Instant::now());
 }
 
+/// Mark the PostUpdate schedule's start for this frame. Runs
+/// in `PostUpdate`, InGame-gated, ordered before
+/// `TransformSystems::Propagate` — so the update split
+/// measures (First→PostUpdate-start) = game logic + input +
+/// Bevy pre-work, and (PostUpdate-start→Last-end) = transform
+/// propagation + UI + Last bookkeeping. The boundary is
+/// approximate: Bevy UI layout runs in PostUpdate without an
+/// ordering constraint vs this marker, so it may land on
+/// either side (during gameplay, with no Bevy menus open, its
+/// cost is ~0). Our only PostUpdate system (the Ruffle
+/// dialogue UI refresh) lands in the finish segment.
+pub fn phase_mark_postupdate_start(mut start: ResMut<PhaseSegmentStart>) {
+    start.0 = Some(Instant::now());
+}
+
 /// Mark the main schedule's end for this frame and record the
-/// update duration + frame delta. Runs in `Last`, InGame-gated.
-/// Takes the start (`None` after): in the transition frame
-/// `First` ran as Spawning so there is no start, and the end
-/// records nothing rather than a stale ~56 s (see
-/// `PhaseUpdateStart`).
+/// update duration + frame delta (+ the update split when the
+/// frame had a PostUpdate start). Runs in `Last`,
+/// InGame-gated. Takes the start (`None` after): in the
+/// transition frame `First` ran as Spawning so there is no
+/// start, and the end records nothing rather than a stale
+/// ~56 s (see `PhaseUpdateStart`). The segment start is
+/// taken the same way (`None` after): a frame without a
+/// PostUpdate start contributes to the total only.
 pub fn phase_mark_update_end(
     mut start: ResMut<PhaseUpdateStart>,
+    mut segment: ResMut<PhaseSegmentStart>,
     time: Res<Time>,
     mut stats: ResMut<PhaseStats>,
 ) {
     if let Some(t0) = start.0.take() {
-        stats.record_update(t0.elapsed().as_secs_f64() * 1000.0, time.delta_secs());
+        let end = Instant::now();
+        let update_ms = end.duration_since(t0).as_secs_f64() * 1000.0;
+        stats.record_update(update_ms, time.delta_secs());
+        if let Some(t1) = segment.0.take() {
+            let logic_ms = t1.duration_since(t0).as_secs_f64() * 1000.0;
+            let finish_ms = end.duration_since(t1).as_secs_f64() * 1000.0;
+            stats.record_update_split(logic_ms, finish_ms);
+        }
     }
 }
 
@@ -431,6 +580,8 @@ pub fn log_phase_time(
         if let Ok(mut accum) = mailbox.0.lock() {
             let (sum, max, count) = accum.drain();
             stats.drain_render(sum, max, count);
+            let (extract_sum, rest_sum, split_count) = accum.drain_split();
+            stats.drain_render_split(extract_sum, rest_sum, split_count);
         }
         if let Some(line) = stats.flush(now) {
             crate::startup_log::log(&line);
@@ -461,17 +612,27 @@ pub fn log_phase_time(
 /// The GPU stats reset with it (`GpuStats::reset`): the
 /// store's histories hold Spawning frames, and the first
 /// InGame frame must clear them, not record them.
+///
+/// The segment start clears with it too: the InGame→Spawning
+/// transition frame sets `PhaseSegmentStart` in PostUpdate
+/// (as InGame) but `Last` runs as Spawning (end skipped),
+/// leaving a stale `Some` that would otherwise misattribute
+/// the next InGame entry's first update to the finish
+/// segment.
 pub fn reset_phase_mailbox(
     mailbox: Res<RenderPhaseMailbox>,
     mut stats: ResMut<PhaseStats>,
     mut start: ResMut<PhaseUpdateStart>,
+    mut segment: ResMut<PhaseSegmentStart>,
     mut gpu: ResMut<GpuStats>,
 ) {
     if let Ok(mut accum) = mailbox.0.lock() {
         accum.drain();
+        accum.drain_split();
     }
     stats.reset(Instant::now());
     start.0 = None;
+    segment.0 = None;
     gpu.reset();
 }
 
@@ -481,18 +642,39 @@ pub fn phase_mark_render_start(mut start: ResMut<RenderPhaseStart>) {
     start.0 = Some(Instant::now());
 }
 
+/// Mark the Render schedule's start for this frame (the
+/// extract/render boundary). Runs in the render world's
+/// `Render` schedule, ordered before
+/// `RenderSystems::ExtractCommands` (the first render set) —
+/// so the split measures (ExtractSchedule-start →
+/// Render-start) = extract, and (Render-start → Cleanup-end)
+/// = the rest (prepare / queue / graph CPU + GPU
+/// backpressure). The gap between the schedules (schedule
+/// switching) is negligible and lands in extract.
+pub fn phase_mark_render_schedule_start(mut start: ResMut<RenderScheduleStart>) {
+    start.0 = Some(Instant::now());
+}
+
 /// Mark the render schedule's end for this frame and record
-/// the render-world CPU duration into the mailbox. Runs in the
-/// render world's `RenderSystems::Cleanup` (the last render
-/// set — after the graph has executed).
+/// the render-world CPU duration into the mailbox (+ the
+/// render split when the frame had a Render-schedule start).
+/// Runs in the render world's `RenderSystems::Cleanup` (the
+/// last render set — after the graph has executed).
 pub fn phase_mark_render_end(
     start: Res<RenderPhaseStart>,
+    schedule_start: Res<RenderScheduleStart>,
     mailbox: Res<RenderPhaseMailbox>,
 ) {
     if let Some(t0) = start.0 {
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let end = Instant::now();
+        let ms = end.duration_since(t0).as_secs_f64() * 1000.0;
         if let Ok(mut accum) = mailbox.0.lock() {
             accum.record(ms);
+            if let Some(t1) = schedule_start.0 {
+                let extract_ms = t1.duration_since(t0).as_secs_f64() * 1000.0;
+                let rest_ms = end.duration_since(t1).as_secs_f64() * 1000.0;
+                accum.record_split(extract_ms, rest_ms);
+            }
         }
     }
 }
@@ -1460,6 +1642,48 @@ mod tests {
     }
 
     #[test]
+    fn phase_flush_appends_the_update_and_render_splits() {
+        let mut stats = PhaseStats::default();
+        for _ in 0..10 {
+            stats.record_update(10.0, 0.075);
+            stats.record_update_split(7.0, 3.0);
+        }
+        stats.drain_render(200.0, 25.0, 10);
+        stats.drain_render_split(50.0, 150.0, 10);
+        let now = Instant::now() + Duration::from_secs(6);
+        let line = stats.flush(now).expect("non-empty window flushes");
+        assert!(
+            line.contains("update split logic 7.0 / finish 3.0ms"),
+            "line was: {line}"
+        );
+        assert!(
+            line.contains("render split extract 5.0 / rest 15.0ms"),
+            "line was: {line}"
+        );
+        // The old prefix is untouched (comparability).
+        assert!(
+            line.contains("update avg 10.0ms max 10.0ms"),
+            "line was: {line}"
+        );
+        assert!(
+            line.contains("render avg 20.0ms max 25.0ms"),
+            "line was: {line}"
+        );
+    }
+
+    #[test]
+    fn phase_flush_without_splits_logs_the_old_format() {
+        // No split frames: no split segments at all (the old
+        // format, byte-for-byte).
+        let mut stats = PhaseStats::default();
+        stats.record_update(10.0, 0.075);
+        stats.drain_render(20.0, 25.0, 1);
+        let now = Instant::now() + Duration::from_secs(6);
+        let line = stats.flush(now).expect("non-empty window flushes");
+        assert!(!line.contains("split"), "line was: {line}");
+    }
+
+    #[test]
     fn phase_flush_on_empty_window_logs_nothing() {
         let mut stats = PhaseStats::default();
         let now = Instant::now() + Duration::from_secs(6);
@@ -1478,6 +1702,18 @@ mod tests {
         assert_eq!(count, 2);
         // Drained: the next drain is empty.
         assert_eq!(accum.drain(), (0.0, 0.0, 0));
+    }
+
+    #[test]
+    fn render_accum_split_records_and_drains() {
+        let mut accum = RenderPhaseAccum::default();
+        accum.record_split(5.0, 15.0);
+        accum.record_split(7.0, 13.0);
+        let (extract, rest, count) = accum.drain_split();
+        assert!((extract - 12.0).abs() < 1e-9);
+        assert!((rest - 28.0).abs() < 1e-9);
+        assert_eq!(count, 2);
+        assert_eq!(accum.drain_split(), (0.0, 0.0, 0));
     }
 
     #[test]
@@ -1515,6 +1751,7 @@ mod tests {
         )));
         app.insert_resource(RenderPhaseMailbox::default());
         app.insert_resource(PhaseStats::default());
+        app.insert_resource(PhaseSegmentStart::default());
         app.insert_resource(GpuStats::default());
         app.add_systems(Update, reset_phase_mailbox);
         app.update();
