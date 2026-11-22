@@ -4232,3 +4232,60 @@ phone; only render scale remains.
 **Next:** measurement instrumentation + P3 merge.rs fix
 (Ultron, started 2026-11-22 ~07:45 EST); the 120 Hz
 REQUEST waits on the rate measurement.
+
+## §51 — FRAME-RATE MEASUREMENT IMPLEMENTED + VERIFIED; v0.4.24 BUILDING (2026-11-22 ~11:05 EST)
+
+**HEADLINE: Ultron implemented the §50 measurement stack +
+the P3 merge fix in five commits (30b234f, d38b144, 831fa89,
+3a03d82, 0598c4e). Jarvis re-verified: diffs match the
+spec, desktop proof logs contain the claimed lines (6 vs 0
+shadow views, gpu: line with per-pass GPU/CPU, update/render
+splits), suite re-run 457/0/1 zero warnings, launch-gate
+green.**
+
+**What ships in v0.4.24:**
+- Display facts: JNI refresh rate (`display:
+  refresh_rate=<hz> Hz`) + render target size/scale +
+  present mode — decides the 120 Hz gate.
+- gpu: line per phase window (RenderDiagnosticsPlugin) —
+  separates GPU from CPU render time; per_view_shadow_pass
+  GPU total sizes D8.
+- Phase splits: update logic/finish + render extract/rest.
+- no_shadows config key + CLI flag (CLI > config >
+  default off; typo keeps shadows ON) — the phone shadow
+  A/B. ShadowsEnabled now inserted in the shared section
+  (both paths). Stale doc fixed (aff17fa).
+- P3: drop_merged_handles at Finish (scene.rs) — source
+  sub-mesh GPU buffers release at Finish instead of
+  occupying GPU memory for the scene's lifetime. Phone
+  effect UNMEASURED until the next phone log — do NOT
+  claim an improvement before then.
+
+**P3 deviation (accepted, Jarvis-verified):** the brief
+said "merge.rs only" — wrong premise, code-confirmed:
+mesh_cache lives in scene.rs SpawnProgress; merge.rs holds
+no handles. The scene.rs edit is 3 lines + doc, separate
+commit, trivially revertible. No concurrent scene.rs edit
+existed.
+
+**Two design findings:** GPU timestamp queries ARE
+available in Bevy 0.20 (RenderDiagnosticsPlugin). No
+per-system timing facility exists — the split brackets
+schedules instead (logic/finish, extract/rest); boundary
+approximate (UI layout unordered vs the marker), docs say
+so.
+
+**Pre-existing failure (NOT this work):** plain `cargo
+test --workspace` fails building EDI's untracked probe
+shader_flag_sweep.rs (uses prop.uv_offset.x; dovah-nif
+Vec2 is [f32;2]). Left unfixed — belongs to whoever runs
+the probe. The --lib pattern never builds examples.
+
+**Environment:** lavapipe wiped again (VM replacement) —
+Ultron reinstalled mesa 25.2.8. Disk quota hit 106G
+mid-step; cleaned to 77G used / 71G free. Lesson: check
+df before a dev-profile binary build.
+
+**Build:** bump 0.4.23 → 0.4.24 (8a2d8b1, two lines);
+worktree at 8a2d8b1; pre-build lockfile hash 4294e0c3…;
+build running.
