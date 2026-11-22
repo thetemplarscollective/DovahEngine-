@@ -663,6 +663,29 @@ struct CachedSubmesh {
     mergeable: bool,
 }
 
+/// Drop the merged sub-mesh handles from the mesh cache (P3
+/// recommendation 1, frame-rate phase 2026-11-22): remove
+/// every `mergeable` entry, keep the non-mergeable ones. Pure
+/// — unit-tested. Called from Finish, right after the
+/// individual mesh assets are removed: `meshes.remove` frees
+/// only the CPU-side main-world asset, and the GPU buffers
+/// release only when the LAST handle drops (Bevy's render
+/// world unloads on `AssetEvent::Unused`, not on `Removed`),
+/// so without this the cache held the only remaining handles
+/// and the merged mesh AND its source sub-meshes both occupied
+/// GPU memory for the scene's lifetime. Safe: all cache reads
+/// are in `spawn_nif` / `prefetch_nif_materials` (before
+/// Finish), floor-grid rasterization is already done, and the
+/// cache is per-scene (a fresh map per `begin_spawning`), so
+/// nothing reads it after Finish. Non-mergeable entries stay —
+/// their handles are also held by live entities, so dropping
+/// them would free nothing.
+fn drop_merged_handles(mesh_cache: &mut HashMap<String, Vec<CachedSubmesh>>) {
+    for entries in mesh_cache.values_mut() {
+        entries.retain(|entry| !entry.mergeable);
+    }
+}
+
 /// Material cache key: every input to the material builders
 /// (`try_material` / `real_material_sync`, via
 /// `material_cache_key`) that changes the built material must
@@ -4579,6 +4602,10 @@ pub(crate) fn spawn_chunk(
                 }
             }
         }
+        // P3 recommendation 1: drop the merged handles from
+        // the cache too, so the source sub-mesh GPU buffers
+        // release at Finish (see `drop_merged_handles`).
+        drop_merged_handles(&mut progress.mesh_cache);
         if merge_stats.merged_submeshes > 0 {
             crate::startup_log::log(&format!(
                 "scene build: merged {} sub-meshes ({} tris) into {} draws",
@@ -5199,6 +5226,47 @@ pub fn spawn_camera(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cached_submesh(mergeable: bool) -> CachedSubmesh {
+        CachedSubmesh {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            hinge_local: None,
+            angle_scale: 1.0,
+            spin_local: None,
+            blade_local: None,
+            uv_offset_anim: None,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            positions: Arc::new(vec![]),
+            indices: Arc::new(vec![]),
+            normals: Arc::new(vec![]),
+            uvs: Arc::new(vec![]),
+            tangents: Arc::new(vec![]),
+            mergeable,
+        }
+    }
+
+    #[test]
+    fn drop_merged_handles_keeps_only_non_mergeable_entries() {
+        // P3 recommendation 1: at Finish, the merged
+        // sub-mesh handles leave the cache (their GPU buffers
+        // release when the last handle drops); non-mergeable
+        // entries stay (live entities hold those handles).
+        let mut cache: HashMap<String, Vec<CachedSubmesh>> = HashMap::new();
+        cache.insert(
+            "a.nif".to_string(),
+            vec![cached_submesh(true), cached_submesh(false)],
+        );
+        cache.insert("b.nif".to_string(), vec![cached_submesh(true)]);
+        drop_merged_handles(&mut cache);
+        assert_eq!(cache["a.nif"].len(), 1);
+        assert!(!cache["a.nif"][0].mergeable);
+        assert!(
+            cache["b.nif"].is_empty(),
+            "an all-mergeable vec is emptied, not left behind"
+        );
+    }
 
     #[test]
     fn sun_shadows_from_flags_precedence() {

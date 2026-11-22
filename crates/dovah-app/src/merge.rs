@@ -41,15 +41,18 @@
 //! removes the individual mesh assets for merged sub-meshes (a
 //! later NPC placement of the same model needs the handle
 //! during the build, so the assets are created, then removed
-//! once the merged meshes exist). NOTE (P3, 2026-11-20): the
-//! removal frees only the CPU-side main-world asset. The GPU
-//! buffers are NOT freed — Bevy's render world ignores
-//! `AssetEvent::Removed` for unloading (only `Unused`, the
-//! last handle dropping, unloads), and `mesh_cache` retains
-//! the sub-mesh handles, so the merged mesh AND its source
-//! sub-meshes both occupy GPU memory for the scene's lifetime.
-//! The old claim that the merge "never doubles the
-//! steady-state geometry memory" was wrong for GPU memory.
+//! once the merged meshes exist). NOTE (P3, 2026-11-20; FIXED
+//! 2026-11-22): the removal frees only the CPU-side main-world
+//! asset — the GPU buffers release only when the LAST handle
+//! drops (Bevy's render world unloads on `AssetEvent::Unused`,
+//! not on `Removed`), and `mesh_cache` retained the sub-mesh
+//! handles, so the merged mesh AND its source sub-meshes both
+//! occupied GPU memory for the scene's lifetime. Finish now
+//! drops the merged handles from the cache too
+//! (`drop_merged_handles` in scene.rs), so the buffers release
+//! at Finish. The old claim that the merge "never doubles the
+//! steady-state geometry memory" was wrong for GPU memory
+//! until this fix.
 //! Mergeability is a STATIC property of the sub-mesh; the
 //! per-placement npc_ref check
 //! happens at record time, because the mesh cache is shared
