@@ -52,9 +52,13 @@
 //!   the injection replicates that override. Topic texts,
 //!   the speaker name, and subtitles are host-provided and already
 //!   resolved — no token work needed for them.
-//! * B3 (keycaps): `SetPlatform` is never called, so no keycap art
-//!   attaches — the button is a tap target with text. Flagged as
-//!   a Dylan decision in the handoff.
+//! * B3 (keycaps): `SetPlatform` IS called at settle with
+//!   PLATFORM_PC (0) — it hides the ExitButton's green+blue
+//!   placeholder via RefreshArt (§46) — but no keycap art
+//!   attaches, because the art names are never set (vanilla sets
+//!   them from the C++ host). The button is a tap target with
+//!   text. Attaching the [Tab] keycap (fix A+) is a Dylan
+//!   decision, still open in the handoff.
 //! * B7 (input): taps reach the player as mouse events at stage
 //!   coordinates (see [`stage_coords_for_tap`]); keyboard goes as
 //!   [`MenuKey`] presses. While the Ruffle dialogue is visible,
@@ -925,13 +929,27 @@ fn ruffle_dialogue_render_system(
         }
         if *settled_frames >= SETTLE_FRAMES {
             harness.call_root_function("InitExtensions", vec![]);
+            // §46: call SetPlatform(PLATFORM_PC=0, no PS3 swap) so
+            // CrossPlatformButtons.RefreshArt runs its
+            // unconditional tail (border._visible = false) and
+            // hides the green+blue placeholder. No keycap attaches
+            // (the art names are unset — vanilla sets them from
+            // the C++ host; the B3 tap-target default stands, A+
+            // needs Dylan's call). TopicList.SetPlatform also runs
+            // (BSScrollingList's): it only sets iPlatform +
+            // bMouseDrivenNav — no visual side effects (verified
+            // from the SWF dump).
+            harness.call_root_function(
+                "SetPlatform",
+                vec![Value::Number(0.0), Value::Bool(false)],
+            );
             drive_dialogue_from_state(harness, state, last_driven);
             *initialized = true;
             let open_ms = build_started
                 .map(|t| t.elapsed().as_secs_f64() * 1000.0)
                 .unwrap_or(0.0);
             crate::startup_log::log(&format!(
-                "ruffle dialogue: settled (10 frames), InitExtensions called — open cost {open_ms:.0}ms (build + settle)"
+                "ruffle dialogue: settled (10 frames), InitExtensions + SetPlatform called — open cost {open_ms:.0}ms (build + settle)"
             ));
         }
         return;
