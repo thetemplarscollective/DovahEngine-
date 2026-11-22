@@ -116,6 +116,15 @@ label = "Dovahengine Inn Test"
 # build (application-icon lines). The sigil-only version is NOT
 # the pick — do not swap it in.
 icon = "@mipmap/ic_launcher"
+# Mark Dovahengine as a game so Samsung's Gaming Hub / Game
+# Launcher picks it up on its own (Dylan, 2026-11-22).
+# isGame is the classic flag; appCategory="game" is the modern
+# replacement (isGame deprecated in Android 16 docs) — set both
+# so every launcher sees it. NEEDS THE PATCHED cargo-apk
+# (~/workspace/toolchain/): stock ndk-build 0.10.0 has no
+# fields for these attributes and silently drops them.
+is_game = true
+app_category = "game"
 
 [package.metadata.android.application.activity]
 orientation = "landscape"
