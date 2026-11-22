@@ -3909,3 +3909,78 @@ lines); screenshot archived:
   rule) dominate the log — hundreds of identical lines
   across the spawn. Known open item (Embry log throttle);
   the log is 805 lines mostly spam.
+
+## §46 — CORRECTION: the "UI crash" is the dialogue ExitButton rendering its placeholder bare (Dylan, 2026-11-21 ~22:18 EST)
+
+**HEADLINE: Dylan corrected the §45 reading — "No like the
+original hud crashed. See in the bottom right of the
+picture." He was right: the bottom-right of the screenshot
+shows a pure-green block beside the blue "Goodbye" bar, and
+that IS the crash he reported. ROOT CAUSE FOUND from the
+SWF bytes: the green + blue are shape 21 in Bethesda's
+dialoguemenu.swf — fills pure green (0,255,0) and blue
+(0,50,170), 176×26 px — sitting inside the "Button"
+symbol. In vanilla the placeholder is covered by
+runtime-attached keycap art and button state (SetPlatform
+→ CrossPlatformButtons); we never call SetPlatform (B3),
+so the placeholder renders bare. The process death (§45)
+is a SEPARATE open question — the log still stops dead at
++118.505s, and the next launch's exit info still decides
+it (lmkd vs wedge vs he closed it after seeing the UI
+break).**
+
+### Pixel measurement (screenshot 2048×945)
+
+- Green block: pure #00FF00 (modal (0,255,1)/(0,255,0)),
+  ~34×37 px at x 1804–1838, y 905–942 — immediately left
+  of the Goodbye text = the keycap slot.
+- Blue bar: modal (0,123,213) #007BDB, ~198×37 px at x
+  1839–2037, same y-range — the ExitButton background.
+- Aspect of the pair (232×37 ≈ 6.3) matches shape 21's
+  bounds (176×26 ≈ 6.8) within measurement error.
+
+### SWF forensics (dialoguemenu.swf extracted from Skyrim -
+Interface.bsa via bsa_extract_one; 27,086 bytes — matches
+the log exactly)
+
+- Full fill census of all 11 shapes (Python SWF parser;
+  DefineShape4 needs TWO rects + a flags byte — the first
+  parse missed shape 21's fills): shape 21 (DefineShape4)
+  is the ONLY shape with green or blue fills: (0,50,170,
+  255) + (0,255,0,255). All other fills are black/grey/
+  white gradients.
+- Placement chain (exports + sprite bodies parsed): shape
+  21 → sprite 22 → "Button" (export 24) →
+  "DialogueMenuObj" (export 35) → root.
+- The "Tab" keycap (export 12) has NO static placement
+  anywhere — it attaches at runtime via ActionScript
+  (CrossPlatformButtons/SetPlatform). Our code never calls
+  SetPlatform (ruffle_dialogue.rs B3 doc) → the keycap
+  never attaches → the green placeholder slot renders
+  bare.
+- The blue renders brighter than its fill (measured
+  (0,123,213) vs fill (0,50,170)) — a placement color
+  transform is the SUSPECTED mechanism (a multiply of
+  ~(1, 2.46, 1.25) fits both colors exactly); NOT verified
+  (CXFORMs not parsed).
+- Ruled out: Ruffle missing-content placeholder (no green
+  fallback in vendored Ruffle — only a debug-UI color name
+  + a Color::GREEN constant); Bevy dialogue fallback
+  (gold/white/black only, dialogue.rs); HUD leak (HUD
+  player pauses + node hides when dialogue opens,
+  ruffle.rs:1048-1051).
+
+### What remains unknown (fix investigation)
+
+- Which ActionScript path covers/hides shape 21 in vanilla
+  (SetPlatform branch? button-state drive? _visible
+  toggle?) — determines the minimal fix: (a) call
+  SetPlatform (B3 — Dylan decision: keycaps on touch),
+  (b) hide the placeholder layer when no keycap art is
+  present, (c) drive the button to the correct state.
+- The process death (§45) is unchanged: log stops at
+  +118.505s, no panic/error; next launch's exit info
+  decides.
+- Ultron (read-only investigation) spawned 2026-11-21
+  ~22:2x EST with this brief; NO code changes until the
+  mechanism is identified (Dylan's rules).
