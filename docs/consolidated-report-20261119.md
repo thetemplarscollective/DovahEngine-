@@ -4289,3 +4289,24 @@ df before a dev-profile binary build.
 **Build:** bump 0.4.23 → 0.4.24 (8a2d8b1, two lines);
 worktree at 8a2d8b1; pre-build lockfile hash 4294e0c3…;
 build running.
+
+## §52 — v0.4.24 DELIVERED (2026-11-22 ~11:13 EST)
+
+**HEADLINE: v0.4.24 is built, verified, and delivered — the
+measurement build. APK 498,993,825 B, sha256 9f13cd12…,
+versionCode 16778264, versionName 0.4.24, apksigner v2+v3
+true, Law B count 1, new-code strings present
+(refresh_rate=, no-shadows: enabled, update split logic),
+lockfile byte-identical. Drive:
+106EwX4-U7Ep8KLTU-QKGA8xWp5zo6hrc.**
+
+**Playtest (the real gate):** install over v0.4.23; same
+route (inn → outside → Trader in/out → Sven's in/out, or
+as far as it gets); copy the log before relaunching. The
+log now answers: (1) the actual refresh rate (60 vs 120 Hz
+— decides the 120 Hz request); (2) GPU vs CPU render time
+per pass (gpu: line); (3) update/render splits; (4)
+whether the P3 fix flattens the fps decline across scenes.
+The no_shadows A/B is a SEPARATE run (add `no_shadows = on`
+to dovahengine.cfg) — do not combine with the baseline run
+or the variables confound.
