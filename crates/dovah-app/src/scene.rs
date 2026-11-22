@@ -3787,9 +3787,10 @@ pub fn begin_spawning(
     // `--no-normal-maps` (desktop-proof aid). Absent =
     // enabled — the windowed path never inserts this.
     normal_maps: Option<Res<NormalMaps>>,
-    // Face-features diagnostic: shadows off only with
-    // `--no-shadows`. Absent = enabled — the windowed path
-    // never inserts this.
+    // Frame-rate phase (§50): shadows off with `--no-shadows`
+    // or the `no_shadows` config key (CLI wins). Absent =
+    // enabled — the windowed path inserts ShadowsEnabled from
+    // the effective setting, so the phone CAN run shadowless.
     shadows: Option<Res<ShadowsEnabled>>,
     // Round 4 priority 1: sun shadows on only with
     // `--sun-shadows` (desktop-proof diagnostic). Absent =
