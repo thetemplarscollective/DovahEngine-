@@ -4019,3 +4019,132 @@ decides it.**
    (confirms his close) but cannot prove the wedge —
    reproducibility (does the second click freeze again?)
    is the real test.
+
+## §48 — Ultron's investigation VERIFIED: both HUD defects have confirmed root causes + minimal fixes (2026-11-21 ~22:40 EST)
+
+**HEADLINE: Jarvis re-verified Ultron's handoff against the
+code and the SWF dump — both causes are CONFIRMED, not
+just claimed. (1) The green block: Bethesda's
+CrossPlatformButtons.RefreshArt() hides the placeholder
+(`this.border._visible = false`, unconditional tail) and
+only runs when the host calls SetPlatform — which we never
+do. (2) The freeze: the host drive is change-detected on
+`selected`, SkipText never clears it, so clicking the same
+topic twice drives NOTHING on the second click — and the
+SWF clears its progress flag on every click, re-armed only
+by the NotifyVoiceReady the host never sends. Permanent
+lockout, no wedge needed. Both fixes are minimal one-spot
+changes in ruffle_dialogue.rs (Ultron implementing). The
+blue-brightness question is a separate SUSPECTED pipeline
+double-conversion, not blocking either fix.**
+
+### §46 verification (placeholder)
+
+- Dump line 172: sprite 22 (the shape-21 holder) is
+  placed with name **'border'** — the clip RefreshArt
+  hides. Constant pool (line 11617) carries every claimed
+  name: SetPlatform, RefreshArt, border, _visible,
+  PLATFORM_PC/PC_GAMEPAD/360/PS3, PCButton, attachMovie,
+  PS3_A/PS3_B.
+- RefreshArt body (dump ~11700–11900): the art-attach
+  branches converge (Jumps) on a tail doing
+  `border._visible = false`. The "every path" sub-claim
+  rests on Ultron's jump-target decode; the tail itself
+  Jarvis confirmed from the dump text.
+- Root DoAction (line 533): `DefineFunction2
+  SetPlatform(aPlatform, abPS3Switch)` — a ROOT-timeline
+  function taking (platform, PS3-switch), so
+  `call_root_function` is the correct vehicle (not a
+  GameDelegate callback).
+- No ActionScript in the SWF sets the art names
+  (PCButton etc.) — vanilla gets them from the C++ host.
+  Consequence: SetPlatform(0) alone hides the border but
+  attaches no keycap (text-only button) — matches the B3
+  tap-target default. Vanilla-exact [Tab] keycap needs
+  Dylan's B3 call (fix A+).
+- Shape 21 geometry (Ultron, from the shape records):
+  green = 26×26 left keycap slot, blue = 150×26 right bar;
+  keycap attaches at _x − _width, exactly over the green
+  slot. Position closes M5 gap 1's geometry (Lock("BR") +
+  (−50,−30) nudge → stage (1230,690); transform chain
+  predicts the screenshot to ~1 px in y / right edge).
+  The bar extends 100 px past the stage edge yet renders
+  fully — Ruffle renders off-stage content into the
+  letterbox region (reconciles M5's "clipped" desktop
+  render with the phone's full bar).
+- Ruled out: button states (border untouched in all 40
+  frames), placement CXFORM (none on the chain), missing
+  imports, base Button class (zero border refs).
+
+### §47 verification (freeze)
+
+- Host, read directly (ruffle_dialogue.rs): TopicClicked
+  sets `dialogue.selected = Some(index)` (state only,
+  line 622); SkipText bumps ONLY `show_list_request`
+  (line 635) and never clears `selected`;
+  `dialogue_drive_actions` line 1071:
+  `show_response: !full && prev.selected != next.selected`.
+  Click 1 (None→Some(0)) drives; skip re-shows the list;
+  click 2 (Some(0)→Some(0)) drives NOTHING — no
+  ShowDialogueText, no NotifyVoiceReady. CONFIRMED.
+- SWF, read directly (dump): `onItemSelect` (line 12702)
+  gates on `bAllowProgress` and sets it False (lines
+  12752, 12772); `OnVoiceReady` → `StartProgressTimer` →
+  `bAllowProgress = False` + `setInterval(SetAllowProgress,
+  ALLOW_PROGRESS_DELAY)`; `SetAllowProgress` sets it True
+  (line 12531). NotifyVoiceReady is the ONLY re-arm.
+  After click 2, bAllowProgress is false forever: topics,
+  skip, Goodbye, TAB all gated. CONFIRMED.
+- The drive code's own comment (show_list branch) shows
+  the author KNEW the re-arm requirement and handled it
+  for the skip path — the missed case is the repeat click
+  with no selection change.
+- The screenshot's visible response is the LEFTOVER from
+  click 1's ShowDialogueText (same topic, same text) —
+  not evidence click 2 drove anything.
+- Wedge ruled out as a code-level defect (Ultron traced
+  every lock/wait/channel: four short-held never-nested
+  mutexes, all .expect() → panic not wedge, no panic in
+  the log, no channel receives, no waits, no unbounded
+  loops). The missing heartbeat is consistent with Dylan
+  closing within ~3.4s (window 11 due ~+121.9s). His
+  timing answer is still welcome but no longer blocks
+  anything — the lockout mechanism stands regardless.
+- No host-side escape exists (no back-button handler;
+  Bevy dialogue hidden while Ruffle is active).
+  Observability gap (not a cause): the drive logs no
+  per-call results — a silent harness.call failure would
+  be invisible.
+
+### Fixes (Ultron implementing, 2026-11-21 ~22:40 EST)
+
+1. **Placeholder**: one line in
+   `ruffle_dialogue_render_system` after
+   `call_root_function("InitExtensions", vec![])` (line
+   927): `harness.call_root_function("SetPlatform",
+   vec![Value::Number(0.0), Value::Bool(false)])`.
+   Check item: TopicList.SetPlatform also runs
+   (BSScrollingList's). Fallback B (set
+   ExitButton.border._visible=false directly) and A+
+   (PCArt="Tab" first — needs Dylan's B3 call)
+   documented in the handoff.
+2. **Freeze**: make topic clicks events, not state — add
+   `response_request: u32` to RuffleDialogueState
+   (mirroring show_list_request), bump in
+   consume_ruffle_dialogue_calls on every TopicClicked,
+   fire show_response on the counter change in
+   dialogue_drive_actions. Unit test mirroring the
+   existing skip-counter test specified. Alternative
+   (clear selected on SkipText) documented with its
+   pitfall (would re-show the greeting).
+- Handoff doc: docs/hud-shape21-investigation-ultron-
+  handoff-draft.md (539 lines, untracked, read-only
+  throughout — no code changes, no builds).
+- Blue brightness: measured (0,123,213) vs fill
+  (0,50,170) fits a linear→sRGB re-encode to ±1 LSB —
+  SUSPECTED pipeline double-conversion, needs a pipeline
+  check; separate issue, uniform across the dialogue UI,
+  NOT blocking either fix. Note the dialogue frame path
+  already uses Rgba8Unorm precisely to avoid a second
+  conversion (upload_ruffle_dialogue_frame doc) — the
+  check starts there.
