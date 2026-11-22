@@ -1128,6 +1128,13 @@ fn run() -> Result<(), String> {
                         })
                         .disable::<WinitPlugin>(),
                 )
+                // Frame-rate phase (2026-11-22): per-pass CPU
+                // + GPU time via wgpu timestamp queries
+                // (RenderDiagnosticsPlugin) — the `gpu:` line
+                // in perf.rs reads its DiagnosticsStore paths.
+                // Vulkan/DX12 record GPU time; other backends
+                // record CPU time only. Added on both paths.
+                .add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
                 // The state machine (Loading -> Spawning ->
                 // InGame) is shared with the windowed path —
                 // the screenshot runner pumps Spawning until the
@@ -1472,6 +1479,10 @@ fn build_windowed_app(
         // Plugins FIRST: registers the StateTransition schedule
         // that init_state needs (see the doc comment).
         .add_plugins(plugins)
+        // Frame-rate phase (2026-11-22): per-pass CPU + GPU
+        // time (same plugin as the screenshot branch — both
+        // paths, so the phone log carries the `gpu:` line).
+        .add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
         .init_state::<AppState>()
         .init_resource::<DoorState>()
         .init_resource::<doors::DoorMemory>()

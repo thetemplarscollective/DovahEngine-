@@ -401,6 +401,7 @@ impl Plugin for RuffleHudPlugin {
             .init_resource::<crate::perf::PhaseStats>()
             .init_resource::<crate::perf::PhaseUpdateStart>()
             .init_resource::<crate::perf::RenderPhaseMailbox>()
+            .init_resource::<crate::perf::GpuStats>()
             .add_systems(
                 First,
                 crate::perf::phase_mark_update_start.run_if(in_state(AppState::InGame)),

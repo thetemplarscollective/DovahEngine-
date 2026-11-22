@@ -28,6 +28,7 @@ use std::time::Duration;
 use std::collections::HashMap;
 use std::time::Instant;
 
+use bevy::diagnostic::{DiagnosticPath, DiagnosticsStore};
 use bevy::pbr::StandardMaterial;
 use bevy::prelude::*;
 
@@ -165,13 +166,21 @@ pub fn log_frame_time(time: Res<Time>, mut stats: ResMut<FrameStats>) {
 //   frame delta = update (main schedule) + render (extract +
 //   render systems + graph CPU) + present wait.
 //
-// The render number is the render world's CPU time, NOT GPU
-// execution time — the GPU hides in present wait (the CPU
-// blocks at swapchain acquire when the GPU is behind), so a
-// large present share means GPU-bound. On the desktop
-// screenshot path the ScheduleRunner ticks at 30 Hz, so the
-// present share there is schedule wait, not GPU wait — only
-// the update/render averages are meaningful on desktop.
+// CORRECTION (frame-rate phase, §2 of the 2026-11-22
+// investigation): the present share is NOT a GPU-wait signal.
+// Update and render run in PARALLEL (Bevy pipelined
+// rendering), so update + render > frame in nearly every
+// steady window and the residual clamps to 0.0 ms — a
+// mathematical artifact, not a measurement. It reads 0.0 ms
+// whether the GPU is idle or saturated. The §8 "CPU-bound,
+// not GPU-bound" verdict, which cited present ~0.0 ms, is
+// UNSUPPORTED. The real GPU measurement is the `gpu:` line
+// (timestamp queries — see `GpuStats` below); the present
+// column stays in the line for log comparability only.
+// On the desktop screenshot path the ScheduleRunner ticks at
+// 30 Hz, so the present share there is schedule wait, not
+// GPU wait — only the update/render averages are meaningful
+// on desktop.
 //
 // Wiring (see `RuffleHudPlugin`): `phase_mark_update_start`
 // runs in `First`, `phase_mark_update_end` in `Last` (both
@@ -337,9 +346,10 @@ impl PhaseStats {
     /// Format the window's summary line and reset. Returns
     /// `None` when no frames were recorded. The present share
     /// is the residual (frame − update − render, clamped at 0)
-    /// — on the phone it is the GPU-wait signal; on the desktop
-    /// screenshot path it is schedule wait (see the module
-    /// docs) and must not be read as GPU time.
+    /// — it is NOT a GPU-wait signal (see the module docs:
+    /// pipelining makes the residual 0.0 ms whether the GPU is
+    /// idle or saturated). The `gpu:` line is the GPU
+    /// measurement.
     pub fn flush(&mut self, now: Instant) -> Option<String> {
         if self.frames == 0 {
             self.window_start = now;
@@ -401,8 +411,21 @@ pub fn phase_mark_update_end(
 
 /// Drain the render mailbox into the window stats and log the
 /// phase summary when due. Registered InGame-only from
-/// `RuffleHudPlugin`, alongside `log_frame_time`.
-pub fn log_phase_time(mailbox: Res<RenderPhaseMailbox>, mut stats: ResMut<PhaseStats>) {
+/// `RuffleHudPlugin`, alongside `log_frame_time`. The GPU
+/// diagnostics are consumed EVERY frame (before the window
+/// check) — the store's histories hold one frame's
+/// measurements, and skipping a frame would drop them. The
+/// `gpu:` line flushes with the phase line (same window, same
+/// index) — never alone, so the two lines always pair up.
+pub fn log_phase_time(
+    mailbox: Res<RenderPhaseMailbox>,
+    mut stats: ResMut<PhaseStats>,
+    mut gpu: ResMut<GpuStats>,
+    store: Option<ResMut<DiagnosticsStore>>,
+) {
+    if let Some(mut store) = store {
+        gpu.record_frame(&mut store);
+    }
     let now = Instant::now();
     if stats.window_due(now) {
         if let Ok(mut accum) = mailbox.0.lock() {
@@ -411,6 +434,9 @@ pub fn log_phase_time(mailbox: Res<RenderPhaseMailbox>, mut stats: ResMut<PhaseS
         }
         if let Some(line) = stats.flush(now) {
             crate::startup_log::log(&line);
+            if let Some(gpu_line) = gpu.flush() {
+                crate::startup_log::log(&gpu_line);
+            }
         }
     }
 }
@@ -431,16 +457,22 @@ pub fn log_phase_time(mailbox: Res<RenderPhaseMailbox>, mut stats: ResMut<PhaseS
 /// makes the transition frame's end record nothing (the
 /// `None` case), and the next frame's `First` sets a fresh
 /// start.
+///
+/// The GPU stats reset with it (`GpuStats::reset`): the
+/// store's histories hold Spawning frames, and the first
+/// InGame frame must clear them, not record them.
 pub fn reset_phase_mailbox(
     mailbox: Res<RenderPhaseMailbox>,
     mut stats: ResMut<PhaseStats>,
     mut start: ResMut<PhaseUpdateStart>,
+    mut gpu: ResMut<GpuStats>,
 ) {
     if let Ok(mut accum) = mailbox.0.lock() {
         accum.drain();
     }
     stats.reset(Instant::now());
     start.0 = None;
+    gpu.reset();
 }
 
 /// Mark the render schedule's start for this frame. Runs in
@@ -462,6 +494,230 @@ pub fn phase_mark_render_end(
         if let Ok(mut accum) = mailbox.0.lock() {
             accum.record(ms);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// GPU timing (frame-rate phase, 2026-11-22): wgpu timestamp
+// queries via Bevy's RenderDiagnosticsPlugin.
+//
+// This is the measurement the §2 correction calls for: the
+// present residual cannot separate GPU time from CPU render
+// time, so the split is taken from Bevy's own per-pass spans
+// instead. `RenderDiagnosticsPlugin` (added on both app paths
+// in lib.rs) records each render pass's CPU + GPU elapsed time
+// into the `DiagnosticsStore` — GPU time via wgpu timestamp
+// queries on Vulkan/DX12, CPU time only on other backends —
+// and [`GpuStats`] accumulates it per 5 s window into a
+// `gpu:` line next to the `perf phase:` line.
+//
+// Which spans exist depends on the scene + the passes Bevy
+// runs: the main passes, the shadow pass, clustering, mesh
+// preprocessing, and the sky are the ones that matter here. A
+// span that never appears (SSAO off, no transmissive pass) is
+// omitted from the line, never faked as 0.
+//
+// Two honesty notes:
+// - The values lag 1–2 frames (async timestamp readback);
+//   window averages don't care.
+// - The Ruffle HUD's GPU time is NOT here: Ruffle renders on
+//   its own wgpu queue, and Bevy's recorder only sees Bevy's
+//   passes. The `perf ruffle:` render column is Ruffle's
+//   CPU-side command-build time (`player.render()` wall time
+//   in the harness), not GPU execution.
+//
+// Cost: one timestamp-query resolve encoder + buffer readback
+// per frame (Bevy's plugin), plus one DiagnosticsStore lookup
+// per span per frame here — negligible next to a 40+ ms frame.
+
+/// Render passes whose GPU/CPU time the `gpu:` line reports.
+/// These are the span names Bevy's own nodes record (the
+/// main passes in bevy_core_pipeline, the shadow pass +
+/// clustering + preprocessing in bevy_pbr). Kept in this
+/// order in the line, so windows compare column by column.
+const GPU_SPANS: &[&str] = &[
+    "main_opaque_pass_3d",
+    "main_transparent_pass_3d",
+    "main_transmissive_pass_3d",
+    "per_view_shadow_pass",
+    "clustering",
+    "early_mesh_preprocessing",
+    "late_mesh_preprocessing",
+    "render_sky",
+    "ssao",
+    "ssr",
+    "volumetric_lighting",
+    "deferred_lighting",
+];
+
+/// One span's accumulated per-frame times for a window.
+/// `gpu_frames` counts FRAMES in which the span recorded at
+/// least one GPU measurement (not measurements — the shadow
+/// pass records one per cubemap face, so the average is the
+/// per-frame shadow total, not the per-face time).
+#[derive(Debug, Default, Clone, Copy)]
+struct GpuSpanAccum {
+    gpu_sum_ms: f64,
+    gpu_frames: u32,
+    cpu_sum_ms: f64,
+    cpu_frames: u32,
+}
+
+/// Accumulated GPU/CPU per-pass times for one window. Pure
+/// data — `record_frame` / `flush` are unit-tested with a
+/// real `DiagnosticsStore` (no Bevy app).
+#[derive(Debug, Resource)]
+pub struct GpuStats {
+    window_index: u32,
+    spans: HashMap<&'static str, GpuSpanAccum>,
+    /// Precomputed `render/<span>/elapsed_gpu|elapsed_cpu`
+    /// paths (built once — no per-frame allocation).
+    paths: Vec<(&'static str, DiagnosticPath, DiagnosticPath)>,
+    /// False until the first `record_frame` after a reset:
+    /// that call only clears the store's histories (they hold
+    /// Spawning frames, which are not InGame frames) and
+    /// records nothing.
+    primed: bool,
+    /// Whether the "no render diagnostics" note has been
+    /// logged (once per app run — the absence is signal, but
+    /// not once per window).
+    absence_noted: bool,
+}
+
+impl Default for GpuStats {
+    fn default() -> Self {
+        Self {
+            window_index: 0,
+            spans: HashMap::new(),
+            paths: GPU_SPANS
+                .iter()
+                .map(|span| {
+                    (
+                        *span,
+                        DiagnosticPath::new(format!("render/{span}/elapsed_gpu")),
+                        DiagnosticPath::new(format!("render/{span}/elapsed_cpu")),
+                    )
+                })
+                .collect(),
+            primed: false,
+            absence_noted: false,
+        }
+    }
+}
+
+/// Sum a diagnostic's history and clear it, returning the
+/// sum — `None` when the diagnostic does not exist or has no
+/// measurements. Summing (not `value()`) matters: a span may
+/// record several measurements per frame (the shadow pass
+/// records one per cubemap face), and `value()` returns only
+/// the latest. Clearing every frame keeps the store's
+/// 120-measurement history cap from ever binding.
+fn consume_history(store: &mut DiagnosticsStore, path: &DiagnosticPath) -> Option<f64> {
+    let diagnostic = store.get_mut(path)?;
+    let mut sum = 0.0;
+    let mut count = 0u32;
+    for value in diagnostic.values() {
+        sum += *value;
+        count += 1;
+    }
+    diagnostic.clear_history();
+    if count > 0 {
+        Some(sum)
+    } else {
+        None
+    }
+}
+
+impl GpuStats {
+    /// Consume this frame's render diagnostics from the store
+    /// (one call per frame, from `log_phase_time`, after
+    /// PreUpdate's `sync_diagnostics` — so the histories hold
+    /// exactly this frame's measurements).
+    pub fn record_frame(&mut self, store: &mut DiagnosticsStore) {
+        // Consume first (borrows only the paths + the store),
+        // then fold into the spans — the two borrows of `self`
+        // cannot overlap. A fixed array, not a Vec: no
+        // per-frame allocation.
+        let mut frame: [(Option<f64>, Option<f64>); GPU_SPANS.len()] =
+            [(None, None); GPU_SPANS.len()];
+        for (i, (_, gpu_path, cpu_path)) in self.paths.iter().enumerate() {
+            frame[i] = (
+                consume_history(store, gpu_path),
+                consume_history(store, cpu_path),
+            );
+        }
+        if !self.primed {
+            // First frame after a reset: the histories held
+            // Spawning frames — consumed above, recorded
+            // nowhere.
+            self.primed = true;
+            return;
+        }
+        for (i, span) in GPU_SPANS.iter().enumerate() {
+            let (gpu, cpu) = frame[i];
+            if gpu.is_none() && cpu.is_none() {
+                continue;
+            }
+            let accum = self.spans.entry(span).or_default();
+            if let Some(sum) = gpu {
+                accum.gpu_sum_ms += sum;
+                accum.gpu_frames += 1;
+            }
+            if let Some(sum) = cpu {
+                accum.cpu_sum_ms += sum;
+                accum.cpu_frames += 1;
+            }
+        }
+    }
+
+    /// Reset for a new InGame entry (called from
+    /// `reset_phase_mailbox`): drop the window's spans and
+    /// un-prime, so the first frame after entry clears the
+    /// Spawning histories instead of recording them. The
+    /// window index is NOT reset (it counts windows, like
+    /// `PhaseStats`), and the absence note stays once-per-run.
+    pub fn reset(&mut self) {
+        self.spans.clear();
+        self.primed = false;
+    }
+
+    /// Format the window's `gpu:` line and reset. Returns
+    /// `None` when no span recorded anything this window —
+    /// except the first such window, which logs the absence
+    /// note instead (a missing plugin or unsupported queries
+    /// is signal, once).
+    pub fn flush(&mut self) -> Option<String> {
+        if self.spans.is_empty() {
+            if self.absence_noted {
+                return None;
+            }
+            self.absence_noted = true;
+            return Some(
+                "gpu: no render diagnostics (timestamp queries unsupported or RenderDiagnosticsPlugin absent)"
+                    .to_string(),
+            );
+        }
+        let mut parts: Vec<String> = Vec::new();
+        for span in GPU_SPANS {
+            let Some(accum) = self.spans.get(span) else {
+                continue;
+            };
+            let gpu = if accum.gpu_frames > 0 {
+                format!("gpu {:.1}", accum.gpu_sum_ms / accum.gpu_frames as f64)
+            } else {
+                "gpu n/a".to_string()
+            };
+            let cpu = if accum.cpu_frames > 0 {
+                format!("cpu {:.1}", accum.cpu_sum_ms / accum.cpu_frames as f64)
+            } else {
+                "cpu n/a".to_string()
+            };
+            parts.push(format!("{span} {gpu} {cpu}"));
+        }
+        let line = format!("gpu: window {}: {}", self.window_index, parts.join(", "));
+        self.window_index += 1;
+        self.spans.clear();
+        Some(line)
     }
 }
 
@@ -1259,6 +1515,7 @@ mod tests {
         )));
         app.insert_resource(RenderPhaseMailbox::default());
         app.insert_resource(PhaseStats::default());
+        app.insert_resource(GpuStats::default());
         app.add_systems(Update, reset_phase_mailbox);
         app.update();
         let start = app.world().resource::<PhaseUpdateStart>();
@@ -1266,6 +1523,101 @@ mod tests {
             start.0.is_none(),
             "stale update start survives the OnEnter reset"
         );
+    }
+
+    #[test]
+    fn gpu_stats_accumulates_per_frame_sums_and_flushes_averages() {
+        use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
+        fn add_measurement(store: &mut DiagnosticsStore, path: &DiagnosticPath, value: f64) {
+            store
+                .get_mut(path)
+                .expect("diagnostic added by the test")
+                .add_measurement(DiagnosticMeasurement {
+                    time: std::time::Instant::now(),
+                    value,
+                });
+        }
+        let mut stats = GpuStats::default();
+        let mut store = DiagnosticsStore::default();
+        let gpu_path =
+            DiagnosticPath::new("render/main_opaque_pass_3d/elapsed_gpu");
+        let cpu_path =
+            DiagnosticPath::new("render/main_opaque_pass_3d/elapsed_cpu");
+        store.add(Diagnostic::new(gpu_path.clone()).with_suffix("ms"));
+        store.add(Diagnostic::new(cpu_path.clone()).with_suffix("ms"));
+        // A stale Spawning measurement: the first record_frame
+        // (unprimed) consumes it and records nothing.
+        add_measurement(&mut store, &gpu_path, 999.0);
+        stats.record_frame(&mut store);
+        // Two InGame frames: 10 + 14 ms GPU, 2 + 4 ms CPU.
+        add_measurement(&mut store, &gpu_path, 10.0);
+        add_measurement(&mut store, &cpu_path, 2.0);
+        stats.record_frame(&mut store);
+        add_measurement(&mut store, &gpu_path, 14.0);
+        add_measurement(&mut store, &cpu_path, 4.0);
+        stats.record_frame(&mut store);
+        let line = stats.flush().expect("window with data flushes");
+        assert!(line.contains("gpu: window 0:"), "line was: {line}");
+        assert!(
+            line.contains("main_opaque_pass_3d gpu 12.0 cpu 3.0"),
+            "line was: {line}"
+        );
+        // No other span appears (only the opaque pass had data).
+        assert!(
+            !line.contains("per_view_shadow_pass"),
+            "line was: {line}"
+        );
+        // The next window starts clean at index 1.
+        add_measurement(&mut store, &gpu_path, 6.0);
+        stats.record_frame(&mut store);
+        let line2 = stats.flush().expect("second window flushes");
+        assert!(line2.contains("gpu: window 1:"), "line was: {line2}");
+        assert!(
+            line2.contains("main_opaque_pass_3d gpu 6.0 cpu n/a"),
+            "line was: {line2}"
+        );
+    }
+
+    #[test]
+    fn gpu_stats_sums_multiple_measurements_per_frame() {
+        use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
+        // The shadow pass records one measurement per cubemap
+        // face (6/frame for one shadow light) — the sum is the
+        // frame's shadow GPU time, not the last face's.
+        let mut stats = GpuStats::default();
+        let mut store = DiagnosticsStore::default();
+        let gpu_path =
+            DiagnosticPath::new("render/per_view_shadow_pass/elapsed_gpu");
+        store.add(Diagnostic::new(gpu_path.clone()).with_suffix("ms"));
+        stats.record_frame(&mut store); // prime (clears, records nothing)
+        for _ in 0..6 {
+            store
+                .get_mut(&gpu_path)
+                .expect("diagnostic added by the test")
+                .add_measurement(DiagnosticMeasurement {
+                    time: std::time::Instant::now(),
+                    value: 2.0,
+                });
+        }
+        stats.record_frame(&mut store);
+        let line = stats.flush().expect("window with data flushes");
+        assert!(
+            line.contains("per_view_shadow_pass gpu 12.0 cpu n/a"),
+            "line was: {line}"
+        );
+    }
+
+    #[test]
+    fn gpu_stats_flush_notes_absence_once() {
+        // No spans ever recorded: the first flush notes the
+        // absence (a missing plugin or unsupported queries is
+        // signal); later flushes stay silent.
+        let mut stats = GpuStats::default();
+        let line = stats
+            .flush()
+            .expect("first empty window notes the absence");
+        assert!(line.contains("no render diagnostics"), "line was: {line}");
+        assert!(stats.flush().is_none(), "the absence is noted once");
     }
 
     #[test]
