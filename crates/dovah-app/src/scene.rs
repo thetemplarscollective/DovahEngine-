@@ -4201,13 +4201,46 @@ pub(crate) fn spawn_chunk(
                     format!("; waiting on: {keys:?}")
                 }
             };
+            // P1 A2: the trailing item is phase-aware —
+            // `current_object` is written only in the Objects
+            // phase, so during Dressing/MapBake it printed a
+            // STALE object name (the FarmhouseLDoor01 stall in
+            // o790 was a stale name, not a slow object). Dressing
+            // names the land cell being baked; MapBake names the
+            // baker's progress. The bake STAGE (load|blend|mesh)
+            // is not available here (the bake is a single
+            // synchronous call from the chunk's perspective) —
+            // land index + grid only, no invented stage.
+            let current_item = match progress.phase {
+                SpawnPhase::Objects => progress.current_object.clone(),
+                SpawnPhase::Dressing => {
+                    if progress.next_land < cell.lands.len() {
+                        let grid = cell.lands[progress.next_land].grid;
+                        format!(
+                            "land {}/{} grid ({},{})",
+                            progress.next_land,
+                            cell.lands.len(),
+                            grid.0,
+                            grid.1
+                        )
+                    } else {
+                        "land done".to_string()
+                    }
+                }
+                SpawnPhase::MapBake => progress
+                    .map_baker
+                    .as_ref()
+                    .map(|b| b.progress_text())
+                    .unwrap_or_else(|| "map bake".to_string()),
+                _ => progress.current_object.clone(),
+            };
             crate::startup_log::log(&format!(
                 "build heartbeat: phase {:?} objects {}/{} (+{} pending) — {}{}",
                 progress.phase,
                 progress.next_object,
                 cell.objects.len(),
                 progress.pending_objects.len(),
-                progress.current_object,
+                current_item,
                 waiting,
             ));
         }
