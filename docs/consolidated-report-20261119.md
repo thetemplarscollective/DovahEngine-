@@ -5507,3 +5507,42 @@ spans/timestamps/A-B → P3 bake move → P2 native-BC (if
 the probe says yes) → P5 mirror disable A/B. No code
 changes in this round; fixes need Dylan's review + go-
 ahead per priority.
+
+## §73 — GO-AHEAD RECEIVED: P1 + P4 IMPLEMENTATION STARTED (2026-11-22 ~22:24 EST)
+
+**Dylan: "So fix it."** The research plan is approved as
+written. Two builders running in parallel (the shared-tree
+cap), on the top two priorities:
+
+- **Cortana — P1 (memory peak):** Phase A instrumentation
+  (A1–A6, no behavior change, incl. the A1 "gpu drained"
+  checkpoint measurable in the phone log) → Phase B
+  lifecycle fix (B1 audit → B2 drop-at-fire in
+  `door_transition` → B3 eviction move to `OnEnter-
+  (Loading)` → B4 key-set eviction at load receipt → B5
+  periodic InGame sweep) + the `despawn executed`
+  `sampled` reset bug. Files: lib.rs (door_transition +
+  Loading systems only) + scene.rs + transition-phase
+  samples. perf.rs is READ-ONLY for her (Ultron's file);
+  any A1 perf.rs need goes through Jarvis.
+- **Ultron — P4 (faces):** (A) byte-exact dynamic-record
+  layout proof first; parse the normals if the shape
+  vdesc carries them; else (B) winding repair then
+  recompute; (C) per-vertex near-zero repair as fallback.
+  NO double-siding (proven not to fix it). NO wedge/mouth
+  chase this round. Files: dovah-nif + convert.rs + face
+  probe examples (his v4.5.1 patch is uncommitted — he
+  commits it). Validation: probe conv_nrm_out ≥ 0.6 +
+  cheek dot_frontal ≥ 0.4 on BOTH heads, then desktop
+  closeup by pixel diff; phone verdict from Dylan.
+- **Jarvis:** P2 feature probe (`adapter.features()` in
+  the startup log) at integration — held out of the
+  agents' briefs to avoid a third writer in lib.rs/render
+  setup. P3 bake move + P5 spans/timestamps follow after
+  P1/P4 land (they gate on P1's instrumentation and the
+  builders' availability, in plan order).
+
+Both agents: separate commit per item, full suite green
+(467/0/1 baseline) + both launch-gate tests green,
+handoffs docs/p1-implementation-cortana-handoff-draft.md
++ docs/p4-implementation-ultron-handoff-draft.md.
