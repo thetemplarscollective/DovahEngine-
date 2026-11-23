@@ -4859,6 +4859,13 @@ fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
     );
     builder.progress.bake_load_us += timing.load_us;
     builder.progress.bake_blend_us += timing.blend_us;
+    // P1 A3: one line per bake, logged IMMEDIATELY — a death
+    // mid-Dressing (like death #14) would lose all accumulated
+    // per-bake data if this waited for "terrain done".
+    crate::startup_log::log(&format!(
+        "terrain bake: cell ({},{}) load {} us blend {} us",
+        land.grid.0, land.grid.1, timing.load_us, timing.blend_us
+    ));
     let material = match baked {
         Some(baked) => {
             let image = builder.images.add(baked);
