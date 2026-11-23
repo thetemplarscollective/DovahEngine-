@@ -5444,3 +5444,66 @@ fate unknown (copied ~1 s after launch, or ended at +1 s).
 (~21:49:16 EST) — the run before pmag, Dylan closed it;
 the highest USER_REQUESTED kernel RSS yet (3.92 GB vs
 g9rs's 3.67 GB). Its log is gone (rotated out).
+
+## §72 — P4 FACE PROBE VERIFIED + RESEARCH SYNTHESIS DELIVERED (2026-11-22 ~22:20 EST)
+
+**Ultron's face probe COMPLETE + Jarvis-verified.** Report:
+docs/face-probe-ultron-handoff-draft.md (18.1 KB); probe
+logs face-normal-probe-20261122.log, face-feature-embry-
+20261122.log, face-feature-delphine-20261122.log; probe
+patch face_feature_probe.rs v4.5.1 (uncommitted — corrected
+cheek regions). **Jarvis re-read the logs: every number
+matches.** Embry: face-front winding_out 0.53 (n=1250),
+forehead 0.83; cheeks dot_frontal 0.04/0.05, nose/mid 0.00,
+forehead 0.39. Delphine: face-front 0.49 (n=1237),
+forehead 0.84; cheeks 0.02/0.02, nose/mid 0.00, forehead
+0.56. Stored normals contradict the winding ~95% on ALL
+feature meshes (winding-agree 0.0–6.2%), validating the
+v0.4.7 flip. **Code chain confirmed:** parse_dynamic_data
+(dovah-nif lib.rs:5630) reads ONLY the first 12 bytes
+(position) of each dynamic record; convert.rs:261 falls
+through to compute_smooth_normals().
+
+**CONFIRMED cause:** the face-front converted normals are
+cancelled to near-zero. The FaceGen skin has NO stored
+normals — "n=0" means the ATTRIBUTE IS ABSENT (the
+partition vertex desc lacks the normal bit; partition
+vertices carry UV + color only) — so Bevy derives normals
+from winding, and the face-front winding is mixed ~50/50,
+so smooth-normal averaging cancels to ~zero. The
+forehead's winding is coherent (0.83–0.84) and lights
+normally — the sharp mask boundary at the brow. Why the
+winding is mixed is NOT established (authored vs bind-
+pose vs partition artifact); the fix doesn't depend on
+it. **Wedge NOT identified:** bind-pose data has NO spike
+(bounds tight); mouth buried (99% inside, 0 fwd-ray
+escapes — the v0.4.15 push works); best candidate a beard
+triangle, UNPROVEN; must arise under an in-game transform
+the probe doesn't reproduce. Next step: dump the SPAWNED
+mesh or a desktop dialogue-pose screenshot. **Fix design
+(report only):** (A) read normals from dynamic records if
+the shape vdesc carries them (needs byte-exact layout
+proof); (B) repair winding, then recompute; (C) per-
+vertex repair of near-zero normals; (D) double-siding does
+NOT fix it. Validation: conv_nrm_out ≥ 0.6 + cheek
+dot_frontal ≥ 0.4 on both heads, then desktop closeup +
+phone verdict. Ruled out: vertex colors, texture/UVs,
+normal map, reflectance, light-cluster assignment,
+shadows, merging, strip triangulation, coordinate
+mirroring. The v4.5 "cheek" finding was VOIDED (measured
+the back of the head — face points Bevy −Z); v4.5.1
+corrects it. Process: first lock wait timed out after
+30 min (APK link running); a VM replacement killed the
+first Delphine run; re-run completed EXIT=0.
+
+**SYNTHESIS DELIVERED:** dovahengine-openmw-mudcrab-
+research-report-20261122.md (21.7 KB) in the goal files/
+— all five priorities with exact paths/functions, what
+transfers, what's incompatible, benefits/risks/confidence,
+and a consolidated 8-step prioritized plan with
+measurable acceptance tests. Order: P1 instrumentation →
+P1 drop-at-fire → P4 face fix → P2 feature probe → P5
+spans/timestamps/A-B → P3 bake move → P2 native-BC (if
+the probe says yes) → P5 mirror disable A/B. No code
+changes in this round; fixes need Dylan's review + go-
+ahead per priority.
