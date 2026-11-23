@@ -5774,3 +5774,45 @@ the working path untouched. VM replacement (boot
 ~05:09 UTC) SIGTERM-killed Ultron's first probe-build
 at ~27 min; lavapipe wiped + restored (mesa 25.2.8,
 cogentco fix re-applied); all work survived.
+
+## §77 — v0.4.28 BUILT + VERIFIED + DELIVERED (2026-11-23 ~01:23 EST)
+
+**v0.4.28: P1 drop-at-fire memory fix + P4 face fix +
+P2 feature probe.** Bump commit `74af54e` (0.4.28,
+versionCode 16778268; Cargo.lock hand-edited,
+`cargo update -p dovah-app --offline --dry-run` =
+"Locking 0 packages"; pre-build lockfile sha256
+`2ec2a0cf951c06ac7c53d79add28f3d51fe557933f25559ce3f
+60d54f2db5c98`). Build ~27.4 min (log
+apk-v0428-build.log; script apk-v0428-build.sh;
+worktree detached at 74af54e). APK: 522,394,273 B,
+sha256 `ba50e89d09584ff20078667fcf21814a2d14a9f05dcf
+0bc98f9339fefd73794d`, versionCode 16778268,
+versionName 0.4.28, package com.dovahengine.inntest,
+arm64-v8a. **Jarvis verified:** aapt badging,
+apksigner v2+v3 true, Law B string count 1, new-code
+strings present ("gpu drained" 1, "adapter_features"
+2, "old progress dropped at fire" 1, "transition
+phase: old progress" 1), aapt xmltree isGame=true +
+appCategory=0 (CATEGORY_GAME), post-build lockfile
+byte-identical vs 2ec2a0cf… (both worktree + main
+repo). Drive: file ID
+`10qsvjO5zLe57XzRnYr2rsUNGVTm7N3Kj`, link
+https://drive.google.com/file/d/10qsvjO5zLe57XzRnYr2rsUNGVTm7N3Kj/view?usp=drivesdk
+(upload log apk-v0428-upload.log). Local copy
+~/workspace/dovahengine-v0.4.28.apk. Suite on the
+shipping tree: 478/0/1, zero warnings, both
+launch-gate tests green individually (§76).
+
+**Phone test order (delivered with the link):**
+install over v0.4.27; power saving OFF + Motion
+smoothness → Adaptive (still owed — bx1c showed 60
+Hz max); same route incl. Sven's in AND out
+(repeated completions still required); check faces
+(Embry + Delphine — lit now?), the "gpu drained:"
+line at each door (DRAINED vs NOT DRAINED — gates
+B2), and the "gpu: adapter_features bc=?" line (the
+P2 answer); copy the log before relaunching; bug
+report after any crash. This run's exit-info block
+may still carry pmag's record (death #16's killer)
+if it survives in the 5-record window.
