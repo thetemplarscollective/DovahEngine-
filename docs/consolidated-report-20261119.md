@@ -5013,3 +5013,51 @@ g9rs otherwise: inn build 29.2 s (warm cache); fps
 **swap ALREADY 1315 MB in an inn-only run** — the inn
 alone pushes 1.3 GB to swap. Dylan closed g9rs himself
 (USER_REQUESTED, not a death).
+
+## §65 — hxwn: NO CRASH, EXTERIOR AT 6 FPS; EXTERIOR WARM ARM BANKED; KERNEL RSS 5x SAMPLED (2026-11-22 ~20:37 EST)
+
+**hxwn (447 lines, v0.4.26, inn → exterior (5,-11)) — Dylan: "This
+none crashed and was real framey before hand outside."**
+Exit info [0] confirms g9rs ended USER_REQUESTED with **rss
+3,666,164 kB (3.67 GB)** — the kernel's view at exit vs the
+engine's last sampled RSS of 688 MB: **~5x gap** (§56's
+secondary finding, now much larger; cause NOT established —
+sampler may read a narrower counter, or memory grows between
+the last sample and exit). Every engine RSS figure is a lower
+bound on what lmkd sees.
+
+**FPS:** inn steady 16.3–19.5 (windows 2–13); exterior windows
+14–15: **6.2 → 6.0 fps (avg 160–167 ms, 27–31 frames >100 ms)**
+— the worst exterior number yet. Phase splits: inn update
+27.0 ms (logic 19.7 / finish 7.3), render 51.2 ms, frame
+51.7 ms (render-bound); exterior update 139.8 ms (logic
+96.3 / finish ~43.5), render 154.9 ms, frame 159.2 ms —
+BOTH phases blow up ~3–5x. Render scales roughly with
+content (1051 objects / 2218 sub-meshes vs 419 / 812);
+update logic's 5x growth does NOT scale with object count.
+Ruffle: ~54 ms/frame in the exterior (run 29.5 + render
+24.8) vs ~16 ms in the inn — same HUD, so the increase is
+thrash (or an exterior render interaction), not HUD content.
+Mem at +139 s: RSS 496 MB (peak 2001 MB), swap 1918 MB, sys
+avail 1248 MB, faults 3.6M/171k. **Pattern: the longer the
+inn stay before the exterior, the worse the exterior runs**
+(hxwn had a 68 s inn stay; o790's exterior was 16–20 fps
+early in its session).
+
+**Disk cache — EXTERIOR WARM ARM BANKED.** Inn 256/256 hits,
+BCn 0 ms, build 24.2 s; exterior 197/197 hits, BCn 0 ms,
+build 36.4 s. BUT the wall-time win is small: 36.4 s warm vs
+37.5 s cold (o790) — the decode runs on workers in parallel
+with the build, so the wall is dominated by extract+hash
+(10.7 s), cache read (5.6 s), spawn, bake, dressing. The
+cache is a decode memo, not an exterior load-time fix. The
+package-7 A/B arms are now ALL banked (cold/warm inn +
+cold/warm exterior); judging against the §3.4 criteria is
+the remaining step. Second eviction fired again (196
+entries / 1272 MB — same scene, same numbers as o790).
+
+**GPT report:** Dylan asked for a rundown to give to GPT —
+delivered as goals/dovahengine-skyrim-engine-rewrite/files/
+dovahengine-report-for-gpt-20261122.md (17.5 KB, §§1–8:
+current state, the five runs, memory evidence, frame rate,
+verifications, faces, five questions for GPT).
