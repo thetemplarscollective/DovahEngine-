@@ -512,6 +512,445 @@ pub fn display_refresh_rate() -> Option<f32> {
     None
 }
 
+/// One display mode, as read from `Display.Mode` via JNI.
+/// Plain data so the 120 Hz pick is a pure, unit-tested
+/// function — the JNI half just fills these in.
+#[cfg(any(test, target_os = "android"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DisplayMode {
+    mode_id: i32,
+    refresh_rate: f32,
+    width: i32,
+    height: i32,
+}
+
+/// The refresh rate we ask the display for (frame-rate
+/// phase, 2026-11-22): the S25 Ultra panel runs at 120 Hz,
+/// and 120 fps is impossible at any lower rate — the v0.4.24
+/// phone log showed `refresh_rate=60.0 Hz`, which closed
+/// the gate until the app requests a 120 Hz mode.
+const TARGET_REFRESH_RATE_HZ: f32 = 120.0;
+
+/// A mode counts as 120 Hz if its reported rate is within
+/// half a hertz — modes report exact values (120.0) in
+/// practice, but float equality on a device-reported rate
+/// is a needless risk.
+const REFRESH_RATE_TOLERANCE_HZ: f32 = 0.5;
+
+/// Whether a reported rate is a 120 Hz rate (pure —
+/// unit-tested).
+#[cfg(any(test, target_os = "android"))]
+fn is_120hz(rate: f32) -> bool {
+    (rate - TARGET_REFRESH_RATE_HZ).abs() <= REFRESH_RATE_TOLERANCE_HZ
+}
+
+/// Pick the 120 Hz mode from the display's supported modes
+/// (pure — unit-tested). Among 120 Hz modes, prefer the one
+/// matching the current mode's physical size, so the request
+/// changes the rate and nothing else (no resolution switch);
+/// if none matches, take the largest 120 Hz mode. `None`
+/// when no 120 Hz mode exists — the caller logs that plainly
+/// and the app continues at the current rate.
+#[cfg(any(test, target_os = "android"))]
+fn pick_120hz_mode(
+    modes: &[DisplayMode],
+    current: Option<DisplayMode>,
+) -> Option<DisplayMode> {
+    let hz120: Vec<DisplayMode> = modes
+        .iter()
+        .copied()
+        .filter(|m| is_120hz(m.refresh_rate))
+        .collect();
+    if hz120.is_empty() {
+        return None;
+    }
+    if let Some(cur) = current {
+        if let Some(m) = hz120
+            .iter()
+            .find(|m| m.width == cur.width && m.height == cur.height)
+        {
+            return Some(*m);
+        }
+    }
+    // No size match: the largest 120 Hz mode (deterministic
+    // for a given mode order — `max_by_key` keeps the last
+    // on ties).
+    hz120
+        .into_iter()
+        .max_by_key(|m| (m.width as i64) * (m.height as i64))
+}
+
+/// Set when the 120 Hz request was queued (frame-rate
+/// phase): the delayed re-read system only logs when a
+/// request was actually made, so
+/// `refresh_rate_after_request` never appears in a log
+/// where no request happened.
+#[cfg(target_os = "android")]
+static REFRESH_RATE_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Request the 120 Hz display mode (frame-rate phase,
+/// 2026-11-22). Android only; desktop is a no-op stub
+/// below. Never fails startup: every failure path logs
+/// plainly and the app continues at the current rate.
+///
+/// API CHOICE — `WindowManager.LayoutParams
+/// .preferredDisplayModeId` (API 23+), set on the window
+/// attributes on the Java UI thread:
+/// - It covers our whole range (min SDK 26, target SDK
+///   34) with no version guard.
+/// - It is a direct mode request by ID (from
+///   `getSupportedModes`), so the log names the exact mode
+///   requested (id + size + Hz) and the delayed re-read
+///   proves whether it took effect.
+/// - The threading problem has an established in-tree
+///   solution: `run_on_java_main_thread`, the exact
+///   pattern `apply_immersive_mode` uses for Window calls
+///   (the v0.2.0 lesson — Window calls reach ViewRootImpl
+///   once the window is attached and throw
+///   `CalledFromWrongThreadException` off the UI thread).
+/// - It is the documented Android pattern for this
+///   ("Support different refresh rates").
+/// NOT `Surface.setFrameRate` (API 30+): it needs a
+/// runtime version guard for min SDK 26, a Surface /
+/// ANativeWindow handle (more plumbing — the Java Surface
+/// is not directly reachable from NativeActivity, and the
+/// NDK symbol is API 30, so a weak-symbol/dlsym dance
+/// against our API 26 headers), and it is a hint rather
+/// than a mode request — the log could not name a mode ID.
+/// If `preferredDisplayModeId` ever proves not to take
+/// effect on the phone (the re-read says so), setFrameRate
+/// is the fallback to try — not a co-implementation: two
+/// mechanisms would confound the phone-log verdict.
+///
+/// Flow: enumerate the modes on the Rust thread (Display
+/// method calls — no View involvement, same as
+/// `display_refresh_rate`), then queue the window-attribute
+/// change on the UI thread. The request is async — the
+/// proof is the delayed re-read system
+/// (`log_refresh_rate_after_request`), not this call.
+#[cfg(target_os = "android")]
+pub fn request_high_refresh_rate() {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        request_high_refresh_rate_inner()
+    }));
+    if result.is_err() {
+        crate::startup_log::log(
+            "display: 120 Hz request aborted (panic in JNI path — continuing at current rate)",
+        );
+    }
+}
+
+/// Desktop has no Android display — no refresh-rate request.
+#[cfg(not(target_os = "android"))]
+pub fn request_high_refresh_rate() {}
+
+/// The orchestration half of [`request_high_refresh_rate`]:
+/// enumerate the modes, pick the 120 Hz one, queue the
+/// window-attribute change on the UI thread. Logs every
+/// outcome; returns nothing — the caller has nothing to do
+/// with a failure except continue at the current rate.
+#[cfg(target_os = "android")]
+fn request_high_refresh_rate_inner() {
+    let Some(app) = bevy::android::ANDROID_APP.get() else {
+        crate::startup_log::log("display: 120 Hz request skipped (ANDROID_APP not set)");
+        return;
+    };
+    let (current, modes) = display_modes_jni();
+    if modes.is_empty() {
+        crate::startup_log::log(
+            "display: supported modes unknown (JNI failed) — continuing at current rate",
+        );
+        return;
+    }
+    let list: Vec<String> = modes
+        .iter()
+        .map(|m| {
+            format!(
+                "id={} {}x{}@{:.1}Hz",
+                m.mode_id, m.width, m.height, m.refresh_rate
+            )
+        })
+        .collect();
+    crate::startup_log::log(&format!("display: supported modes: {}", list.join(", ")));
+    if let Some(cur) = current {
+        crate::startup_log::log(&format!(
+            "display: current mode id={} {}x{}@{:.1}Hz",
+            cur.mode_id, cur.width, cur.height, cur.refresh_rate
+        ));
+        if is_120hz(cur.refresh_rate) {
+            crate::startup_log::log("display: already at 120 Hz — no request needed");
+            return;
+        }
+    }
+    let Some(mode) = pick_120hz_mode(&modes, current) else {
+        crate::startup_log::log("display: no 120 Hz mode on this device — continuing at current rate");
+        return;
+    };
+    // Queue the window-attribute change on the Java UI
+    // thread (same pattern as apply_immersive_mode). The
+    // closure gets its own clone: `run_on_java_main_thread`
+    // borrows `app`, so the closure cannot move the same
+    // binding. The mode id + size ride as plain values.
+    let app_for_ui_thread = app.clone();
+    let (mode_id, width, height, rate) =
+        (mode.mode_id, mode.width, mode.height, mode.refresh_rate);
+    app.run_on_java_main_thread(Box::new(move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            set_preferred_display_mode(&app_for_ui_thread, mode_id, width, height, rate);
+        }));
+    }));
+    REFRESH_RATE_REQUESTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::startup_log::log(&format!(
+        "display: requesting 120 Hz mode id={mode_id} ({width}x{height} @ {rate:.1} Hz)"
+    ));
+}
+
+/// Read the display's current mode + supported modes via
+/// JNI (Android only): `getWindowManager()
+/// .getDefaultDisplay().getMode()` / `.getSupportedModes()`
+/// (both API 23+, so safe for min SDK 26). Returns
+/// `(current, supported)`; either side is empty/None on ANY
+/// failure — the caller logs the gap and continues at the
+/// current rate. Rust-thread safe: Display method calls, no
+/// View involvement (same as `display_refresh_rate`).
+/// A single unreadable mode is skipped, not fatal — the
+/// rest of the list still stands.
+#[cfg(target_os = "android")]
+fn display_modes_jni() -> (Option<DisplayMode>, Vec<DisplayMode>) {
+    use jni::{objects::JObject, objects::JObjectArray, JavaVM};
+    let app = match bevy::android::ANDROID_APP.get() {
+        Some(app) => app,
+        None => return (None, Vec::new()),
+    };
+    let vm_ptr = app.vm_as_ptr();
+    let activity_ptr = app.activity_as_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        return (None, Vec::new());
+    }
+    let vm = match unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) } {
+        Ok(vm) => vm,
+        Err(_) => return (None, Vec::new()),
+    };
+    let mut env = match vm.attach_current_thread() {
+        Ok(env) => env,
+        Err(_) => return (None, Vec::new()),
+    };
+    let outcome = (|| -> (Option<DisplayMode>, Vec<DisplayMode>) {
+        let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
+        let wm = match env
+            .call_method(
+                &activity,
+                "getWindowManager",
+                "()Landroid/view/WindowManager;",
+                &[],
+            )
+            .ok()
+            .and_then(|v| v.l().ok())
+        {
+            Some(wm) if !wm.is_null() => wm,
+            _ => return (None, Vec::new()),
+        };
+        let display = match env
+            .call_method(&wm, "getDefaultDisplay", "()Landroid/view/Display;", &[])
+            .ok()
+            .and_then(|v| v.l().ok())
+        {
+            Some(display) if !display.is_null() => display,
+            _ => return (None, Vec::new()),
+        };
+        let current = env
+            .call_method(&display, "getMode", "()Landroid/view/Display$Mode;", &[])
+            .ok()
+            .and_then(|v| v.l().ok())
+            .filter(|mode| !mode.is_null())
+            .and_then(|mode| display_mode_from_java(&mut env, &mode));
+        let supported = env
+            .call_method(
+                &display,
+                "getSupportedModes",
+                "()[Landroid/view/Display$Mode;",
+                &[],
+            )
+            .ok()
+            .and_then(|v| v.l().ok())
+            .filter(|arr| !arr.is_null())
+            .map(|arr| {
+                let arr = JObjectArray::from(arr);
+                let len = env.get_array_length(&arr).unwrap_or(0);
+                (0..len)
+                    .filter_map(|i| {
+                        env.get_object_array_element(&arr, i)
+                            .ok()
+                            .filter(|mode| !mode.is_null())
+                            .and_then(|mode| display_mode_from_java(&mut env, &mode))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (current, supported)
+    })();
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    outcome
+}
+
+/// Read one `Display.Mode` object's fields via JNI (Android
+/// only): `getModeId()` / `getRefreshRate()` /
+/// `getPhysicalWidth()` / `getPhysicalHeight()` (all API
+/// 23+). `None` on ANY failure — the caller skips that
+/// mode.
+#[cfg(target_os = "android")]
+fn display_mode_from_java(
+    env: &mut jni::JNIEnv,
+    mode: &jni::objects::JObject,
+) -> Option<DisplayMode> {
+    let mode_id = env
+        .call_method(mode, "getModeId", "()I", &[])
+        .ok()?
+        .i()
+        .ok()?;
+    let refresh_rate = env
+        .call_method(mode, "getRefreshRate", "()F", &[])
+        .ok()?
+        .f()
+        .ok()?;
+    let width = env
+        .call_method(mode, "getPhysicalWidth", "()I", &[])
+        .ok()?
+        .i()
+        .ok()?;
+    let height = env
+        .call_method(mode, "getPhysicalHeight", "()I", &[])
+        .ok()?
+        .i()
+        .ok()?;
+    Some(DisplayMode {
+        mode_id,
+        refresh_rate,
+        width,
+        height,
+    })
+}
+
+/// The JNI half of the 120 Hz request: runs on the Java UI
+/// thread. `activity.getWindow().getAttributes()`, set the
+/// `preferredDisplayModeId` field, `setAttributes` — the
+/// documented pattern (the `attributes` property setter in
+/// the Android guide does exactly this). The new mode takes
+/// effect at the window's next relayout, so the proof is
+/// the delayed re-read, not this call.
+///
+/// Hardening (same as `set_immersive_sticky`): null
+/// VM/activity/window/params bail out with a log instead of
+/// calling into a null object, and a pending Java exception
+/// is described (logcat) and cleared before this returns, on
+/// the error path as well as the success path.
+#[cfg(target_os = "android")]
+fn set_preferred_display_mode(
+    app: &android_activity::AndroidApp,
+    mode_id: i32,
+    width: i32,
+    height: i32,
+    rate: f32,
+) {
+    use jni::{objects::JObject, JavaVM};
+    let vm_ptr = app.vm_as_ptr();
+    let activity_ptr = app.activity_as_ptr();
+    if vm_ptr.is_null() || activity_ptr.is_null() {
+        crate::startup_log::log("display: 120 Hz request failed (null VM or activity pointer)");
+        return;
+    }
+    let result: Result<i32, jni::errors::Error> = (|| {
+        let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }?;
+        let mut env = vm.attach_current_thread()?;
+        let outcome = (|| -> Result<i32, jni::errors::Error> {
+            let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
+            let window = env
+                .call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?
+                .l()?;
+            if window.is_null() {
+                return Err(jni::errors::Error::NullPtr("getWindow() returned null"));
+            }
+            let params = env
+                .call_method(
+                    &window,
+                    "getAttributes",
+                    "()Landroid/view/WindowManager$LayoutParams;",
+                    &[],
+                )?
+                .l()?;
+            if params.is_null() {
+                return Err(jni::errors::Error::NullPtr(
+                    "getAttributes() returned null",
+                ));
+            }
+            let old = env
+                .get_field(&params, "preferredDisplayModeId", "I")?
+                .i()?;
+            env.set_field(&params, "preferredDisplayModeId", "I", mode_id.into())?;
+            env.call_method(
+                &window,
+                "setAttributes",
+                "(Landroid/view/WindowManager$LayoutParams;)V",
+                &[(&params).into()],
+            )?;
+            Ok(old)
+        })();
+        // A pending Java exception must never escape to the
+        // looper: describe it for logcat, then clear it.
+        if let Ok(true) = env.exception_check() {
+            let _ = env.exception_describe();
+            let _ = env.exception_clear();
+        }
+        outcome
+    })();
+    match result {
+        Ok(old) => crate::startup_log::log(&format!(
+            "display: 120 Hz mode applied (preferredDisplayModeId {old} -> {mode_id}, {width}x{height} @ {rate:.1} Hz)"
+        )),
+        Err(e) => {
+            crate::startup_log::log(&format!("display: 120 Hz request failed: {e:?}"));
+            eprintln!("warning: 120 Hz request failed: {e:?}");
+        }
+    }
+}
+
+/// One-shot re-read of the display refresh rate ~2 s after
+/// startup (frame-rate phase, Android only): the 120 Hz mode
+/// request is queued async on the UI thread and the display
+/// switch itself takes a frame or two, so a re-read at
+/// startup would still show the old rate. This is the proof
+/// line — 120.0 means the request took effect, 60.0 means it
+/// did not. Silent when no request was queued (the
+/// `REFRESH_RATE_REQUESTED` gate), so the line never appears
+/// in a log where no request happened.
+#[cfg(target_os = "android")]
+pub fn log_refresh_rate_after_request(
+    mut fired: Local<bool>,
+    mut elapsed: Local<f32>,
+    time: Res<bevy::time::Time>,
+) {
+    if *fired || !REFRESH_RATE_REQUESTED.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    *elapsed += time.delta_secs();
+    if *elapsed < 2.0 {
+        return;
+    }
+    *fired = true;
+    match display_refresh_rate() {
+        Some(hz) => crate::startup_log::log(&format!(
+            "display: refresh_rate_after_request={hz:.1} Hz"
+        )),
+        None => crate::startup_log::log(
+            "display: refresh_rate_after_request=unknown (JNI failed)",
+        ),
+    }
+}
+
 /// Why the message screen is showing.
 #[derive(Resource)]
 pub enum MissingReason {
@@ -728,5 +1167,88 @@ mod tests {
             dir.file_name().unwrap().to_str().unwrap(),
             cache_namespace(&data_dir)
         );
+    }
+
+    fn mode(id: i32, rate: f32, width: i32, height: i32) -> DisplayMode {
+        DisplayMode {
+            mode_id: id,
+            refresh_rate: rate,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn is_120hz_tolerance() {
+        assert!(is_120hz(120.0));
+        assert!(is_120hz(119.5));
+        assert!(is_120hz(120.5));
+        assert!(!is_120hz(119.4));
+        assert!(!is_120hz(120.6));
+        assert!(!is_120hz(60.0));
+        assert!(!is_120hz(90.0));
+    }
+
+    #[test]
+    fn pick_120hz_mode_picks_the_120hz_mode() {
+        let modes = vec![
+            mode(1, 60.0, 1440, 3120),
+            mode(2, 120.0, 1440, 3120),
+            mode(3, 90.0, 1440, 3120),
+        ];
+        assert_eq!(
+            pick_120hz_mode(&modes, None),
+            Some(mode(2, 120.0, 1440, 3120))
+        );
+    }
+
+    #[test]
+    fn pick_120hz_mode_returns_none_without_120hz() {
+        let modes = vec![mode(1, 60.0, 1440, 3120), mode(3, 90.0, 1440, 3120)];
+        assert_eq!(pick_120hz_mode(&modes, None), None);
+        assert_eq!(pick_120hz_mode(&[], None), None);
+    }
+
+    #[test]
+    fn pick_120hz_mode_prefers_current_size() {
+        // Two 120 Hz modes: the one matching the current
+        // mode's physical size wins, so the request changes
+        // the rate and nothing else (no resolution switch).
+        let modes = vec![
+            mode(2, 120.0, 1080, 2400),
+            mode(3, 120.0, 1440, 3120),
+        ];
+        let current = mode(1, 60.0, 1440, 3120);
+        assert_eq!(
+            pick_120hz_mode(&modes, Some(current)),
+            Some(mode(3, 120.0, 1440, 3120))
+        );
+    }
+
+    #[test]
+    fn pick_120hz_mode_falls_back_to_largest_without_size_match() {
+        // No 120 Hz mode matches the current size: take the
+        // largest 120 Hz mode.
+        let modes = vec![
+            mode(2, 120.0, 1080, 2400),
+            mode(3, 120.0, 1440, 3120),
+        ];
+        let current = mode(1, 60.0, 720, 1560);
+        assert_eq!(
+            pick_120hz_mode(&modes, Some(current)),
+            Some(mode(3, 120.0, 1440, 3120))
+        );
+    }
+
+    #[test]
+    fn pick_120hz_mode_tolerates_reported_rate_wobble() {
+        // 119.9 counts as 120 Hz; 119.0 does not.
+        let modes = vec![mode(2, 119.9, 1440, 3120)];
+        assert_eq!(
+            pick_120hz_mode(&modes, None),
+            Some(mode(2, 119.9, 1440, 3120))
+        );
+        let modes = vec![mode(2, 119.0, 1440, 3120)];
+        assert_eq!(pick_120hz_mode(&modes, None), None);
     }
 }
