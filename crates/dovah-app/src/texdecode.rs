@@ -724,6 +724,16 @@ impl TextureCache {
         self.budget_bytes
     }
 
+    /// The current LRU sequence (P3 part 2): `begin_spawning`
+    /// captures this at build start as the watermark for the
+    /// second eviction pass ([`Self::evict_untouched_since`]).
+    /// Starts at 0; every touch (`get` on a Ready hit,
+    /// `mark_ready`) increments before recording, so every
+    /// `last_used` is >= 1 and a watermark of 0 evicts nothing.
+    pub fn current_seq(&self) -> u64 {
+        self.seq
+    }
+
     /// Look up a texture's state (`None` = never requested).
     /// Touches Ready entries (refreshes their LRU position)
     /// and counts the hit (Fix 6). An `InFlight` return is
@@ -840,14 +850,24 @@ impl TextureCache {
     ///   boundary timing adds (below).
     /// - The boundary timing is the rest: the hook runs in
     ///   `begin_spawning`, after the door transition has
-    ///   despawned the old scene's entities (lib.rs — the old
-    ///   materials are dropped and their handles released, so
-    ///   eviction actually reclaims memory) and before the new
+    ///   despawned the old scene's entities and before the new
     ///   build starts (no deferred object is pending on any
     ///   key, so no eviction can strand a waiter — the only
     ///   re-decodes a boundary eviction can cause are
     ///   cross-scene, bounded by the key overlap, <= 59 keys
-    ///   for Riverwood).
+    ///   for Riverwood). CORRECTION (P3, 2026-11-20): the
+    ///   despawn drops only the ENTITIES' handles — the old
+    ///   scene's materials live in `SpawnProgress` and survive
+    ///   until the replacement, which is issued AFTER this
+    ///   eviction runs. So at the boundary, eviction drops
+    ///   only the cache's handle; the GPU release for an
+    ///   evicted texture waits for the replacement to drop the
+    ///   material handles, during the new build (P3 §2.3).
+    ///   The reclaim that actually lands at the boundary is
+    ///   only for textures with no other holder. The second
+    ///   pass ([`Self::evict_untouched_since`], at Finish) is
+    ///   the one that reclaims old-scene GPU memory after the
+    ///   replacement.
     /// - `InFlight` keys are never victims (the filter is
     ///   Ready-only): a decode in flight at the boundary keeps
     ///   its result. `Missing` keys hold no bytes and are
@@ -881,6 +901,68 @@ impl TextureCache {
             self.last_used.remove(&victim);
             ready_count -= 1;
         }
+    }
+
+    /// Evict Ready entries untouched since `since_seq` — the
+    /// P3 part 2 second eviction pass, called ONLY at Finish
+    /// from `spawn_chunk` (scene.rs). The boundary eviction
+    /// ([`Self::evict_at_boundary`]) runs BEFORE the
+    /// `SpawnProgress` replacement, while the old scene's
+    /// materials still hold their image handles, so it cannot
+    /// reclaim old-scene GPU memory (P3 §2.3). By Finish the
+    /// replacement has dropped the old materials and the new
+    /// scene has bound every texture it uses — each bind
+    /// touches the entry's LRU position (`get` on a hit,
+    /// `mark_ready` on a decode landing) — so an entry with
+    /// `last_used <= since_seq` (the sequence at build start)
+    /// is referenced by nothing live: the cache's handle is
+    /// its last handle, and dropping it frees the GPU texture
+    /// ~1 frame later (Bevy `Unused` → render-world unload).
+    /// The `<=` is exact, not an off-by-one: a touch during
+    /// the build increments the sequence BEFORE recording, so
+    /// build touches always land strictly above the watermark
+    /// and old-scene touches always land at or below it.
+    ///
+    /// Why Finish, not earlier: the unreferenced set is only
+    /// KNOWN once the build has bound everything it will bind
+    /// — mid-build, a not-yet-touched entry may belong to an
+    /// object later in cell order, and evicting it is the D4
+    /// re-decode trap. Dressing / MapBake never touch this
+    /// cache (terrain uses the VTXT map, water uses direct
+    /// `images.add`), and nothing touches it after Finish in
+    /// the same scene (only `begin_spawning` / `spawn_chunk`
+    /// mutate it), so Finish is the earliest safe point.
+    ///
+    /// Lifetime safety: the same floor as the boundary
+    /// eviction — dropping the cache's handle can never free
+    /// a texture a live material (or a pending GPU upload)
+    /// holds, so a miscounted entry costs a re-decode, never
+    /// a use-after-free. `InFlight` / `Missing` entries are
+    /// never victims (Ready-only, like the boundary pass).
+    /// Returns (entries evicted, bytes freed).
+    pub fn evict_untouched_since(&mut self, since_seq: u64) -> (u64, u64) {
+        let victims: Vec<TextureKey> = self
+            .map
+            .iter()
+            .filter(|(k, s)| {
+                matches!(s, TextureState::Ready(..))
+                    && self.last_used.get(*k).copied().unwrap_or(0) <= since_seq
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut evicted = 0u64;
+        let mut freed = 0u64;
+        for victim in victims {
+            if let Some(TextureState::Ready(_, bytes)) = self.map.remove(&victim) {
+                self.bytes -= bytes;
+                self.evictions += 1;
+                self.evicted_bytes += bytes;
+                evicted += 1;
+                freed += bytes;
+            }
+            self.last_used.remove(&victim);
+        }
+        (evicted, freed)
     }
 }
 
@@ -1242,6 +1324,100 @@ mod tests {
         cache.evict_at_boundary();
         assert_eq!(cache.stats().evictions, 0);
         assert_eq!(cache.stats().ready, 0);
+    }
+
+    /// P3 part 2: the second eviction pass evicts exactly the
+    /// entries untouched since the build-start watermark — the
+    /// old scene's textures, whose materials the replacement
+    /// dropped — and keeps everything the new scene touched
+    /// (a `get` hit or a decode landing during the build).
+    /// The `<=` is load-bearing: the entry touched LAST in the
+    /// old scene has `last_used == watermark` and must still
+    /// be evicted, while a touch during the build always lands
+    /// strictly above the watermark (the sequence increments
+    /// before recording).
+    #[test]
+    fn second_eviction_pass_evicts_only_untouched_entries() {
+        let mib = 1024 * 1024;
+        let mut cache = TextureCache::new(1 << 30);
+        let a = TextureKey::Normal { path: "a.dds".to_string() };
+        let b = TextureKey::Normal { path: "b.dds".to_string() };
+        let c = TextureKey::Normal { path: "c.dds".to_string() };
+        // The old scene's textures: A, B, C all Ready.
+        cache.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        cache.mark_ready(b.clone(), Handle::default(), 100 * mib);
+        cache.mark_ready(c.clone(), Handle::default(), 100 * mib);
+        // Build start: capture the watermark.
+        let watermark = cache.current_seq();
+        // The new scene binds B (a hit) and decodes D — both
+        // touched during this build; A and C untouched.
+        assert!(matches!(cache.get(&b), Some(TextureState::Ready(..))));
+        let d = TextureKey::Normal { path: "d.dds".to_string() };
+        cache.mark_ready(d.clone(), Handle::default(), 100 * mib);
+        // The Finish pass evicts exactly A and C.
+        let (evicted, freed) = cache.evict_untouched_since(watermark);
+        assert_eq!((evicted, freed), (2, 200 * mib));
+        assert!(cache.get(&a).is_none(), "A untouched — evicted");
+        assert!(cache.get(&c).is_none(), "C untouched — evicted");
+        assert!(
+            matches!(cache.get(&b), Some(TextureState::Ready(..))),
+            "B touched this build — kept"
+        );
+        assert!(
+            matches!(cache.get(&d), Some(TextureState::Ready(..))),
+            "D decoded this build — kept"
+        );
+        let stats = cache.stats();
+        assert_eq!(stats.ready, 2);
+        assert_eq!(stats.bytes, 200 * mib);
+        assert_eq!(stats.evictions, 2);
+        assert_eq!(stats.evicted_bytes, 200 * mib);
+    }
+
+    /// P3 part 2: `InFlight` / `Missing` entries are never
+    /// victims of the second pass (Ready-only, like the
+    /// boundary pass) — a decode in flight at Finish keeps its
+    /// result.
+    #[test]
+    fn second_eviction_pass_skips_in_flight_and_missing() {
+        let mib = 1024 * 1024;
+        let mut cache = TextureCache::new(1 << 30);
+        let a = TextureKey::Normal { path: "a.dds".to_string() };
+        let b = TextureKey::Normal { path: "b.dds".to_string() };
+        let c = TextureKey::Normal { path: "c.dds".to_string() };
+        cache.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        cache.mark_in_flight(b.clone());
+        cache.mark_missing(c.clone());
+        let watermark = cache.current_seq();
+        let (evicted, freed) = cache.evict_untouched_since(watermark);
+        assert_eq!((evicted, freed), (1, 100 * mib));
+        assert!(cache.get(&a).is_none(), "A Ready + untouched — evicted");
+        assert!(
+            matches!(cache.get(&b), Some(TextureState::InFlight)),
+            "B in flight — never a victim"
+        );
+        assert!(
+            matches!(cache.get(&c), Some(TextureState::Missing)),
+            "C missing — untouched"
+        );
+    }
+
+    /// P3 part 2: a watermark of 0 evicts nothing. That is the
+    /// `SpawnProgress` default (field never set — tests, or the
+    /// cache absent at build start): every `last_used` is >= 1,
+    /// so no entry satisfies `last_used <= 0`.
+    #[test]
+    fn second_eviction_pass_with_zero_watermark_evicts_nothing() {
+        let mib = 1024 * 1024;
+        let mut cache = TextureCache::new(1 << 30);
+        let a = TextureKey::Normal { path: "a.dds".to_string() };
+        cache.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        assert_eq!(cache.evict_untouched_since(0), (0, 0));
+        assert!(
+            matches!(cache.get(&a), Some(TextureState::Ready(..))),
+            "zero watermark keeps everything"
+        );
+        assert_eq!(cache.stats().evictions, 0);
     }
 
     /// Fix 2: the two spellings of one file (game path vs
