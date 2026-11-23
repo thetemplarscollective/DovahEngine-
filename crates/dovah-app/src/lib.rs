@@ -2023,6 +2023,47 @@ fn spawn_screenshot_loading_screen(
     );
 }
 
+/// P1 B3: the boundary eviction, moved to Loading entry
+/// (OnEnter(AppState::Loading)). The old scene's handles are
+/// gone by now (B2 dropped SpawnProgress at the fire frame; the
+/// despawn commands flushed at the end of that frame), so
+/// entries evicted here actually free GPU — at the old site
+/// (begin_spawning, before the SpawnProgress replacement) they
+/// could not. NOTE (report deviation D2): `evict_at_boundary`
+/// is budget-gated, so at the 4 GiB budget this evicts NOTHING
+/// (it matters only for the 1 GiB A/B arm); the log line fires
+/// UNCONDITIONALLY so the move is verifiable in the phone log
+/// even when 0 are evicted. The selective freeing comes from B4.
+fn transition_cache_cleanup(
+    mut tex_cache: Option<ResMut<crate::texdecode::TextureCache>>,
+    images: Option<Res<Assets<Image>>>,
+    meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+) {
+    if let Some(cache) = tex_cache.as_deref_mut() {
+        let before = cache.stats();
+        cache.evict_at_boundary();
+        let after = cache.stats();
+        crate::startup_log::log(&format!(
+            "texture cache: boundary eviction (Loading entry): {} evicted, {} MB decoded-byte accounting freed; {} ready, {} MB decoded/uploaded remaining (budget {} MB)",
+            after.evictions - before.evictions,
+            (after.evicted_bytes - before.evicted_bytes) / (1024 * 1024),
+            after.ready,
+            after.bytes / (1024 * 1024),
+            cache.budget_bytes() / (1024 * 1024)
+        ));
+    }
+    crate::startup_log::log(&crate::scene::transition_phase_line(
+        "cleanup done",
+        &crate::perf::capture_memory_sample(
+            images.as_deref(),
+            meshes.as_deref(),
+            materials.as_deref(),
+            tex_cache.as_deref(),
+        ),
+    ));
+}
+
 /// Poll the worker thread's channel (Loading state only). On
 /// success the loaded data becomes resources and the state flips
 /// to Spawning — the loading screen STAYS ALIVE through the
@@ -2338,7 +2379,10 @@ fn apply_drop_test_seed(
 }
 
 fn add_scene_state_systems(app: &mut App) {
-    app.add_systems(OnEnter(AppState::Spawning), scene::begin_spawning)
+    // P1 B3: the boundary eviction runs at Loading entry (after
+    // B2 dropped the old handles), not at Spawning entry.
+    app.add_systems(OnEnter(AppState::Loading), transition_cache_cleanup)
+        .add_systems(OnEnter(AppState::Spawning), scene::begin_spawning)
         .add_systems(
             Update,
             (scene::spawn_chunk, update_loading_progress)

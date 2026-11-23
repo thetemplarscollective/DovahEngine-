@@ -3885,11 +3885,12 @@ pub fn begin_spawning(
     // phase skips itself if the plugin or strings are
     // missing too).
     map: Option<Res<crate::character::MapIndex>>,
-    // Fix 1 (Phase 2): the texture cache, for the scene-boundary
-    // eviction hook. Optional — a test app may lack it. This is
-    // the 16th parameter — Bevy's cap; NO further parameters can
-    // be added to begin_spawning after this.
-    mut tex_cache: Option<ResMut<TextureCache>>,
+    // P1 B3: the texture cache, for the phase checkpoints + the
+    // build-start LRU sequence (the boundary eviction itself
+    // moved to OnEnter(Loading)). Optional — a test app may lack
+    // it. This is the 16th parameter — Bevy's cap; NO further
+    // parameters can be added to begin_spawning after this.
+    tex_cache: Option<ResMut<TextureCache>>,
 ) {
     // v0.2.2: scene build is the heaviest main-thread step after
     // the load — log its boundaries and its counts.
@@ -3906,32 +3907,11 @@ pub fn begin_spawning(
         "spawn start",
         &crate::perf::capture_memory_sample(None, None, None, tex_cache.as_deref()),
     ));
-    // Fix 1 (Phase 2): evict at the scene boundary — the old
-    // scene's entities were despawned at the door transition
-    // (lib.rs), and the new build has not started, so no
-    // deferred object waits on any key. First scene: the cache
-    // is empty, this is a no-op. (Order 4: the MB figure below
-    // is decoded-byte ACCOUNTING, not freed memory — the
-    // decoded Vecs left CPU RAM at extraction, and whether the
-    // GPU texture drops depends on Bevy refcounting; see
-    // `TextureCache::evict_at_boundary`.) Borrowed, not moved:
-    // the "progress replaced" checkpoint below needs the cache
-    // for its sample.
-    if let Some(cache) = tex_cache.as_deref_mut() {
-        let before = cache.stats();
-        cache.evict_at_boundary();
-        let after = cache.stats();
-        if after.evictions != before.evictions {
-            crate::startup_log::log(&format!(
-                "texture cache: boundary eviction: {} evicted decoded-byte accounting MB ({} entries); {} ready, {} MB decoded/uploaded (budget {} MB)",
-                (after.evicted_bytes - before.evicted_bytes) / (1024 * 1024),
-                after.evictions - before.evictions,
-                after.ready,
-                after.bytes / (1024 * 1024),
-                cache.budget_bytes() / (1024 * 1024)
-            ));
-        }
-    }
+    // P1 B3: the boundary eviction MOVED to OnEnter(Loading)
+    // (`transition_cache_cleanup` in lib.rs) — it runs after B2
+    // dropped the old handles, so evicted entries actually free
+    // GPU. The tex_cache param STAYS: the "progress replaced"
+    // checkpoint below needs the cache for its sample.
     let exterior = cell.is_exterior();
     // Daylight vs interior gloom: the ambient fill and the clear
     // color follow the scene, not the app (a door transition
