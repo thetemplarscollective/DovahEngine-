@@ -211,6 +211,12 @@ pub(crate) enum AppState {
 struct LoadedData {
     cell_data: cell::CellData,
     bounds: RoomBounds,
+    /// P1 A4: the worker's own `load_scene` duration in ms (ESM
+    /// cell load only — the worker does no NIF work). Logged at
+    /// receipt in `poll_load`; read against the main-thread stage
+    /// sums at "objects done", this is the worker-vs-main NIF
+    /// time split.
+    worker_load_ms: u64,
 }
 
 /// What the worker thread sends back. The FIRST load also delivers
@@ -1767,6 +1773,9 @@ fn load_scene(
     target: &SceneTarget,
     spawn: Option<SpawnPoint>,
 ) -> Result<LoadedData, String> {
+    // P1 A4: the worker reports its own load time in the payload
+    // (see LoadedData::worker_load_ms).
+    let started = std::time::Instant::now();
     let cell_data = match target {
         SceneTarget::Interior { edid, .. } => {
             cell::load_cell(plugin, indexes, edid, spawn).ok_or_else(|| {
@@ -1838,7 +1847,11 @@ fn load_scene(
         bounds.min, bounds.max, bounds.floor_y
     );
     startup_log::log_rss("load: data ready, sending to main thread");
-    Ok(LoadedData { cell_data, bounds })
+    Ok(LoadedData {
+        cell_data,
+        bounds,
+        worker_load_ms: started.elapsed().as_millis() as u64,
+    })
 }
 
 fn print_provider(data: &Path, provider: &AssetProvider) {
@@ -2077,6 +2090,14 @@ fn poll_load(
                 meshes: meshes.as_deref().map(|a| a.len()).unwrap_or(0),
                 materials: materials.as_deref().map(|a| a.len()).unwrap_or(0),
             });
+            // P1 A4: the worker's load time (ESM cell load only
+            // — the worker does no NIF work). Read against the
+            // main-thread stage sums at "objects done", this is
+            // the worker-vs-main NIF time split.
+            startup_log::log(&format!(
+                "load: worker load {} ms (ESM cell load — no NIF parse on the worker)",
+                data.worker_load_ms
+            ));
             commands.insert_resource(data.cell_data);
             commands.insert_resource(provider);
             commands.insert_resource(strings);
@@ -2135,6 +2156,14 @@ fn poll_load(
                     baseline.materials,
                 ));
             }
+            // P1 A4: the worker's load time (ESM cell load only
+            // — the worker does no NIF work). Read against the
+            // main-thread stage sums at "objects done", this is
+            // the worker-vs-main NIF time split.
+            startup_log::log(&format!(
+                "load: worker load {} ms (ESM cell load — no NIF parse on the worker)",
+                data.worker_load_ms
+            ));
             commands.insert_resource(data.cell_data);
             commands.insert_resource(data.bounds);
             commands.remove_resource::<LoadReceiver>();
