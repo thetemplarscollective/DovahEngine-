@@ -4737,3 +4737,39 @@ run decides: tonemapping gpu > 0 means encoder-level
 timestamps CAN time render work on Adreno; auxiliary_views
 gpu > 0 measures the point-light shadow cost directly
 (D8 sized).
+
+## §60 — v0.4.26 DELIVERED (2026-11-22 ~19:22 EST)
+
+**Build:** commit `8814dae` (bump from 0.4.25; "Locking 0
+packages" validated). APK 499,169,953 B, sha256
+`26a8580947e7db6c0bf587c80ef6589204c2aea69a4486f9ef1dbaf73d76295`,
+versionCode 16778266, versionName 0.4.26. Build time ~60 s
+(warm worktree). Verified: aapt badging (code + name),
+apksigner v2+v3 true, Law B count 1, new-code strings
+present (refresh_rate_after_request ×2, "second eviction"
+×1, auxiliary_views ×2), **isGame + appCategory still in
+the APK** (aapt xmltree: isGame 0xffffffff, appCategory
+0x0), lockfile byte-identical post-build (3bd35e9b…).
+Drive: file ID `1s1B7ZwyaLX7ihinBmKVVca-WO-DMtrgf`, link
+https://drive.google.com/file/d/1s1B7ZwyaLX7ihinBmKVVca-WO-DMtrgf/view?usp=drivesdk.
+Local copy `~/workspace/dovahengine-v0.4.26.apk`; build log
+`~/workspace/apk-v0426-build.log`; build script
+`~/workspace/apk-v0426-build.sh`; upload log
+`~/workspace/apk-v0426-upload.log`.
+
+**Contents:** 120 Hz request (77a079f + f0172ef) + P3 part
+2 (054d020 + 04bfc42 + 37eaff0) + GPU step 1 (5aacaa2,
+tonemapping + auxiliary_views in GPU_SPANS). Suite at
+build: 467/0/1 zero warnings, launch-gate green. NOT in
+this build: the death #13 index-reuse fix (waits on the
+exit info from Dylan's next launch).
+
+**Playtest headline:** the first v0.4.26 launch log should
+carry death #13's exit record as [0] (the previous run was
+the zfty crash, unless he launched again since) — that
+names the killer. The same log answers: refresh_rate_after_
+request (120 Hz gate), the "second eviction" lines + the
+build-done cache drop (P3 part 2), and tonemapping gpu
+(encoder-level timestamps). Same route; install over
+v0.4.25; cfg updated to 8192 MB disk budget; copy the log
+before relaunching.
