@@ -2092,7 +2092,10 @@ fn poll_load(
     images: Option<Res<Assets<Image>>>,
     meshes: Option<Res<Assets<Mesh>>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
-    tex_cache: Option<Res<crate::texdecode::TextureCache>>,
+    // P1 B4: ResMut now — the Scene arm evicts entries NOT in
+    // the destination's recorded set. (A type change, not a new
+    // param — still 12 params.)
+    mut tex_cache: Option<ResMut<crate::texdecode::TextureCache>>,
     // P1 A1: the fresh-app baseline for the "gpu drained"
     // verdict (absent until the first load receipt).
     baseline: Option<Res<FirstLoadBaseline>>,
@@ -2228,6 +2231,29 @@ fn poll_load(
                     cur_materials,
                     baseline.materials,
                 ));
+            }
+            // P1 B4: key-set eviction — evict cache entries NOT
+            // in the destination's recorded set (built on a
+            // previous visit). First visits have no recorded set
+            // → skip (B3's refcount eviction already handled
+            // the peak). The old scene's handles are gone (B2),
+            // so the freed entries release GPU before the build.
+            // The set is cloned: `scene_set` borrows the cache
+            // while `evict_not_in_set` needs it mutably.
+            if let Some(cache) = tex_cache.as_deref_mut() {
+                if let Some(set) = cache.scene_set(data.cell_data.form_id).cloned() {
+                    let (evicted, freed) = cache.evict_not_in_set(&set);
+                    if evicted > 0 {
+                        let stats = cache.stats();
+                        startup_log::log(&format!(
+                            "texture cache: key-set eviction (load receipt): {} entries, {} MB freed; {} ready, {} MB remaining",
+                            evicted,
+                            freed / (1024 * 1024),
+                            stats.ready,
+                            stats.bytes / (1024 * 1024)
+                        ));
+                    }
+                }
             }
             // P1 A4: the worker's load time (ESM cell load only
             // — the worker does no NIF work). Read against the

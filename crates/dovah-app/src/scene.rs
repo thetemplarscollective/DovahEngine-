@@ -4759,6 +4759,11 @@ pub(crate) fn spawn_chunk(
                     stats.bytes / (1024 * 1024)
                 ));
             }
+            // P1 B4: record this build's texture set for the cell
+            // (the next load receipt evicts entries NOT in the
+            // destination's recorded set). The set is the build's
+            // touches, not the cache's post-eviction contents.
+            cache.snapshot_scene(cell.form_id);
         }
         if merge_stats.merged_submeshes > 0 {
             crate::startup_log::log(&format!(

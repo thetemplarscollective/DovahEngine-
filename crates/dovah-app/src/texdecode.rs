@@ -702,6 +702,17 @@ pub struct TextureCache {
     hits: u64,
     /// Cache misses: jobs submitted via `mark_in_flight`.
     misses: u64,
+    /// P1 B4: keys bound during the CURRENT build (recorded on
+    /// `get`-hit + `mark_ready`). Snapshot at Finish into
+    /// `scene_sets` (see `snapshot_scene`); drained there, so it
+    /// holds exactly one build's touches. Terrain bake textures
+    /// are NOT here (the VTXT map, not this cache).
+    build_touched: std::collections::HashSet<TextureKey>,
+    /// P1 B4: per-scene recorded texture sets, keyed by cell
+    /// form ID. At load receipt, `poll_load` evicts cache
+    /// entries NOT in the destination's recorded set (see
+    /// `evict_not_in_set`). First visits have no set → skip.
+    scene_sets: std::collections::HashMap<u32, std::collections::HashSet<TextureKey>>,
 }
 
 impl Default for TextureCache {
@@ -727,6 +738,8 @@ impl TextureCache {
             seen: std::collections::HashSet::new(),
             hits: 0,
             misses: 0,
+            build_touched: std::collections::HashSet::new(),
+            scene_sets: std::collections::HashMap::new(),
         }
     }
 
@@ -755,6 +768,8 @@ impl TextureCache {
             self.hits += 1;
             self.seq += 1;
             self.last_used.insert(key.clone(), self.seq);
+            // P1 B4: record the build touch.
+            self.build_touched.insert(key.clone());
         }
         self.map.get(key)
     }
@@ -787,6 +802,9 @@ impl TextureCache {
         self.bytes += bytes;
         self.seq += 1;
         self.last_used.insert(key.clone(), self.seq);
+        // P1 B4: record the build touch (a decode that landed
+        // during this build belongs to this scene's set).
+        self.build_touched.insert(key.clone());
         self.map
             .insert(key.clone(), TextureState::Ready(handle, bytes));
     }
@@ -976,6 +994,56 @@ impl TextureCache {
         }
         (evicted, freed)
     }
+
+    /// P1 B4: snapshot the current build's touched keys as the
+    /// recorded set for `form_id`, draining `build_touched`.
+    /// Called at Finish (spawn_chunk), when the build has bound
+    /// everything it will bind. A re-visit OVERWRITES the old
+    /// set (the latest build is the freshest record).
+    pub fn snapshot_scene(&mut self, form_id: u32) {
+        let touched = std::mem::take(&mut self.build_touched);
+        self.scene_sets.insert(form_id, touched);
+    }
+
+    /// P1 B4: the recorded set for a cell form ID, if the scene
+    /// has been built before this run.
+    pub fn scene_set(&self, form_id: u32) -> Option<&std::collections::HashSet<TextureKey>> {
+        self.scene_sets.get(&form_id)
+    }
+
+    /// P1 B4: evict Ready entries NOT in `keep` — the
+    /// destination scene's recorded set, at load receipt. The
+    /// old scene's handles are gone by then (B2), so dropping
+    /// the cache's handle frees the GPU texture ~1 frame later.
+    /// Ready-only, like the other eviction passes; `InFlight` /
+    /// `Missing` entries are never victims. Returns (entries
+    /// evicted, bytes freed). A miscounted entry costs a
+    /// re-decode, never a use-after-free (the same floor as the
+    /// boundary eviction).
+    pub fn evict_not_in_set(
+        &mut self,
+        keep: &std::collections::HashSet<TextureKey>,
+    ) -> (u64, u64) {
+        let victims: Vec<TextureKey> = self
+            .map
+            .iter()
+            .filter(|(k, s)| matches!(s, TextureState::Ready(..)) && !keep.contains(*k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut evicted = 0u64;
+        let mut freed = 0u64;
+        for victim in victims {
+            if let Some(TextureState::Ready(_, bytes)) = self.map.remove(&victim) {
+                self.bytes -= bytes;
+                self.evictions += 1;
+                self.evicted_bytes += bytes;
+                evicted += 1;
+                freed += bytes;
+            }
+            self.last_used.remove(&victim);
+        }
+        (evicted, freed)
+    }
 }
 
 /// Window timer for the periodic cache snapshot (same 5 s
@@ -1148,6 +1216,54 @@ mod tests {
         assert_eq!(stats.bytes, 600 * mib);
         assert_eq!(stats.evictions, 2);
         assert_eq!(stats.evicted_bytes, 1200 * mib);
+    }
+
+    /// P1 B4: key-set eviction frees the old scene's textures
+    /// (not in the destination's recorded set) while keeping
+    /// the shared ones and never touching in-flight entries.
+    #[test]
+    fn key_set_eviction_frees_non_destination_textures() {
+        let mib = 1024 * 1024;
+        let mut cache = TextureCache::new(4096 * mib);
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        let c = TextureKey::Normal {
+            path: "c.dds".to_string(),
+        };
+        let d = TextureKey::Normal {
+            path: "d.dds".to_string(),
+        };
+        // Scene A (form 0x1000) binds a + b; the Finish snapshot
+        // records exactly those two.
+        cache.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        cache.mark_ready(b.clone(), Handle::default(), 100 * mib);
+        cache.snapshot_scene(0x1000);
+        assert_eq!(cache.scene_set(0x1000).map(|s| s.len()), Some(2));
+        assert!(cache.scene_set(0x2000).is_none(), "no set for an unvisited scene");
+        // Destination B's recorded set is {b, c} (c decodes
+        // during B's build — it is not in the cache yet).
+        let mut set_b = std::collections::HashSet::new();
+        set_b.insert(b.clone());
+        set_b.insert(c.clone());
+        cache.mark_in_flight(d.clone());
+        let (evicted, freed) = cache.evict_not_in_set(&set_b);
+        assert_eq!(evicted, 1, "only A-only a is evicted");
+        assert_eq!(freed, 100 * mib);
+        assert!(cache.get(&a).is_none(), "a evicted");
+        assert!(
+            matches!(cache.get(&b), Some(TextureState::Ready(..))),
+            "b kept (in B's set)"
+        );
+        assert!(
+            matches!(cache.get(&d), Some(TextureState::InFlight)),
+            "in-flight d is never a victim"
+        );
+        // The recorded set for A survived the eviction.
+        assert_eq!(cache.scene_set(0x1000).map(|s| s.len()), Some(2));
     }
 
     /// Fix 1 boundary case (extends the D4 verification):
