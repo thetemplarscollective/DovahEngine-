@@ -2645,6 +2645,22 @@ fn door_transition(
     crate::startup_log::log(&format!(
         "transition phase: despawn queued ({despawned} entities)"
     ));
+    // P1 B2 (drop-at-fire): release the old scene's SpawnProgress
+    // NOW — its mesh/material/tex caches hold the old scene's
+    // handles, and until they drop, the render world cannot free
+    // the old GPU resources (Bevy frees on AssetEvent::Unused,
+    // which fires only when the LAST handle drops). Before this
+    // change the progress survived until the next scene's
+    // begin_spawning replaced it — after the new scene's assets
+    // were already queued — so old and new GPU resources
+    // overlapped BY CONSTRUCTION. Dropping here lets the render
+    // world drain the old assets DURING the worker load. B1 audit:
+    // every runtime consumer takes Option<...> and tolerates
+    // absence; begin_spawning re-inserts the resource on
+    // OnEnter(Spawning). Zero new system params (Commands is
+    // already param 1).
+    commands.remove_resource::<scene::SpawnProgress>();
+    crate::startup_log::log("transition phase: old progress dropped at fire");
     // Load the destination on a worker thread from the shared
     // parsed plugin (no ESM re-parse, no BSA re-index) and the
     // shared indexes (no per-transition index rebuild — death
