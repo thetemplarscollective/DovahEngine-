@@ -1308,6 +1308,16 @@ pub struct SpawnProgress {
     /// when the cache is off (or when the progress was built
     /// directly by a test, bypassing `begin_spawning`).
     disk_cache_start: Option<crate::diskcache::CacheStats>,
+    /// Runtime-texture-cache LRU sequence at build start (P3
+    /// part 2): the Finish hook evicts cache entries untouched
+    /// since this watermark — textures only the OLD scene
+    /// used, whose materials the `SpawnProgress` replacement
+    /// dropped, so the cache's handle is their last handle.
+    /// Set by `begin_spawning` from the cache; 0 when the
+    /// cache is absent (tests) or the progress was built
+    /// directly — the pass then evicts nothing (every
+    /// `last_used` is >= 1).
+    cache_seq_at_build_start: u64,
 }
 
 /// The per-NIF pre-flight memo (material round, see
@@ -1403,6 +1413,7 @@ impl SpawnProgress {
             bake_load_us: 0,
             bake_blend_us: 0,
             disk_cache_start: None,
+            cache_seq_at_build_start: 0,
         }
     }
 
@@ -4010,6 +4021,18 @@ pub fn begin_spawning(
     // this), so the reset is clean.
     crate::texdecode::reset_decode_timers();
     progress.disk_cache_start = crate::diskcache::disk_cache().map(|c| c.stats());
+    // P3 part 2: the build-start LRU watermark for the second
+    // eviction pass — the Finish hook evicts cache entries
+    // untouched since this sequence (textures only the OLD
+    // scene used, whose materials the replacement drops). No
+    // decode job is in flight here (same reasoning as the
+    // timer reset above), so the watermark predates every
+    // touch this build makes. 0 when the cache is absent
+    // (tests) — the pass then evicts nothing.
+    progress.cache_seq_at_build_start = tex_cache
+        .as_ref()
+        .map(|c| c.current_seq())
+        .unwrap_or(0);
     // The world map bakes once per app run (the MapBake
     // phase): if it is already built, no baker is created
     // and the phase is skipped.
@@ -4607,6 +4630,32 @@ pub(crate) fn spawn_chunk(
         // the cache too, so the source sub-mesh GPU buffers
         // release at Finish (see `drop_merged_handles`).
         drop_merged_handles(&mut progress.mesh_cache);
+        // P3 recommendation 2 (part 2): the second eviction
+        // pass — the boundary eviction in `begin_spawning`
+        // ran BEFORE the SpawnProgress replacement, while the
+        // old scene's materials still held their image
+        // handles, so it could not reclaim old-scene GPU
+        // memory. By Finish the replacement has dropped the
+        // old materials and this build has bound every
+        // texture it uses, so entries untouched since build
+        // start are referenced by nothing live: dropping the
+        // cache's handle frees their GPU textures ~1 frame
+        // later. Runs before the completion sample + cache
+        // line below, so both reflect the post-eviction state.
+        if let Some(cache) = tex_cache.as_deref_mut() {
+            let (evicted, freed) =
+                cache.evict_untouched_since(progress.cache_seq_at_build_start);
+            if evicted > 0 {
+                let stats = cache.stats();
+                crate::startup_log::log(&format!(
+                    "texture cache: second eviction (post-replacement): {} entries, {} MB decoded/uploaded freed; {} ready, {} MB remaining",
+                    evicted,
+                    freed / (1024 * 1024),
+                    stats.ready,
+                    stats.bytes / (1024 * 1024)
+                ));
+            }
+        }
         if merge_stats.merged_submeshes > 0 {
             crate::startup_log::log(&format!(
                 "scene build: merged {} sub-meshes ({} tris) into {} draws",
@@ -5267,6 +5316,28 @@ mod tests {
             cache["b.nif"].is_empty(),
             "an all-mergeable vec is emptied, not left behind"
         );
+    }
+
+    #[test]
+    fn spawn_progress_defaults_cache_seq_to_zero() {
+        // P3 part 2: a progress built directly (tests,
+        // bypassing `begin_spawning`) carries watermark 0 —
+        // the Finish pass then evicts nothing (every
+        // `last_used` is >= 1), so test builds never lose
+        // cached textures to the second pass.
+        let bounds = test_bounds();
+        let progress = SpawnProgress::new(
+            &bounds,
+            HashSet::new(),
+            true,
+            true,
+            None,
+            None,
+            None,
+            5,
+            3,
+        );
+        assert_eq!(progress.cache_seq_at_build_start, 0);
     }
 
     #[test]
