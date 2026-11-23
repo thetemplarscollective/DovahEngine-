@@ -4933,3 +4933,83 @@ opened.
 NpcIndex once and share; suite-gated). Dylan to: set
 Motion smoothness → Adaptive + re-run; say whether o790
 crashed or he closed it; send the next FULL log.
+
+## §63 — INDEX-REUSE FIX VERIFIED + v0.4.27 BUILDING (2026-11-22 ~20:31–20:35 EST)
+
+**Cortana's fix (commits `202ca12` + `e7ef5c1`) — JARVIS-VERIFIED:**
+`by_form_id` rebuild GONE from cell.rs/lib.rs (grep: 0 uses);
+`PluginIndexes` (cell.rs:836) + `SharedIndexes` resource
+(lib.rs:255) + "load: indexes start/done" log lines
+(lib.rs:1697/1699); helpers resolve via `plugin.find()`
+(19 uses in cell.rs); `door_transition` at the 16-param
+Bevy cap (comment + compiles). Design note: the indexes
+are OWNED form-ID maps, not references — a reference-based
+index can't live in a Resource alongside the plugin it
+borrows (self-referential), which is why the rebuild
+existed. First-wins (`find`) vs last-wins (rebuild) is
+MOOT (0 duplicate form IDs in Skyrim.esm); NpcIndex is
+now file-order deterministic (was HashMap::values random).
+Estimated ~30–70 MB HashMap allocations removed per
+transition + ~1 s worker time (desktop, unmeasured on
+phone). **Suite re-run by Jarvis: 467/0/1, ZERO warnings,
+both launch-gate tests green individually** (log
+~/workspace/jarvis-indexreuse-suite-20261122.log).
+Caveats: `find_cell` still does `all_records()` scans
+(~7 MB transient per interior load — follow-up); dozens of
+example files reference the removed APIs (42 grep hits vs
+Cortana's 35 — mechanical cleanup, separate; the --lib
+gate doesn't build them; examples were already broken as a
+set). Handoff: docs/index-reuse-cortana-handoff-draft.md
+(157 lines). **Bump `45d6024` (0.4.27, code 16778267)** —
+lockfile hand-edited, `cargo update --dry-run` "Locking 0
+packages", pre-build hash 399e9b8b…. **v0.4.27 APK build
+RUNNING** in the worktree (script
+~/workspace/apk-v0427-build.sh, log ~/workspace/apk-v0427-
+build.log, backgrounded after ~125 s).
+
+## §64 — g9rs: DEATH #14 CONFIRMED LMKD; DIALOGUE FIXES PHONE-VERIFIED; EMBRY BLACK FACE (2026-11-22 ~20:35 EST)
+
+**Death #14 CONFIRMED.** g9rs's exit-info block (5
+records) names o790's killer: **[1] LOW_MEMORY (3), rss
+433,016 kB, ts 1795395320864 (~19:55:20 EST)** — the
+system killed the game during the (5,-12) Dressing stall
+(swap ~2 GB, sys avail as low as 367 MB). The LMKD-during-
+build hypothesis is now CONFIRMED by direct system
+evidence. [0] USER_REQUESTED (19:55:28) is 72c6 — Dylan
+removed it from Recents ~8 s after launching it (NOT a
+death). **Tally 13 → 14.** Honest caveat: #14 died during
+Dressing, ~35 s AFTER the worker's index rebuild — the
+trigger was the ACCUMULATED build footprint, not the index
+burst alone. The index-reuse fix removes ~30–70 MB of the
+peak, but the during-build peak (NIF pre-pass /
+per-transition clear) remains the open design question.
+Death #13's killer stays unconfirmed (record gone), but
+#14's identical signature strongly supports the same
+mechanism.
+
+**DIALOGUE FIXES PHONE-VERIFIED (v0.4.23).** g9rs, inn
+only: first conversation — THREE TopicClicked
+("The dragonstone was some kind of map?", "What did you
+need?", "That's none of your business.") with SkipText
+between each + clean CloseMenu — NO freeze (the v0.4.22
+freeze was on the 2nd click). Second conversation — five
+SkipText, responsive throughout. ExitButton label injected
+(ok=true), SetPlatform called, and Dylan's screenshot
+shows "[Tab] Goodbye" rendering correctly — **the green
+block is GONE**. The v0.4.23 phone test is CLOSED.
+
+**EMBRY BLACK FACE — the thing making him close the app.**
+Dylan: "I closed it bc this happened evertime I talk to
+embry." Screenshot (gameplay/phone-embry-black-face-
+20261122.jpg): Embry's face is a BLACK MASK (hair/beard/
+body fine) + a pale angular wedge of geometry protrudes
+from his face at mouth level. The face defect is now the
+top visual priority — it blocks his playtesting. Ultron
+spawned for the face_normal_probe investigation (head
+alone + single known light; normals / light-cluster dump;
+identify the wedge). No speculative fix — report first.
+g9rs otherwise: inn build 29.2 s (warm cache); fps
+16.6–17.1; mem at +83 s: RSS 688 MB (peak 1930 MB),
+**swap ALREADY 1315 MB in an inn-only run** — the inn
+alone pushes 1.3 GB to swap. Dylan closed g9rs himself
+(USER_REQUESTED, not a death).
