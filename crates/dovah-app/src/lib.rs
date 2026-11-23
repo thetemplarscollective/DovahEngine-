@@ -254,6 +254,47 @@ pub(crate) struct SharedPlugin(pub(crate) Arc<dovah_esm::Plugin>);
 #[derive(Resource)]
 pub(crate) struct SharedIndexes(pub(crate) Arc<cell::PluginIndexes>);
 
+/// Fresh-app asset-count baseline, captured at the first load
+/// receipt (P1 A1): images/meshes/materials counts when no old
+/// scene exists. The "gpu drained" verdict on later loads
+/// compares the receipt counts against this baseline —
+/// DRAINED means the old scene's render assets have been
+/// released before the new build starts (acceptance A1).
+#[derive(Resource, Clone, Copy, Debug)]
+struct FirstLoadBaseline {
+    images: usize,
+    meshes: usize,
+    materials: usize,
+}
+
+/// P1 A1: the "gpu drained" verdict — are the current asset
+/// counts at (or near) the fresh-app baseline? DRAINED means
+/// every count is within the tolerance (see below). The texture
+/// cache is NOT part of this verdict: it still holds the old
+/// scene's textures at load receipt by design (B3/B4's
+/// concern), so the verdict reads mesh/material/image ASSET
+/// counts only.
+fn gpu_drained_verdict(
+    baseline: FirstLoadBaseline,
+    images: usize,
+    meshes: usize,
+    materials: usize,
+) -> bool {
+    fn within(base: usize, cur: usize) -> bool {
+        // Absolute slack (4) covers the handful of long-lived
+        // assets the HUD / loading screen adds after the first
+        // load receipt; the +10% covers scale. No lower bound:
+        // fewer assets than baseline is fine (drained, or the
+        // baseline held transient assets). The old scene holds
+        // hundreds of meshes/materials, so a slack of 4 cannot
+        // mask a real non-drain.
+        cur <= base.saturating_add(4) || cur.saturating_mul(10) <= base.saturating_mul(11)
+    }
+    within(baseline.images, images)
+        && within(baseline.meshes, meshes)
+        && within(baseline.materials, materials)
+}
+
 /// Channel end the loading system polls. The receiver sits behind
 /// a Mutex because `std::sync::mpsc::Receiver` is `Send` but not
 /// `Sync`, and Bevy resources must be both. The lock is held only
@@ -1975,6 +2016,9 @@ fn poll_load(
     meshes: Option<Res<Assets<Mesh>>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
     tex_cache: Option<Res<crate::texdecode::TextureCache>>,
+    // P1 A1: the fresh-app baseline for the "gpu drained"
+    // verdict (absent until the first load receipt).
+    baseline: Option<Res<FirstLoadBaseline>>,
     // Order 6: the first-tick sample fires once per load; reset
     // when no load is in flight.
     mut sampled: Local<bool>,
@@ -2024,6 +2068,15 @@ fn poll_load(
                     tex_cache.as_deref(),
                 ),
             ));
+            // P1 A1: capture the fresh-app baseline — the counts
+            // the "gpu drained" verdict on later loads compares
+            // against. No old scene exists yet, so these counts
+            // are what "empty" looks like.
+            commands.insert_resource(FirstLoadBaseline {
+                images: images.as_deref().map(|a| a.len()).unwrap_or(0),
+                meshes: meshes.as_deref().map(|a| a.len()).unwrap_or(0),
+                materials: materials.as_deref().map(|a| a.len()).unwrap_or(0),
+            });
             commands.insert_resource(data.cell_data);
             commands.insert_resource(provider);
             commands.insert_resource(strings);
@@ -2031,6 +2084,14 @@ fn poll_load(
             commands.insert_resource(SharedPlugin(plugin));
             commands.insert_resource(SharedIndexes(indexes));
             commands.remove_resource::<LoadReceiver>();
+            // P1 A1: reset the first-tick sampler here, not in
+            // the receiver-absent branch below — `poll_load`
+            // runs only in Loading state, so that branch never
+            // executes between loads (the receiver removal and
+            // the state change to Spawning happen in the same
+            // tick), and without this reset the "despawn
+            // executed" line could never fire twice.
+            *sampled = false;
             next_state.set(AppState::Spawning);
         }
         Ok(Ok(LoadResult::Scene { data })) => {
@@ -2049,10 +2110,40 @@ fn poll_load(
                     tex_cache.as_deref(),
                 ),
             ));
+            // P1 A1: the "gpu drained" checkpoint — compare the
+            // receipt counts against the fresh-app baseline.
+            // DRAINED = the old scene's render assets are
+            // released before the new build starts; NOT DRAINED
+            // = they overlap the build (the peak this milestone
+            // eliminates). Before B2 lands this verdict reads
+            // NOT DRAINED — that is the baseline measurement
+            // proving the problem, not a defect in the check.
+            if let Some(baseline) = baseline.as_deref() {
+                let cur_images = images.as_deref().map(|a| a.len()).unwrap_or(0);
+                let cur_meshes = meshes.as_deref().map(|a| a.len()).unwrap_or(0);
+                let cur_materials = materials.as_deref().map(|a| a.len()).unwrap_or(0);
+                let drained =
+                    gpu_drained_verdict(*baseline, cur_images, cur_meshes, cur_materials);
+                startup_log::log(&format!(
+                    "gpu drained: {} (images {}/{} meshes {}/{} materials {}/{})",
+                    if drained { "DRAINED" } else { "NOT DRAINED" },
+                    cur_images,
+                    baseline.images,
+                    cur_meshes,
+                    baseline.meshes,
+                    cur_materials,
+                    baseline.materials,
+                ));
+            }
             commands.insert_resource(data.cell_data);
             commands.insert_resource(data.bounds);
             commands.remove_resource::<LoadReceiver>();
             commands.remove_resource::<TransitionInFlight>();
+            // P1 A1: reset the first-tick sampler (see the First
+            // arm — the receiver-absent branch never runs
+            // between loads, so without this the "despawn
+            // executed" line fires at most once per process).
+            *sampled = false;
             next_state.set(AppState::Spawning);
         }
         Ok(Err(e)) => {
@@ -2060,6 +2151,9 @@ fn poll_load(
             show_load_error(&mut title, &mut subtext, &e);
             commands.remove_resource::<LoadReceiver>();
             commands.remove_resource::<TransitionInFlight>();
+            // P1 A1: reset the first-tick sampler (see the First
+            // arm).
+            *sampled = false;
         }
         Err(std::sync::mpsc::TryRecvError::Empty) => {}
         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -2072,6 +2166,9 @@ fn poll_load(
             );
             commands.remove_resource::<LoadReceiver>();
             commands.remove_resource::<TransitionInFlight>();
+            // P1 A1: reset the first-tick sampler (see the First
+            // arm).
+            *sampled = false;
         }
     }
 }
@@ -3184,6 +3281,37 @@ mod tests {
             ),
             "an in-flight key is never an eviction victim"
         );
+    }
+
+    #[test]
+    fn gpu_drained_verdict_tolerates_hud_assets_but_not_a_scene() {
+        // Exact match: drained.
+        let base = FirstLoadBaseline {
+            images: 12,
+            meshes: 9,
+            materials: 5,
+        };
+        assert!(gpu_drained_verdict(base, 12, 9, 5));
+        // A handful of long-lived HUD assets after the baseline
+        // (absolute slack 4): still drained.
+        assert!(gpu_drained_verdict(base, 16, 13, 9));
+        // Within +10% at scale: drained.
+        assert!(gpu_drained_verdict(base, 13, 9, 5));
+        // An old scene surviving (hundreds of meshes): not
+        // drained — the slack cannot mask it.
+        assert!(!gpu_drained_verdict(base, 12, 400, 350));
+        // Zero baseline (empty stores at first receipt): zero
+        // counts are drained, any survivors are not.
+        let empty = FirstLoadBaseline {
+            images: 0,
+            meshes: 0,
+            materials: 0,
+        };
+        assert!(gpu_drained_verdict(empty, 0, 0, 0));
+        assert!(gpu_drained_verdict(empty, 4, 0, 0));
+        assert!(!gpu_drained_verdict(empty, 5, 0, 0));
+        // Fewer assets than baseline: drained (nothing to drop).
+        assert!(gpu_drained_verdict(base, 2, 1, 0));
     }
 
     #[test]
