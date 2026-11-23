@@ -730,6 +730,14 @@ const GPU_SPANS: &[&str] = &[
     "ssr",
     "volumetric_lighting",
     "deferred_lighting",
+    // §57 (EDI GPU-timestamp investigation): encoder-level
+    // spans bracketing render work. In-render-pass timestamps
+    // read 0.0 on the Adreno tiler; these decide whether
+    // encoder-level timestamps CAN time render work on this
+    // device (tonemapping gpu > 0) and measure the point-light
+    // shadow cost directly (auxiliary_views — D8 sized).
+    "tonemapping",
+    "auxiliary_views",
 ];
 
 /// One span's accumulated per-frame times for a window.
