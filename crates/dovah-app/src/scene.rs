@@ -3779,9 +3779,20 @@ fn sky_dome_mesh() -> Mesh {
 /// unavailable in `begin_spawning` — it is at Bevy's 16-param
 /// cap — so its sample omits the assets segment).
 pub(crate) fn transition_phase_line(phase: &str, sample: &crate::perf::MemorySample) -> String {
+    // P1 A7: the graphics-memory segment (Android only — the
+    // desktop stub returns None and nothing is appended). ONE
+    // change point covering ALL transition-phase lines
+    // (door_transition, poll_load, worker start/done,
+    // begin_spawning, spawn_chunk boundaries).
+    let gfx = match crate::android::graphics_memory() {
+        Some(g) if g.estimate => format!(" | gfx ~{} MB (est)", g.kb / 1024),
+        Some(g) => format!(" | gfx {} MB", g.kb / 1024),
+        None => String::new(),
+    };
     format!(
-        "transition phase: {phase} | {}",
-        crate::perf::format_memory_line(sample)
+        "transition phase: {phase} | {}{}",
+        crate::perf::format_memory_line(sample),
+        gfx
     )
 }
 

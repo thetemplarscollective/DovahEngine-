@@ -512,6 +512,130 @@ pub fn display_refresh_rate() -> Option<f32> {
     None
 }
 
+/// One graphics-memory reading (P1 A7). `estimate` is true when
+/// the value came from the total-pss minus heaps fallback (the
+/// "summary.graphics" key was absent on the device).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphicsMemory {
+    pub kb: u64,
+    pub estimate: bool,
+}
+
+/// Graphics memory in KiB (P1 A7): `android.os.Debug.getMemoryInfo()`
+/// → `Debug.MemoryInfo.getMemoryStat("summary.graphics")` via JNI,
+/// following the `display_refresh_rate` pattern (a plain call — no
+/// View involvement, so the UI thread is not required; works from
+/// worker threads too via `attach_current_thread`). `None` on ANY
+/// failure. Wrapped in `catch_unwind`: a JNI bug must never crash
+/// the transition.
+///
+/// The value is the process's graphics (GPU-side) memory as the
+/// kernel accounts it — the one number the engine's own RSS
+/// samples cannot see (Order 4: wgpu exposes no GPU memory
+/// query). UNVERIFIED on the S25 Ultra: Samsung's
+/// `summary.graphics` stat key is not confirmed — if the phone
+/// log shows no `gfx` segment, the key differs on this build.
+///
+/// Fallback: when "summary.graphics" is absent, returns
+/// total-pss − java-heap − native-heap as an APPROXIMATE graphics
+/// figure (`estimate: true`).
+#[cfg(target_os = "android")]
+pub fn graphics_memory() -> Option<GraphicsMemory> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        graphics_memory_jni()
+    }));
+    result.ok().flatten()
+}
+
+/// The JNI call itself (Android only). Hardening (same as
+/// `display_refresh_rate_jni`): a null VM bails out, and a
+/// pending Java exception is described (logcat) and cleared
+/// before this returns, on the error path as well as the
+/// success path.
+#[cfg(target_os = "android")]
+fn graphics_memory_jni() -> Option<GraphicsMemory> {
+    use jni::JavaVM;
+    let app = bevy::android::ANDROID_APP.get()?;
+    let vm_ptr = app.vm_as_ptr();
+    if vm_ptr.is_null() {
+        return None;
+    }
+    let vm = unsafe { JavaVM::from_raw(vm_ptr as *mut jni::sys::JavaVM) }.ok()?;
+    let mut env = vm.attach_current_thread().ok()?;
+    let outcome = (|| -> Option<GraphicsMemory> {
+        // Debug.getMemoryInfo() is a STATIC method on
+        // android.os.Debug returning Debug.MemoryInfo (API 23+;
+        // our min SDK is 26).
+        let info = env
+            .call_static_method(
+                "android/os/Debug",
+                "getMemoryInfo",
+                "()Landroid/os/Debug$MemoryInfo;",
+                &[],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        if info.is_null() {
+            return None;
+        }
+        if let Some(gfx) = memory_stat(&mut env, &info, "summary.graphics") {
+            return Some(GraphicsMemory {
+                kb: gfx,
+                estimate: false,
+            });
+        }
+        // Fallback: total-pss − java-heap − native-heap.
+        let total = memory_stat(&mut env, &info, "summary.total-pss")?;
+        let java = memory_stat(&mut env, &info, "summary.java-heap").unwrap_or(0);
+        let native = memory_stat(&mut env, &info, "summary.native-heap").unwrap_or(0);
+        Some(GraphicsMemory {
+            kb: total.saturating_sub(java).saturating_sub(native),
+            estimate: true,
+        })
+    })();
+    if let Ok(true) = env.exception_check() {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    outcome
+}
+
+/// One `Debug.MemoryInfo.getMemoryStat(key)` read (Android only):
+/// the value is a String in KB, or null when the key is absent.
+/// `None` on any failure (null, non-numeric, JNI error).
+#[cfg(target_os = "android")]
+fn memory_stat(
+    env: &mut jni::JNIEnv,
+    info: &jni::objects::JObject,
+    key: &str,
+) -> Option<u64> {
+    use jni::objects::{JString, JValue};
+    let jkey = env.new_string(key).ok()?;
+    let value = env
+        .call_method(
+            info,
+            "getMemoryStat",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            &[JValue::Object(&jkey)],
+        )
+        .ok()?
+        .l()
+        .ok()?;
+    if value.is_null() {
+        return None;
+    }
+    let java_str = JString::from(value);
+    let text: String = env.get_string(&java_str).ok()?.into();
+    text.trim().parse::<u64>().ok()
+}
+
+/// Desktop has no Android Debug.MemoryInfo — no graphics reading.
+#[cfg(not(target_os = "android"))]
+pub fn graphics_memory() -> Option<GraphicsMemory> {
+    None
+}
+
 /// One display mode, as read from `Display.Mode` via JNI.
 /// Plain data so the 120 Hz pick is a pure, unit-tested
 /// function — the JNI half just fills these in.
@@ -1107,6 +1231,14 @@ mod tests {
         for path in &paths {
             assert_eq!(path.file_name().unwrap().to_str().unwrap(), ESM_FILE_NAME);
         }
+    }
+
+    /// P1 A7: the desktop stub returns None (the Android path is
+    /// UNVERIFIED on the S25 Ultra — the phone log decides).
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn graphics_memory_returns_none_on_desktop() {
+        assert_eq!(graphics_memory(), None);
     }
 
     #[test]
