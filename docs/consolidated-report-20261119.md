@@ -4840,3 +4840,96 @@ PD bypass, game optimization) — manual add puts it in the
 hub; full game-feature treatment may still need store
 provenance. Secondary option: Game Plugins → Game Booster
 Plus scan (2021-era workaround; may not exist on One UI 8).
+
+## §62 — v0.4.26 RUN #1 (o790) ANALYSED: NO 120 HZ MODE EXISTS; P3 PART 2 + GPU STEP 1 BOTH WORK; RAM CONFIRMED; #13 EXIT RECORD GONE (2026-11-22 ~20:15 EST)
+
+**Logs:** o790 (1,058 lines, full run — archived as
+gameplay/dovahengine-startup-v0426-o790-20261122.log) +
+72c6 (20 lines, truncated before its exit-info block —
+archived as ...-72c6-...). Dylan has v0.4.26 installed
+(corrects his "25"). Config confirmed: persistent_cache_
+budget_mb=8192 (he updated it). Disk cache started EMPTY
+(0 entries — cleared or fresh install).
+
+**1. 120 HZ — NO 120 HZ MODE EXISTS ON THE PHONE (as
+offered to the app).** getSupportedModes returns 15 modes,
+max 60 Hz at every resolution (1440p/1080p/720p — 60/48/
+30/24/10 Hz). The log correctly says "no 120 Hz mode on
+this device — continuing at current rate" and
+refresh_rate_after_request correctly never appears (no
+request queued). The gate is the PHONE's display setting,
+not the app: Samsung's Motion smoothness on Standard caps
+the exposed modes at 60 Hz. Dylan was told: Settings →
+Display → Motion smoothness → Adaptive, then re-run — the
+mode list should then include 120 Hz and the request will
+fire. (Power saving mode is the other possible cap.)
+
+**2. DEATH #13'S EXIT RECORD IS GONE.** o790's startup
+block lists 3 records, none of them #13: [0] OTHER (13)
+"[KILL UID] MANAGE_EXTERNAL_STORAGE changed" (permission
+toggle kill, 19:52 EST); [1] USER_REQUESTED (10) "[REMOVE
+TASK]" (19:49); [2] SIGNALED (2) status 9, rss 0 (SIGKILL,
+NOT lmkd — 19:49). #13 (~19:00 EST) rotated out / was
+wiped by the v0.4.25/v0.4.26 installs. **The LMKD
+confirmation for #13 is UNAVAILABLE via exit info.** The
+diagnosis stands on code + log evidence. The index-reuse
+fix proceeds on that code evidence (Cortana implementing
+— see below), since waiting for an unobtainable record
+means waiting forever.
+
+**3. P3 PART 2 WORKED.** The second eviction fired at both
+Finishes: exterior (5,-11) freed 196 entries / 1272 MB
+(cache 2454 MB remaining — the exterior working set, not
+the 3726 MB union); Trader freed 181 entries / 1685 MB
+(1694 MB remaining). The monotonic baseline growth is
+BROKEN. (The during-build peak is NOT fixed — see §5.)
+
+**4. GPU STEP 1 DECISIVE: ENCODER-LEVEL TIMESTAMPS WORK.**
+`auxiliary_views gpu 3.9–5.7 ms` in the inn + Trader
+windows (real values; cpu 5.0–10 ms) — EDI's step-1
+hypothesis CONFIRMED. **D8 SIZED: ~4–6 ms GPU for the
+inn's point-light shadow views.** Exterior windows read
+0.0 (no point-light shadow views there — consistent, not a
+failure). `tonemapping` is ABSENT from the gpu: lines (no
+diagnostic exists on this path — the node evidently doesn't
+run here; no data from it). main_opaque/main_transparent
+still 0.0 (in-pass timestamps blind, as predicted);
+early_mesh_preprocessing 0.1–0.3 ms real.
+
+**5. RAM — DYLAN'S "IT EATS YOUR RAM UP" CONFIRMED.**
+Swap 29 MB → 1997 MB across the run; sys avail as low as
+367 MB (+180.431s); major faults 2,953 → 460,024 by
++194.6s. Even in the steady inn, swap grew 415 → 781 MB
+while RSS fell — the working set doesn't fit. P3 part 2
+fixes the baseline, NOT the during-build peak (Cortana's
+honest §1.5 limitation). FPS: inn 15–18, exterior (5,-11)
+16–20, Trader 20.4 → 8–10 collapse across ~30 s as the
+thrash grows (worse than zfty's ~18 steady Trader — this
+run was cold-cache + longer). The during-build peak (NIF
+pre-pass or per-transition clear) is the next design
+question.
+
+**6. UPPER TRADER DOOR WORKED (first time).** Door
+0x00070e68 → Exterior (5,-12), spawn (21953.8, -45643.8,
+105.0) yaw -0.819, worker done +163.312s (2.36 s).
+
+**7. o790'S END IS UNKNOWN.** The log stops mid-Dressing
+on the (5,-12) build at +195.138s — objects done +180.368s,
+Dressing ran 15 s+ with the heartbeat stuck on
+FarmhouseLDoor01, no "scene build done", no panic, no
+error. Crash (death #14?) or Dylan closed it — needs his
+word + the next FULL log (72c6 was cut off before its
+exit-info block). Route: inn (cold, 39.3 s build) →
+exterior (5,-11) 37.5 s → Trader → exterior (5,-12)
+(unfinished). Disk cache: wrote ~4 GB (inn 1872 + ext
+1889 + Trader 207 MB); Trader hits 75 / misses 36.
+
+**8. DIALOGUE STILL UNTESTED** (no TopicClicked/SkipText
+— third run in a row). Menu prepared + enabled, never
+opened.
+
+**NEXT:** Cortana implementing the index-reuse fix
+(reuse Plugin.find() + build CellIndex/TamrielCells/
+NpcIndex once and share; suite-gated). Dylan to: set
+Motion smoothness → Adaptive + re-run; say whether o790
+crashed or he closed it; send the next FULL log.
