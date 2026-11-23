@@ -5169,3 +5169,92 @@ print `adapter.features()` — that is the one probe away from
 confirmation). Process note: the GitHub #274 page fetch was
 flagged, so all #274 facts are grounded in the local clone's
 ADR-0014 + spec, read from disk.
+
+## §68 — P1+P3 RESEARCH (MEMORY LIFECYCLE + DRESSING) DELIVERED + JARVIS-VERIFIED (2026-11-22 ~21:06 EST)
+
+**Cortana's report:** docs/research-p1-p3-cortana-handoff-draft.md
+(67.9 KB, 1,110 lines). Research only, no code. **Jarvis
+verified the load-bearing claims:**
+
+**P1 — the transition peak, cause found.** OpenMW unloads the
+old scene BEFORE loading the new one: `Scene::changeToInterior-
+Cell` (scene.cpp:933) with `assert(mActiveCells.empty())` at
+:966. DovahEngine does the opposite — the old `SpawnProgress`
+holds every handle until `begin_spawning` replaces it, AFTER
+the worker finished. OpenMW expiry model confirmed:
+`GenericObjectCache::update` (objectcache.hpp:107) is
+refcount + time-based (expires only when unreferenced AND
+unused past the delay); resourcesystem.cpp passes expiry
+delays to each manager at construction (:17–27). (The exact
+manager expiry ORDER is Cortana's reading — Jarvis did not
+re-verify it; it does not gate the design.) Cortana's
+correction confirmed: the 1 s expiry calls at scene.cpp:733/
+799 sit in `testExteriorCells()` — a debug sweep pattern, not
+the transition path. **Bevy GPU lifetime — code-confirmed:**
+vendored bevy_render render_asset.rs:332–338 — "An asset is
+only removed from RenderAssets<T> when its last handle is
+dropped (AssetEvent::Unused)"; `meshes.remove()` does NOT
+free GPU memory; `prepare_assets` destroys the GPU resource
+~1–2 frames after the last handle drops. **Design (§5):**
+drop the old progress at the transition FIRE frame
+(`commands.remove_resource::<SpawnProgress>()` in
+`door_transition` — zero new system params, no 16-param-cap
+problem) + move the boundary eviction into a new
+`OnEnter(Loading)` system, so the render world drains Unused
+events DURING the worker load, before the new build peaks.
+Second phase: the worker returns the destination's texture-
+key set so the non-overlap is evicted at load receipt.
+Expected benefit ~1.3–1.7 GB of GPU texture release shifted
+from after the peak to before it (size proven by the P3 part
+2 numbers; the timing shift is MEDIUM confidence, gated by
+acceptance test A1). Door-destination preloading explicitly
+DEFERRED — preload holds strong refs, so it would make the
+peak worse; we are memory-bound, not latency-bound.
+
+**P3 — the Dressing stall, SOLVED (two separate facts).**
+(1) The heartbeat name is STALE — proven twice: code
+(`current_object` is written only in the Objects phase,
+scene.rs:3055; the :6277 write is a test) and log (o790
+(5,-11) Dressing: THREE heartbeats at +88.4/+94.7/+99.9 s all
+print "GuardRiverwoodImperial02" while objects sit at
+1108/1108 complete). **FarmhouseLDoor01 is innocent** — it
+was just the last object name recorded. The heartbeat fix
+(print the LAND cell + bake stage in Dressing) is ~10 lines.
+(2) The 15-second duration is REAL — it is the terrain
+bakes: o790 line 774 reads "bake load 9833 ms / blend 5819
+ms" (≈15.7 s ≈ the Dressing phase); 9 sequential bakes at
+~1.9 s each, ALL ON THE MAIN THREAD: synchronous BCn decode
+of layer textures (`texture_for`, vtxt.rs:133) + disk-cache
+lookup re-reading source bytes for the hash + a 1,048,576-
+pixel bilinear blend per cell (`bake_blend`, 1024×1024,
+BAKE_SIZE vtxt.rs:37). The 50 ms budget check runs BETWEEN
+bakes only — the 6.7 s mem-sample gap is a single bake
+overrunning it. CPU-vs-swap split UNPROVEN (fault rate
+~850 major/s during the gap suggests CPU-bound blend+decode
+slowed by swap — MEDIUM confidence; per-bake instrumentation
+would decide it). Concrete waste found: the combined-hash
+re-read happens per bake, so 9 cells re-read the same layer
+DDS files 9 times; a per-build hash cache fixes it.
+`BakeTiming` (vtxt.rs:177) already exists — log it per cell,
+not just in aggregate.
+
+**Mudcrab (read from code):** offline conversion (ESM →
+SQLite + rkyv memory-mapped cell cache, world/cache.rs),
+streaming runtime with reservations + admission control +
+per-frame upload budgets (streaming/runtime.rs,
+streaming/admission.rs; streaming.rs is 11,783 lines —
+verified). Transfers: budget checks must live INSIDE the
+expensive unit (our 50 ms budget fails exactly because it
+doesn't). Does NOT transfer as a fix: offline conversion is
+a wholesale asset-pipeline change (forbidden to adopt
+silently); our persistent disk cache is the same idea at a
+different layer. **Gaps stated:** GitLab issue 6260 could
+NOT be read (gitlab.com blocked by policy, not retried);
+streaming.rs characterized from structure + targeted reads;
+phone loading frame rate unmeasured (A1 measures it).
+**Plan (§8):** Phase A instrumentation (A1–A6, no behavior
+change) → Phase B lifecycle fix (B1 audit → B2 drop-at-fire
+→ B3 eviction move → B4 key-set eviction → B5 periodic
+sweep) → Phase C bake move (C1 hash cache → C2 worker-thread
+bake = Fix 3a → C3 in-blend budget checks as fallback).
+Each item a separate commit with its own suite run.
