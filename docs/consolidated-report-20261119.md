@@ -5061,3 +5061,49 @@ delivered as goals/dovahengine-skyrim-engine-rewrite/files/
 dovahengine-report-for-gpt-20261122.md (17.5 KB, §§1–8:
 current state, the five runs, memory evidence, frame rate,
 verifications, faces, five questions for GPT).
+
+## §66 — OPENMW + MUDCRAB RESEARCH ORDER (2026-11-22 ~20:52 EST)
+
+**Dylan's order:** investigate OpenMW + Project Mudcrab for proven
+architectural approaches to implement INDEPENDENTLY in DovahEngine.
+Five priorities: (1) scene-transition memory crashes — OpenMW
+cell-loading / resource-cache / asset-expiry; (2) GPU texture
+compression — Mudcrab DDS-to-KTX2 vs our BC→RGBA8 expansion, with
+actual Adreno 830 format detection; (3) unnecessary loading +
+Dressing work — why Dressing ran 15+ s on FarmhouseLDoor01;
+(4) black NPC faces — normals/tangents/skinning/transforms, clarify
+"normals n=0" (absent vs zero vs miscounted), + the Embry mouth
+wedge; (5) exterior FPS collapse (6 fps). Rules: clean-room (study
+GPL, never copy GPL code); no asset removal, no resolution cuts, no
+LOD changes; combat/forge stay halted; 8 GB disk cache stays
+separate from runtime decisions; Mudcrab experimental = proposals,
+not proven. **Report first** (exact paths/functions, what transfers,
+what's incompatible, benefits/risks/confidence, prioritized plan
+with measurable acceptance tests); narrowly scoped fixes after
+review, starting with the memory peak. Goal: stable 30 fps first,
+then 60–120 without fidelity loss.
+
+**Agents (all read-only research, report docs, no code):**
+Cortana P1+P3 (OpenMW lifecycle + Dressing), EDI P2 (KTX2 +
+Adreno formats — must resolve the BC-support conflict: gpuinfo
+report 50733 says BC true, Cortana's doc says BC unavailable on
+Adreno), Church P5 (exterior FPS). Ultron already running the P4
+empirical face probe. Jarvis doing the P4 reference study.
+
+**P4 reference first pass (Jarvis):** Mudcrab nif-to-gltf spec
+(384 lines) ASSUMES normals present — extracts Vec3 NORMAL
+directly, no recompute/fallback; skinning §7 fills missing vertex
+channels from the partition "channel by channel". OpenMW
+nifloader.cpp:1651–1656 sets normals from geometry data ONLY if
+non-empty; :1844–1869 builds skinned-shape normals from
+partition-vertex BYTES (normbyteToFloat), also only-if-present;
+:1807 notes the partition normal/tangent format is "not
+equivalent to snorm8". Neither recomputes normals. Hypothesis
+for Ultron's probe: our pipeline may not read the partition
+NORMAL channel for skinned FaceGen heads (BSDynamicTriShape) —
+"normals n=0" needs Dylan's clarification (absent vs zero vs
+miscounted) before any fix.
+
+**v0.4.27 build still running** (was compiling Bevy crates
+~20:37 — near-full aarch64 rebuild; result arrives as a
+handoff). The research agents need no lock (read-only).
