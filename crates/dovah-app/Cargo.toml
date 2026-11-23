@@ -1,6 +1,6 @@
 [package]
 name = "dovah-app"
-version = "0.4.25"
+version = "0.4.26"
 edition = "2021"
 description = "Dovahengine renderer: load a Skyrim cell and walk in it (Bevy app)"
 
