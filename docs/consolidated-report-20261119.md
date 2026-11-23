@@ -4674,3 +4674,66 @@ HEAD (e70cc5e) and was cherry-picked onto main as 9a83ef5.
 Lesson recorded in AGENTS.md: a bisect checkout detaches
 HEAD — check `git branch --show-current` before
 committing, or cherry-pick back after.
+
+## §59 — P3 PART 2 VERIFIED + GATE GREEN; GPU STEP 1 LANDED; v0.4.26 BUILD NEXT (2026-11-22 ~19:16 EST)
+
+**HEADLINE: Cortana's P3 part 2 is complete and Jarvis-
+verified. Suite green on Jarvis's own re-run: 467 passed /
+0 failed / 1 ignored, zero warnings. The build gate is
+OPEN. v0.4.26 carries: 120 Hz request + P3 part 2 + GPU
+step 1 (below). The death #13 index-reuse fix is NOT in
+this build — it waits on the exit info from Dylan's next
+launch.**
+
+**P3 part 2 (commits `054d020` + `04bfc42` + `37eaff0`):**
+second eviction pass at Finish. `begin_spawning` captures
+the texture cache's LRU sequence as a build-start watermark
+(`SpawnProgress.cache_seq_at_build_start`, scene.rs:1320/
+1416/4032); at Finish, `evict_untouched_since(watermark)`
+(texdecode.rs:943) evicts Ready entries with `last_used <=
+watermark` — textures the new scene never touched, whose
+only remaining handle is the cache's. Their GPU textures
+release ~1 frame later via Bevy `Unused`. Jarvis verified:
+the method (Ready-only filter + `<=` criterion), the
+watermark wiring, the renamed test's deliberate attribution
+comment (A → boundary, B → second pass, D still InFlight;
+"after A leaves, the cache is under budget, so only the
+Finish pass could have removed B"), and the suite (467/0/1,
+log ~/workspace/jarvis-v0426-suite2-20261122.log). Two
+design findings, both code-confirmed: the naive "call
+evict_at_boundary again" is a no-op (budget-driven; zfty's
+3726 MB < 4096 MB budget), and Bevy 0.20.1 exposes no
+strong-handle-count API (hence the LRU watermark). Also
+corrected the stale evict_at_boundary doc (falsely claimed
+the despawn drops the old materials). Scope note: the cache
+method lives in texdecode.rs (the private last_used/seq
+fields made a pure scene.rs implementation impossible);
+no other agent edits texdecode.rs.
+
+**Honest limitation (Cortana §1.5, recorded plainly):**
+the pass runs at Finish, so it does NOT prevent the peak
+DURING the build — the inn→exterior fault storm will still
+happen. What it fixes is the baseline: each scene's steady
+state drops to its own working set instead of the cache
+growing monotonically, so later transitions start lower.
+Fixing the during-build peak needs a NIF pre-pass or a
+per-transition cache clear — open design questions, not
+part of this task. Phone effect UNMEASURED until the next
+log; no improvement claimed before then. Next phone log
+should show: a "second eviction" line at each Finish after
+the first; build-done cache dropping to the new scene's
+working set (exterior ~2600 MB instead of 3726 MB).
+
+**GPU step 1 (Jarvis integration commit, 2 lines):**
+`tonemapping` + `auxiliary_views` added to GPU_SPANS
+(perf.rs). Both span names verified exact in Bevy source
+(tonemapping node.rs:124 `time_span(..., "tonemapping")`;
+schedule.rs:165 `begin_time_span(..., "auxiliary_views")`).
+`consume_history` returns None for a missing diagnostic,
+so a span that doesn't exist on a path is safe. Suite
+re-run after the edit: 467/0/1 zero warnings (log
+~/workspace/jarvis-v0426-suite3-20261122.log). One phone
+run decides: tonemapping gpu > 0 means encoder-level
+timestamps CAN time render work on Adreno; auxiliary_views
+gpu > 0 measures the point-light shadow cost directly
+(D8 sized).
