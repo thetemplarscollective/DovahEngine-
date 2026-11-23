@@ -1097,17 +1097,17 @@ fn main() {
                     ff, nff, fh, nfh, rr, nrr
                 );
                 // v4.5: converted normals (what the GPU gets)
-                // SPLIT BY CHEEK. The fire-only render proved
-                // the fire IS the dominant face light, but the
-                // left cheek reads 106.6 R and the right cheek
-                // 58.6 R under the same near-frontal fire — if
-                // the right cheek's converted normals point away
-                // from the fire (bad compute_smooth_normals on
-                // that side), that IS the mask. Regions in the
-                // converted (Bevy-local, face +Z) frame:
-                // face-front z>-0.05, brow y~1.80; her left is
-                // +X, her right is -X. Fire dir from her face
-                // (local): (-0.09, 0.34, 0.94).
+                // SPLIT BY CHEEK. v4.5.1 CORRECTS the v4.5
+                // regions: the face points Bevy -Z (coords.rs:
+                // Bevy.z = -Skyrim.y, face is Skyrim +Y), so
+                // the face front is z < -0.05, NOT z > -0.05 —
+                // v4.5 measured the BACK of the head and called
+                // it the cheeks, with a fire dir (+Z) pointing
+                // at the back of the skull. The frontal light
+                // dir is (0,0,-1); her left is -X, her right
+                // is +X (facing -Z, up +Y: left = up x fwd =
+                // -X). Regions: face-front z<-0.05, brow
+                // y~1.80; cheeks y 1.65-1.80.
                 if let Some(bm) = &conv {
                     if let (
                         Some(VertexAttributeValues::Float32x3(p)),
@@ -1116,34 +1116,34 @@ fn main() {
                         bm.attribute(BevyMesh::ATTRIBUTE_POSITION),
                         bm.attribute(BevyMesh::ATTRIBUTE_NORMAL),
                     ) {
-                        // [region] -> (normal sum, dot-fire sum, n).
-                        // 0 left cheek, 1 right cheek,
+                        // [region] -> (normal sum, dot-frontal
+                        // sum, n). 0 left cheek, 1 right cheek,
                         // 2 forehead, 3 face-front rest.
                         let mut acc = [([0.0f32; 3], 0.0f32, 0usize); 4];
-                        let fire = [-0.09f32, 0.34, 0.94];
+                        let frontal = [0.0f32, 0.0, -1.0];
                         for (v, nv) in p.iter().zip(n.iter()) {
-                            let region = if v[2] <= -0.05 {
+                            let region = if v[2] >= -0.05 {
                                 continue;
                             } else if v[1] >= 1.80 {
                                 2 // forehead
                             } else if v[1] < 1.65 {
                                 continue; // chin/neck
-                            } else if v[0] > 0.02 {
-                                0 // her left cheek (+X)
                             } else if v[0] < -0.02 {
-                                1 // her right cheek (-X)
+                                0 // her left cheek (-X)
+                            } else if v[0] > 0.02 {
+                                1 // her right cheek (+X)
                             } else {
                                 3 // nose / mid face-front
                             };
                             for a in 0..3 {
                                 acc[region].0[a] += nv[a];
                             }
-                            acc[region].1 += dot(*nv, fire);
+                            acc[region].1 += dot(*nv, frontal);
                             acc[region].2 += 1;
                         }
                         for (ri, name) in [
-                            (0, "left cheek (+X)"),
-                            (1, "right cheek (-X)"),
+                            (0, "left cheek (-X)"),
+                            (1, "right cheek (+X)"),
                             (2, "forehead"),
                             (3, "nose/mid"),
                         ] {
@@ -1154,7 +1154,7 @@ fn main() {
                             }
                             let n = cnt as f32;
                             println!(
-                                "    skin conv-nrm {}: mean_nrm=({:.2},{:.2},{:.2}) dot_fire={:.2} (n={})",
+                                "    skin conv-nrm {}: mean_nrm=({:.2},{:.2},{:.2}) dot_frontal={:.2} (n={})",
                                 name,
                                 s[0] / n,
                                 s[1] / n,
