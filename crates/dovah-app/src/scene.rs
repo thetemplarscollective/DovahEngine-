@@ -3774,6 +3774,40 @@ pub(crate) fn transition_phase_line(phase: &str, sample: &crate::perf::MemorySam
     )
 }
 
+/// P1 A5: per-phase retained allocations — what the build holds
+/// at a phase boundary, read from the SpawnProgress collections
+/// directly (no perf.rs change). The mesh/tex counts are the
+/// retained CPU-side structures; the GPU memory is in the asset
+/// counts of the transition-phase sample. `peak_rss_mb` is the
+/// process VmHWM (monotonic), so the DELTA between consecutive
+/// boundary lines attributes the peak to the phase.
+fn retained_line(progress: &SpawnProgress, sample: &crate::perf::MemorySample) -> String {
+    let mesh_submeshes: usize = progress.mesh_cache.values().map(|v| v.len()).sum();
+    // The per-build VTXT map holds REAL decoded bytes
+    // (DecodedTexture.data) — unlike the TextureCache's
+    // historical accounting, this is memory actually held.
+    let tex_decoded_mb: u64 = progress
+        .tex_cache
+        .values()
+        .filter_map(|t| t.as_ref().map(|d| d.data.len() as u64))
+        .sum::<u64>()
+        / (1024 * 1024);
+    format!(
+        "retained: mesh_cache {} entries / {} sub-meshes | material_cache {} | tex_cache {} entries {} MB decoded | collision {} | merge {} sub-meshes {} tris | floor {} cells | obstacle {} cells | peak_rss {} MB",
+        progress.mesh_cache.len(),
+        mesh_submeshes,
+        progress.material_cache.len(),
+        progress.tex_cache.len(),
+        tex_decoded_mb,
+        progress.collision_cache.len(),
+        progress.merge_set.recorded_submeshes,
+        progress.merge_set.recorded_tris,
+        progress.floor_grid.stats().0,
+        progress.obstacle_grid.stats().0,
+        sample.peak_rss_mb.unwrap_or(0),
+    )
+}
+
 /// OnEnter(Spawning): set the scene's ambient + clear color,
 /// the point-light shadow budget, and build the `SpawnProgress`
 /// the chunk system drains. Instant — the work happens in
@@ -4434,15 +4468,19 @@ pub(crate) fn spawn_chunk(
         // itself completes asynchronously in the render world
         // (16 MiB/frame cap), so this line brackets the queueing,
         // not the GPU completion.
+        let objects_done_sample = crate::perf::capture_memory_sample(
+            Some(&*images),
+            Some(&*meshes),
+            Some(&*materials),
+            tex_cache.as_deref(),
+        );
         crate::startup_log::log(&transition_phase_line(
             "objects done",
-            &crate::perf::capture_memory_sample(
-                Some(&*images),
-                Some(&*meshes),
-                Some(&*materials),
-                tex_cache.as_deref(),
-            ),
+            &objects_done_sample,
         ));
+        // P1 A5: what the Objects phase retains (read at the
+        // boundary, before Dressing adds the terrain).
+        crate::startup_log::log(&retained_line(&progress, &objects_done_sample));
         progress.phase = SpawnPhase::Dressing;
         if started.elapsed() >= budget {
             return;
@@ -4542,6 +4580,16 @@ pub(crate) fn spawn_chunk(
             };
             spawn_fill_light(&mut builder, &bounds);
         }
+        // P1 A5: what Dressing retains (terrain bakes + sky/sun
+        // are in; the map bake hasn't started). Fires once —
+        // the phase flips only when the Dressing work completes.
+        let dressing_done_sample = crate::perf::capture_memory_sample(
+            Some(&*images),
+            Some(&*meshes),
+            Some(&*materials),
+            tex_cache.as_deref(),
+        );
+        crate::startup_log::log(&retained_line(&progress, &dressing_done_sample));
         progress.phase = SpawnPhase::MapBake;
         if started.elapsed() >= budget {
             return;
@@ -4815,6 +4863,9 @@ pub(crate) fn spawn_chunk(
         // Order 6: scene completion — the end of the transition
         // (sample captured above, before the `materials` shadow).
         crate::startup_log::log(&transition_phase_line("build done", &completion_sample));
+        // P1 A5: what the finished build retains (post second
+        // eviction — the steady-state working set).
+        crate::startup_log::log(&retained_line(&progress, &completion_sample));
         summary.print(&cell);
         progress.phase = SpawnPhase::Done;
         next_state.set(crate::AppState::InGame);
