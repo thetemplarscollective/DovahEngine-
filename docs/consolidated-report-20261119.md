@@ -4354,3 +4354,68 @@ comment noting the patched-toolchain requirement). Bump
 0.4.24 → 0.4.25 (1dd4b1a). Build running in the worktree;
 verification must include `aapt dump xmltree` showing both
 attributes.
+
+## §54 — v0.4.24 PHONE RUNS myff + zfty: 60 Hz GATE CLOSED, GPU TIMING DEAD ON ARRIVAL, WARM INN BANKED, THRASH PERSISTS (2026-11-22 ~19:00 EST)
+
+**HEADLINE: Dylan sent two v0.4.24 logs (myff = previous run,
+zfty = current run) + a Sven's-house screenshot. Three
+decisive answers: (1) refresh_rate=60.0 Hz — the 120 Hz gate
+is CLOSED, the app runs at 60 Hz with Fifo vsync; 120 fps is
+impossible until the refresh-rate request is implemented.
+(2) The gpu: line reads 0.0 on EVERY pass in EVERY window,
+both runs — GPU timestamp queries return nothing on the
+Adreno 830, so GPU time is STILL unmeasured. (3) The warm
+inn arm is BANKED (zfty: hits 256, misses 0, BCn decode 0
+ms vs myff's cold 44.6 s).**
+
+**myff (run #1, inn only, USER_REQUESTED — Dylan closed it,
+NOT a death; tally stays 12):** disk cache started nearly
+empty (15 entries / 40 MB — cleared before the run), so a
+cold inn arm: hits 15, misses 241, BCn decode 44.6 s.
+Dialogue: SIX SkipText, ZERO TopicClicked — he skipped
+through Delphine's dialogue but never clicked a topic, so
+the v0.4.23 repeat-click fix AND the green block are STILL
+untested on the phone. Dialogue stayed responsive through
+all six skips. Inn fps 13.2–17.4. End RSS 975 MB / swap 948
+MB, peak RSS 1794 MB.
+
+**zfty (run #2, log ends mid-transition at +220.5 s):**
+route inn → exterior (5,-11) → Trader → exterior (5,-12)
+→ Sven's house → Sven's EXIT started (+220.4 s, door
+0x0001cbaf) — the log STOPS at worker start, so the
+completed Sven's-exit rebuild is STILL owed (third time
+this route has cut a log short). Screenshot is from inside
+Sven's during this run.
+- Display: refresh_rate=60.0 Hz, render target 1280x720
+  physical (scale 1.00), present_mode=Fifo.
+- Phase splits (steady inn): update logic ~20 ms / finish
+  ~8 ms; render extract ~4 ms / rest ~52 ms. Exterior
+  window 4: logic 79.2 / finish 36.1; extract 10.2 / rest
+  121. Render "rest" dominates the frame; update logic is
+  the update-side cost.
+- FPS by scene: inn ~17, exterior (5,-11) 7–11, Trader
+  ~18, exterior (5,-12) ~11, Sven's 23–25 (best — small
+  interior). Late windows 17–20 (5–9 fps) are DURING the
+  Sven's-exit rebuild, not steady gameplay.
+- **P3 verdict: the thrash PERSISTS.** RSS collapses to
+  ~470–510 MB by window 5, swap ~1.65–1.8 GB, major faults
+  5k → 167k (during the exterior build) → 550k by window
+  16, fps falling across the session. Part 1 did NOT
+  flatten the decline. Part 2 (second eviction pass) still
+  owed; the texture cache's GPU-side growth is now the
+  prime suspect.
+- Exterior build 53 s cold (BCn 46.8 s + bake load 16.1 s
+  / blend 12.1 s + extract+hash 14 s) — far worse than the
+  17–18 s bests. Second exterior 31 s (bake load 14.6 s
+  dominates; textures mostly cached).
+- **Disk cache FULL: 4080/4096 MB, first evictions ever
+  (6, at Sven's).** The 4 GB budget doesn't fit Riverwood
+  + interiors. Raise-or-accept is an OWNER call (93 GB
+  free; the guard math allows a raise).
+- Screenshot: Sven's interior complete (both NPCs, HUD
+  all rendering). Hilde's face still BLACK. Fireplace
+  shows warm glow but no clear flame geometry. Left walls
+  washed out/overexposed.
+
+**Open question for Dylan:** did the Sven's exit finish
+loading after the log copy, or did the run die there?
