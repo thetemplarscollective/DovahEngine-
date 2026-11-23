@@ -713,6 +713,12 @@ pub struct TextureCache {
     /// entries NOT in the destination's recorded set (see
     /// `evict_not_in_set`). First visits have no set → skip.
     scene_sets: std::collections::HashMap<u32, std::collections::HashSet<TextureKey>>,
+    /// P1 B5: last-touch WALL time per key (touched on `get`-hit
+    /// + `mark_ready`, like `last_used`). The LRU sequence does
+    /// not advance in InGame, so a time-based sweep needs its
+    /// own clock. Ready entries only (cleaned up alongside
+    /// `last_used` in every eviction path).
+    last_touch_time: std::collections::HashMap<TextureKey, std::time::Instant>,
 }
 
 impl Default for TextureCache {
@@ -740,6 +746,7 @@ impl TextureCache {
             misses: 0,
             build_touched: std::collections::HashSet::new(),
             scene_sets: std::collections::HashMap::new(),
+            last_touch_time: std::collections::HashMap::new(),
         }
     }
 
@@ -770,6 +777,9 @@ impl TextureCache {
             self.last_used.insert(key.clone(), self.seq);
             // P1 B4: record the build touch.
             self.build_touched.insert(key.clone());
+            // P1 B5: record the wall-clock touch.
+            self.last_touch_time
+                .insert(key.clone(), std::time::Instant::now());
         }
         self.map.get(key)
     }
@@ -805,6 +815,9 @@ impl TextureCache {
         // P1 B4: record the build touch (a decode that landed
         // during this build belongs to this scene's set).
         self.build_touched.insert(key.clone());
+        // P1 B5: record the wall-clock touch.
+        self.last_touch_time
+            .insert(key.clone(), std::time::Instant::now());
         self.map
             .insert(key.clone(), TextureState::Ready(handle, bytes));
     }
@@ -857,14 +870,19 @@ impl TextureCache {
         if let Some(TextureState::Ready(_, old_bytes)) = self.map.get(key) {
             self.bytes -= *old_bytes;
             self.last_used.remove(key);
+            // P1 B5: the entry is no longer Ready — its touch
+            // time is meaningless until mark_ready re-records it.
+            self.last_touch_time.remove(key);
         }
     }
 
     /// Evict LRU Ready entries down to the budget — called ONLY
-    /// at scene-transition boundaries, from `begin_spawning`
-    /// (Fix 1). NEVER call this mid-build: within a build the
-    /// cache grows to the scene's working set, and evicting
-    /// there is what forced the v0.4.18 re-decodes.
+    /// at scene-transition boundaries, from OnEnter(Loading)
+    /// (`transition_cache_cleanup` in lib.rs; P1 B3 moved it
+    /// there from `begin_spawning`). NEVER call this mid-build:
+    /// within a build the cache grows to the scene's working
+    /// set, and evicting there is what forced the v0.4.18
+    /// re-decodes.
     ///
     /// Lifetime safety (Dylan's critical requirement — the
     /// mechanism, stated exactly):
@@ -929,6 +947,7 @@ impl TextureCache {
                 self.evicted_bytes += freed;
             }
             self.last_used.remove(&victim);
+            self.last_touch_time.remove(&victim);
             ready_count -= 1;
         }
     }
@@ -991,6 +1010,7 @@ impl TextureCache {
                 freed += bytes;
             }
             self.last_used.remove(&victim);
+            self.last_touch_time.remove(&victim);
         }
         (evicted, freed)
     }
@@ -1041,8 +1061,40 @@ impl TextureCache {
                 freed += bytes;
             }
             self.last_used.remove(&victim);
+            self.last_touch_time.remove(&victim);
         }
         (evicted, freed)
+    }
+
+    /// P1 B5: count Ready entries untouched for longer than
+    /// `older_than` — (entries, bytes). A measurement, not an
+    /// eviction: the log-only sweep probe reads this. An entry
+    /// with no touch-time record counts as a candidate
+    /// (conservative for a probe — better to over-count than
+    /// under-count; in practice every Ready entry passes
+    /// through mark_ready, so a missing record should not
+    /// happen).
+    pub fn count_untouched_older_than(
+        &self,
+        older_than: std::time::Duration,
+    ) -> (usize, u64) {
+        let now = std::time::Instant::now();
+        let mut entries = 0usize;
+        let mut bytes = 0u64;
+        for (key, state) in self.map.iter() {
+            let TextureState::Ready(_, entry_bytes) = state else {
+                continue;
+            };
+            let stale = match self.last_touch_time.get(key) {
+                Some(touched) => now.duration_since(*touched) > older_than,
+                None => true,
+            };
+            if stale {
+                entries += 1;
+                bytes += *entry_bytes;
+            }
+        }
+        (entries, bytes)
     }
 }
 

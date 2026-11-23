@@ -2064,6 +2064,50 @@ fn transition_cache_cleanup(
     ));
 }
 
+/// P1 B5: the log-only sweep probe (InGame, every 30 s). Counts
+/// cache entries untouched for >300 s and LOGS the candidate
+/// count WITHOUT evicting. The periodic eviction sweep as
+/// specified is unsound in our architecture (report deviation
+/// D3): the Finish second eviction already bounds the cache to
+/// the current scene's working set, and in InGame NOTHING
+/// touches the cache — so all entries are held by live
+/// materials, and evicting them frees NO GPU (the cache's handle
+/// is not the last handle) while forcing future re-decodes. If
+/// the log shows candidates > 0 (e.g., textures decoded for
+/// failed spawns), the sweep is justified and can be enabled
+/// later; if 0 (as predicted), B5 is closed as unnecessary.
+/// T=300 s start per the brief; the probe cadence is 30 s.
+fn expiry_sweep_probe(
+    tex_cache: Option<Res<crate::texdecode::TextureCache>>,
+    // Belt-and-braces: transitions are never InGame (the marker
+    // is removed at load receipt), but the gate protects the
+    // probe against future state-machine changes.
+    in_flight: Option<Res<TransitionInFlight>>,
+    mut last_probe: Local<Option<std::time::Instant>>,
+) {
+    if in_flight.is_some() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if let Some(last) = *last_probe {
+        if now.duration_since(last) < std::time::Duration::from_secs(30) {
+            return;
+        }
+    }
+    *last_probe = Some(now);
+    let Some(cache) = tex_cache.as_deref() else {
+        return;
+    };
+    let (entries, bytes) =
+        cache.count_untouched_older_than(std::time::Duration::from_secs(300));
+    if entries > 0 {
+        crate::startup_log::log(&format!(
+            "texture cache: sweep probe: {entries} entries ({} MB) untouched >300 s (log-only, no eviction)",
+            bytes / (1024 * 1024)
+        ));
+    }
+}
+
 /// Poll the worker thread's channel (Loading state only). On
 /// success the loaded data becomes resources and the state flips
 /// to Spawning — the loading screen STAYS ALIVE through the
@@ -2414,6 +2458,11 @@ fn add_scene_state_systems(app: &mut App) {
             (scene::spawn_chunk, update_loading_progress)
                 .chain()
                 .run_if(in_state(AppState::Spawning)),
+        )
+        // P1 B5: the log-only sweep probe (InGame only).
+        .add_systems(
+            Update,
+            expiry_sweep_probe.run_if(in_state(AppState::InGame)),
         )
         // M17: the catalog builds once per app run from the
         // parsed plugin (re-entry is a no-op — the starting
