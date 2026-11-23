@@ -786,12 +786,16 @@ impl GroupPath {
 /// throughout.
 ///
 /// All intermediate state is OWNED. The plugin is borrowed
-/// fresh each step (`&Plugin`): `TamrielCells`/`CellIndex`
-/// borrow the plugin and cannot live in a Resource across
-/// frames, so the Collect walk carries a DFS stack of
-/// child-index PATHS (owned, re-resolved each step) and copies
-/// out only what the later stages need — VHGT bytes per grid
-/// cell + the marker refs' field data.
+/// fresh each step (`&Plugin`): the baker predates the death
+/// #13 fix, when `TamrielCells`/`CellIndex` borrowed the plugin
+/// and could not live in a Resource across frames — they are
+/// owned form-ID indexes now, shared via `SharedIndexes`, but
+/// the baker keeps its own path walk (proven output-identical
+/// by map_bake_probe + the chunked-vs-oneshot test). The Collect
+/// walk carries a DFS stack of child-index PATHS (owned,
+/// re-resolved each step) and copies out only what the later
+/// stages need — VHGT bytes per grid cell + the marker refs'
+/// field data.
 ///
 /// Two measured wins ride along (both output-identical,
 /// proven by map_bake_probe + the chunked-vs-oneshot test):

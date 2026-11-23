@@ -52,8 +52,10 @@ pub fn collect_attachments(plugin: &Plugin, cell_edid: &str) -> Option<Vec<Attac
     };
     push(cell);
     let index = CellIndex::build(plugin);
-    for record in index.children_of(cell.form_id) {
-        push(record);
+    for &child_id in index.children_of(cell.form_id) {
+        if let Some(record) = plugin.find(child_id) {
+            push(record);
+        }
     }
     Some(attachments)
 }

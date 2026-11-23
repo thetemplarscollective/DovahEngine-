@@ -222,6 +222,11 @@ struct LoadedData {
 enum LoadResult {
     First {
         plugin: Arc<dovah_esm::Plugin>,
+        // Death #13 fix: the per-plugin indexes, built once in
+        // `load_first` and kept as `SharedIndexes` afterwards —
+        // every transition reuses them instead of rebuilding
+        // ~4 full-plugin indexes on top of the old scene.
+        indexes: Arc<cell::PluginIndexes>,
         provider: AssetProvider,
         // M18: the localized strings (from Patch.bsa), loaded
         // once with the plugin — dialogue text and real names.
@@ -239,6 +244,15 @@ enum LoadResult {
 /// world-map bake walk.
 #[derive(Resource)]
 pub(crate) struct SharedPlugin(pub(crate) Arc<dovah_esm::Plugin>);
+
+/// The per-plugin indexes, built once at first load and shared
+/// across every transition (death #13 fix — see
+/// [`cell::PluginIndexes`]). A separate resource from
+/// `SharedPlugin` so the existing `.0` users of that tuple
+/// struct stay untouched. `Arc` for the same reason as the
+/// plugin: the worker thread clones it.
+#[derive(Resource)]
+pub(crate) struct SharedIndexes(pub(crate) Arc<cell::PluginIndexes>);
 
 /// Channel end the loading system polls. The receiver sits behind
 /// a Mutex because `std::sync::mpsc::Receiver` is `Send` but not
@@ -1128,6 +1142,7 @@ fn run() -> Result<(), String> {
             // captured to a PNG and the app exits.
             let LoadResult::First {
                 plugin,
+                indexes,
                 provider,
                 strings,
                 data,
@@ -1139,7 +1154,8 @@ fn run() -> Result<(), String> {
                 .insert_resource(provider)
                 .insert_resource(strings)
                 .insert_resource(data.bounds)
-                .insert_resource(SharedPlugin(plugin));
+                .insert_resource(SharedPlugin(plugin))
+                .insert_resource(SharedIndexes(indexes));
             let config = screenshot::ScreenshotConfig::new(path.clone(), args.frames);
             app.insert_resource(scene::NormalMaps(!args.no_normal_maps));
             app.insert_resource(scene::SunShadows::from_flags(
@@ -1673,16 +1689,27 @@ fn load_first(esm: &Path, data: &Path, target: &SceneTarget) -> Result<LoadResul
     startup_log::log("load: strings start");
     let strings = dialogue::GameStrings::load(&mut provider);
     startup_log::log("load: strings done");
+    // Death #13 fix: build the per-plugin indexes ONCE, here —
+    // every transition reuses them instead of rebuilding ~4
+    // full-plugin indexes on top of the old scene (the LMKD
+    // burst). The plugin is immutable after parsing, so the
+    // indexes never go stale.
+    startup_log::log("load: indexes start");
+    let indexes = Arc::new(cell::PluginIndexes::build(&plugin));
+    startup_log::log_rss("load: indexes done");
     // An exterior first load (desktop `--exterior`) starts where
     // the player would step out of the inn: the inn door's XTEL
     // arrival point.
     let spawn = match target {
-        SceneTarget::Exterior { .. } => cell::find_xtel_spawn(&plugin, "RiverwoodSleepingGiantInn"),
+        SceneTarget::Exterior { .. } => {
+            cell::find_xtel_spawn(&plugin, &indexes, "RiverwoodSleepingGiantInn")
+        }
         SceneTarget::Interior { .. } => None,
     };
-    let data = load_scene(&plugin, target, spawn)?;
+    let data = load_scene(&plugin, &indexes, target, spawn)?;
     Ok(LoadResult::First {
         plugin,
+        indexes,
         provider,
         strings,
         data,
@@ -1695,18 +1722,19 @@ fn load_first(esm: &Path, data: &Path, target: &SceneTarget) -> Result<LoadResul
 /// of re-parsing the ESM.
 fn load_scene(
     plugin: &dovah_esm::Plugin,
+    indexes: &cell::PluginIndexes,
     target: &SceneTarget,
     spawn: Option<SpawnPoint>,
 ) -> Result<LoadedData, String> {
     let cell_data = match target {
         SceneTarget::Interior { edid, .. } => {
-            cell::load_cell(plugin, edid, spawn).ok_or_else(|| {
+            cell::load_cell(plugin, indexes, edid, spawn).ok_or_else(|| {
                 startup_log::log(&format!("load: no CELL with EDID '{edid}'"));
                 format!("no CELL with EDID '{edid}'")
             })?
         }
         SceneTarget::Exterior { grid } => {
-            cell::load_exterior(plugin, *grid, spawn).ok_or_else(|| {
+            cell::load_exterior(plugin, indexes, *grid, spawn).ok_or_else(|| {
                 startup_log::log(&format!(
                     "load: no exterior CELL at grid ({}, {})",
                     grid.0, grid.1
@@ -1978,6 +2006,7 @@ fn poll_load(
     match receiver.try_recv() {
         Ok(Ok(LoadResult::First {
             plugin,
+            indexes,
             provider,
             strings,
             data,
@@ -2000,6 +2029,7 @@ fn poll_load(
             commands.insert_resource(strings);
             commands.insert_resource(data.bounds);
             commands.insert_resource(SharedPlugin(plugin));
+            commands.insert_resource(SharedIndexes(indexes));
             commands.remove_resource::<LoadReceiver>();
             next_state.set(AppState::Spawning);
         }
@@ -2317,6 +2347,11 @@ fn door_transition(
     mut commands: Commands,
     cell: Option<Res<cell::CellData>>,
     plugin: Option<Res<SharedPlugin>>,
+    // Death #13 fix: the shared per-plugin indexes (16th param —
+    // exactly at Bevy 0.20's function-system cap; do not add
+    // another without bundling). Missing resource → no
+    // transition, same as the missing-plugin guard below.
+    indexes: Option<Res<SharedIndexes>>,
     mut door_state: ResMut<DoorState>,
     doors: Option<ResMut<doors::Doors>>,
     player: Query<&Transform, With<Player>>,
@@ -2396,6 +2431,9 @@ fn door_transition(
     let Some(plugin) = plugin else {
         return;
     };
+    let Some(indexes) = indexes else {
+        return;
+    };
     startup_log::log(&format!(
         "door transition: loading {}",
         target.display_name()
@@ -2441,10 +2479,13 @@ fn door_transition(
         "transition phase: despawn queued ({despawned} entities)"
     ));
     // Load the destination on a worker thread from the shared
-    // parsed plugin (no ESM re-parse, no BSA re-index).
+    // parsed plugin (no ESM re-parse, no BSA re-index) and the
+    // shared indexes (no per-transition index rebuild — death
+    // #13 fix).
     let title = format!("Loading {}...", target.display_name());
     let (tx, rx) = std::sync::mpsc::channel();
     let shared = plugin.0.clone();
+    let shared_indexes = indexes.0.clone();
     std::thread::spawn(move || {
         // Order 6: the load worker runs between the despawn and
         // the spawn; its start/done lines bracket the Loading
@@ -2458,7 +2499,7 @@ fn door_transition(
             &crate::perf::capture_memory_sample(None, None, None, None),
         ));
         let result =
-            load_scene(&shared, &target, Some(spawn)).map(|data| LoadResult::Scene { data });
+            load_scene(&shared, &shared_indexes, &target, Some(spawn)).map(|data| LoadResult::Scene { data });
         if let Ok(LoadResult::Scene { data }) = &result {
             crate::startup_log::log(&crate::scene::transition_phase_line(
                 &format!(

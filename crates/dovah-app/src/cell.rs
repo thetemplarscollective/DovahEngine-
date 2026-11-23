@@ -707,19 +707,28 @@ fn cell_is_interior(cell: &Record) -> bool {
 }
 
 /// One-pass index over the plugin's group tree: cell form ID ->
-/// its child records, and ref form ID -> its parent cell form ID.
+/// its child records' form IDs, and ref form ID -> its parent
+/// cell form ID.
 ///
 /// The per-cell walk (`cell_child_records`) is O(groups) per cell
 /// — fine for one interior cell, hopeless for 16,978 exterior
 /// cells (the first riverwood probe ran past 120 s that way). The
 /// index walks the tree once and answers both questions in O(1).
-pub struct CellIndex<'a> {
-    children: HashMap<u32, Vec<&'a Record>>,
+///
+/// The index stores FORM IDs, not record references (death #13
+/// fix): a reference-based index borrows the plugin and cannot
+/// live in a Resource alongside it (self-referential), so every
+/// transition rebuilt it from scratch. Form IDs are owned data —
+/// the indexes are built once at first load, shared across
+/// transitions via `PluginIndexes`, and callers resolve records
+/// through the plugin's built-in index (`plugin.find`, O(1)).
+pub struct CellIndex {
+    children: HashMap<u32, Vec<u32>>,
     parent_of_ref: HashMap<u32, u32>,
 }
 
-impl<'a> CellIndex<'a> {
-    pub fn build(plugin: &'a Plugin) -> Self {
+impl CellIndex {
+    pub fn build(plugin: &Plugin) -> Self {
         let mut index = CellIndex {
             children: HashMap::new(),
             parent_of_ref: HashMap::new(),
@@ -730,7 +739,7 @@ impl<'a> CellIndex<'a> {
         index
     }
 
-    fn scan(&mut self, group: &'a Group) {
+    fn scan(&mut self, group: &Group) {
         if matches!(
             group.group_type,
             GroupType::CellChildren
@@ -740,7 +749,7 @@ impl<'a> CellIndex<'a> {
             if let Some(cell_id) = group.label_form_id() {
                 let entry = self.children.entry(cell_id).or_default();
                 for r in group.records() {
-                    entry.push(r);
+                    entry.push(r.form_id);
                     self.parent_of_ref.insert(r.form_id, cell_id);
                 }
             }
@@ -750,7 +759,7 @@ impl<'a> CellIndex<'a> {
         }
     }
 
-    pub fn children_of(&self, cell_id: u32) -> &[&'a Record] {
+    pub fn children_of(&self, cell_id: u32) -> &[u32] {
         self.children
             .get(&cell_id)
             .map(|v| v.as_slice())
@@ -766,13 +775,15 @@ impl<'a> CellIndex<'a> {
 /// WorldChildren group (label = WRLD form 0x0000003c). XCLC grid
 /// numbers alone are ambiguous across worldspaces (Sovngarde and
 /// other worldspaces reuse the same grid), so the map is built
-/// from Tamriel's group only.
-pub struct TamrielCells<'a> {
-    by_grid: HashMap<(i32, i32), &'a Record>,
+/// from Tamriel's group only. Form IDs, not record references —
+/// see `CellIndex`: the index is owned data, built once and
+/// shared across transitions.
+pub struct TamrielCells {
+    by_grid: HashMap<(i32, i32), u32>,
 }
 
-impl<'a> TamrielCells<'a> {
-    pub fn build(plugin: &'a Plugin) -> Option<Self> {
+impl TamrielCells {
+    pub fn build(plugin: &Plugin) -> Option<Self> {
         // Find the Tamriel WorldChildren group.
         let mut stack: Vec<&Group> = plugin.groups.iter().collect();
         let mut tamriel_group: Option<&Group> = None;
@@ -799,7 +810,7 @@ impl<'a> TamrielCells<'a> {
                     }
                     if let Some(f) = r.field(b"XCLC") {
                         if let Some(grid) = parse_xclc(&f.data) {
-                            by_grid.insert(grid, r);
+                            by_grid.insert(grid, r.form_id);
                         }
                     }
                 }
@@ -809,8 +820,32 @@ impl<'a> TamrielCells<'a> {
         Some(TamrielCells { by_grid })
     }
 
-    pub fn get(&self, grid: (i32, i32)) -> Option<&'a Record> {
+    pub fn get(&self, grid: (i32, i32)) -> Option<u32> {
         self.by_grid.get(&grid).copied()
+    }
+}
+
+/// The per-plugin indexes, built ONCE at first load and shared
+/// across every transition (death #13 fix): rebuilding them per
+/// transition was the LMKD burst — ~4 full-plugin index builds
+/// on top of the old scene still in memory. All three are owned
+/// data (form IDs and model paths), so the struct is `Send` +
+/// `Sync` and rides in an `Arc` in the `SharedIndexes` resource.
+/// The plugin is immutable after parsing, so the indexes never
+/// go stale.
+pub struct PluginIndexes {
+    pub cells: CellIndex,
+    pub tamriel: Option<TamrielCells>,
+    pub npc: NpcIndex,
+}
+
+impl PluginIndexes {
+    pub fn build(plugin: &Plugin) -> Self {
+        PluginIndexes {
+            cells: CellIndex::build(plugin),
+            tamriel: TamrielCells::build(plugin),
+            npc: NpcIndex::build(plugin),
+        }
     }
 }
 
@@ -891,13 +926,22 @@ fn ref_enabled(record: &Record, plugin: &Plugin, depth: u8) -> bool {
 /// Turn placed records into [`PlacedObject`]s, appending to `data`
 /// and updating its skip counts. Shared by the interior and
 /// exterior loaders — the filtering rules are the same in both.
+/// Takes form IDs (from `CellIndex::children_of`) and resolves
+/// each through the plugin's built-in index. An unresolvable ID
+/// counts as `skipped_other_types`: impossible on real data (the
+/// index and the plugin are built from the same records), but a
+/// stale ID must never panic a load.
 fn append_objects(
-    records: &[&Record],
+    ref_form_ids: &[u32],
     plugin: &Plugin,
     npc_index: &NpcIndex,
     data: &mut CellData,
 ) {
-    for r in records {
+    for &ref_id in ref_form_ids {
+        let Some(r) = plugin.find(ref_id) else {
+            data.skipped_other_types += 1;
+            continue;
+        };
         let kind = r.type_str();
         if kind != "REFR" && kind != "ACHR" {
             data.skipped_other_types += 1;
@@ -1121,12 +1165,15 @@ fn empty_cell_data(
 /// `None` when no CELL with that EDID exists. `spawn` is where the
 /// player arrives (`None` = the default viewpoint); it is set when
 /// the load was triggered by walking through a door.
-pub fn load_cell(plugin: &Plugin, edid: &str, spawn: Option<SpawnPoint>) -> Option<CellData> {
+pub fn load_cell(
+    plugin: &Plugin,
+    indexes: &PluginIndexes,
+    edid: &str,
+    spawn: Option<SpawnPoint>,
+) -> Option<CellData> {
     let cell = find_cell(plugin, edid)?;
     let interior = cell_is_interior(cell);
-    let index = CellIndex::build(plugin);
-    let placed = index.children_of(cell.form_id).to_vec();
-    let npc_index = NpcIndex::build(plugin);
+    let placed = indexes.cells.children_of(cell.form_id).to_vec();
 
     let mut data = empty_cell_data(
         cell.edid().unwrap_or_default(),
@@ -1138,8 +1185,8 @@ pub fn load_cell(plugin: &Plugin, edid: &str, spawn: Option<SpawnPoint>) -> Opti
     // LGTM) — the ambient + directional the renderer uses
     // instead of the invented global wash.
     data.lighting = resolve_cell_lighting(cell, plugin);
-    append_objects(&placed, plugin, &npc_index, &mut data);
-    build_doors(&mut data, &index, plugin);
+    append_objects(&placed, plugin, &indexes.npc, &mut data);
+    build_doors(&mut data, &indexes.cells, plugin);
     Some(data)
 }
 
@@ -1150,17 +1197,16 @@ pub fn load_cell(plugin: &Plugin, edid: &str, spawn: Option<SpawnPoint>) -> Opti
 /// Returns `None` when the centre cell does not exist.
 pub fn load_exterior(
     plugin: &Plugin,
+    indexes: &PluginIndexes,
     center: (i32, i32),
     spawn: Option<SpawnPoint>,
 ) -> Option<CellData> {
-    let tamriel = TamrielCells::build(plugin)?;
-    let center_cell = tamriel.get(center)?;
-    let index = CellIndex::build(plugin);
-    let npc_index = NpcIndex::build(plugin);
+    let tamriel = indexes.tamriel.as_ref()?;
+    let center_cell_id = tamriel.get(center)?;
 
     let mut data = empty_cell_data(
         format!("Riverwood ({}, {})", center.0, center.1),
-        center_cell.form_id,
+        center_cell_id,
         false,
         spawn,
     );
@@ -1168,24 +1214,28 @@ pub fn load_exterior(
     // The 3x3 block: LAND + cell-filed refs per cell.
     for gx in center.0 - 1..=center.0 + 1 {
         for gy in center.1 - 1..=center.1 + 1 {
-            let Some(cell) = tamriel.get((gx, gy)) else {
+            let Some(cell_id) = tamriel.get((gx, gy)) else {
                 continue;
             };
-            let children = index.children_of(cell.form_id);
-            if let Some(land) = children.iter().find(|r| r.type_str() == "LAND") {
+            let children = indexes.cells.children_of(cell_id);
+            if let Some(land) = children
+                .iter()
+                .filter_map(|id| plugin.find(*id))
+                .find(|r| r.type_str() == "LAND")
+            {
                 if let Some(mut decoded) = decode_land(land, (gx, gy)) {
                     resolve_land_textures(&mut decoded, plugin);
                     data.lands.push(decoded);
                 }
             }
-            append_objects(children, plugin, &npc_index, &mut data);
+            append_objects(children, plugin, &indexes.npc, &mut data);
         }
     }
     // Water: one surface per cell whose terrain dips below its
     // resolved level (XCLW/XCWT, else the Tamriel DNAM/NAM2
     // defaults). Resolved after the LAND loop so the height
     // check reads the decoded terrain.
-    data.waters = resolve_waters(&tamriel, &data.lands, plugin, center);
+    data.waters = resolve_waters(tamriel, &data.lands, plugin, center);
 
     // Persistent refs: filed under Tamriel's persistent cell
     // (form 0x00000d74), positioned all over the world. Keep the
@@ -1196,11 +1246,14 @@ pub fn load_exterior(
     let max_x = (center.0 + 2) as f32 * CELL_SPAN;
     let min_y = (center.1 - 1) as f32 * CELL_SPAN;
     let max_y = (center.1 + 2) as f32 * CELL_SPAN;
-    let persist_children = index.children_of(PERSISTENT_CELL_FORM_ID);
-    let in_block: Vec<&Record> = persist_children
+    let persist_children = indexes.cells.children_of(PERSISTENT_CELL_FORM_ID);
+    let in_block: Vec<u32> = persist_children
         .iter()
         .copied()
-        .filter(|r| {
+        .filter(|id| {
+            let Some(r) = plugin.find(*id) else {
+                return false;
+            };
             let kind = r.type_str();
             if kind != "REFR" && kind != "ACHR" {
                 return false;
@@ -1213,8 +1266,8 @@ pub fn load_exterior(
             }
         })
         .collect();
-    append_objects(&in_block, plugin, &npc_index, &mut data);
-    build_doors(&mut data, &index, plugin);
+    append_objects(&in_block, plugin, &indexes.npc, &mut data);
+    build_doors(&mut data, &indexes.cells, plugin);
     Some(data)
 }
 
@@ -1241,7 +1294,10 @@ fn resolve_waters(
     let mut waters = Vec::new();
     for gx in center.0 - 1..=center.0 + 1 {
         for gy in center.1 - 1..=center.1 + 1 {
-            let Some(cell) = tamriel.get((gx, gy)) else {
+            let Some(cell_id) = tamriel.get((gx, gy)) else {
+                continue;
+            };
+            let Some(cell) = plugin.find(cell_id) else {
                 continue;
             };
             let (xclw, xcwt) = parse_cell_water(cell);
@@ -1278,8 +1334,12 @@ fn resolve_waters(
 /// first XTEL door in the given cell, resolved to its arrival
 /// position and facing. Used by the desktop `--exterior` path so
 /// the screenshot starts where the player would step out.
-pub fn find_xtel_spawn(plugin: &Plugin, cell_edid: &str) -> Option<SpawnPoint> {
-    let cell = load_cell(plugin, cell_edid, None)?;
+pub fn find_xtel_spawn(
+    plugin: &Plugin,
+    indexes: &PluginIndexes,
+    cell_edid: &str,
+) -> Option<SpawnPoint> {
+    let cell = load_cell(plugin, indexes, cell_edid, None)?;
     cell.doors.first().map(|d| d.spawn)
 }
 
@@ -1653,12 +1713,12 @@ mod tests {
                 },
             ],
         };
-        let plugin = plugin_from_records(vec![base]);
+        let plugin = plugin_from_records(vec![base, refr.clone()]);
         let npc_index = NpcIndex::build(&plugin);
 
         // Interior: the ref survives with its light attached.
         let mut interior = empty_cell_data("Inn".to_string(), 0x133c6, true, None);
-        append_objects(&[&refr], &plugin, &npc_index, &mut interior);
+        append_objects(&[refr.form_id], &plugin, &npc_index, &mut interior);
         assert_eq!(interior.objects.len(), 1);
         assert_eq!(interior.skipped_no_model, 0);
         let light = interior.objects[0].light.expect("light parsed");
@@ -1671,7 +1731,7 @@ mod tests {
         // LIGH refs in the Riverwood 3x3 being dropped by this
         // filter, which is why the exterior reported 0 lights.
         let mut exterior = empty_cell_data("Tamriel".to_string(), 0x3c, false, None);
-        append_objects(&[&refr], &plugin, &npc_index, &mut exterior);
+        append_objects(&[refr.form_id], &plugin, &npc_index, &mut exterior);
         assert_eq!(exterior.objects.len(), 1);
         assert_eq!(exterior.skipped_no_model, 0);
         let light = exterior.objects[0].light.expect("light parsed");
@@ -1843,7 +1903,7 @@ mod tests {
             vec![tg],
         );
         let tamriel = TamrielCells::build(&plugin).expect("Tamriel group");
-        assert_eq!(tamriel.get((0, 0)).unwrap().form_id, 0x000099a2);
+        assert_eq!(tamriel.get((0, 0)).unwrap(), 0x000099a2);
     }
 
     #[test]

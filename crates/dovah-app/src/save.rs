@@ -643,6 +643,7 @@ pub fn write_autosave_now(dir: &Path, capture: &SaveCaptureParams) {
 fn load_save_on_request(
     mut requested: ResMut<LoadRequested>,
     plugin: Option<Res<crate::SharedPlugin>>,
+    indexes: Option<Res<crate::SharedIndexes>>,
     mut door_memory: Option<ResMut<DoorMemory>>,
     mut world: ResMut<WorldChanges>,
     mut pending: ResMut<PendingRestore>,
@@ -664,6 +665,10 @@ fn load_save_on_request(
     };
     let Some(plugin) = plugin else {
         crate::startup_log::log("load failed: no parsed plugin");
+        return;
+    };
+    let Some(indexes) = indexes else {
+        crate::startup_log::log("load failed: no shared indexes");
         return;
     };
     crate::startup_log::log(&format!(
@@ -696,13 +701,15 @@ fn load_save_on_request(
         commands.entity(entity).despawn();
     }
     // Load the save's cell on a worker thread from the shared
-    // parsed plugin (no ESM re-parse, no BSA re-index) — the
-    // door-transition path exactly.
+    // parsed plugin (no ESM re-parse, no BSA re-index) and the
+    // shared indexes (no per-transition index rebuild — death
+    // #13 fix) — the door-transition path exactly.
     let title = format!("Loading {}...", target.display_name());
     let (tx, rx) = std::sync::mpsc::channel();
     let shared = plugin.0.clone();
+    let shared_indexes = indexes.0.clone();
     std::thread::spawn(move || {
-        let result = crate::load_scene(&shared, &target, Some(spawn))
+        let result = crate::load_scene(&shared, &shared_indexes, &target, Some(spawn))
             .map(|data| crate::LoadResult::Scene { data });
         let _ = tx.send(result);
     });
