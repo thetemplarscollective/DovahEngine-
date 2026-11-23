@@ -300,7 +300,9 @@ pub struct BsVertex {
 /// `stride` bytes (vertex desc bits 4-7, × 4; 16 in every real file
 /// swept). The first 12 bytes of each record are the position; the
 /// remaining bytes (4 per vertex, one float in [-1, 1] on beards and
-/// 0 on heads) are uninterpreted and skipped.
+/// 0 on heads) are retained verbatim in `dynamic_data` for layout
+/// inspection — they are NOT a normal (a normal needs 12 bytes;
+/// see the P4 layout proof in `dynamic_layout_probe`).
 /// `trailing_bytes` records any bytes left after the dynamic
 /// section: 0 in every real file swept in M6.1 (21,132 blocks).
 #[derive(Debug, Clone)]
@@ -309,6 +311,12 @@ pub struct BsDynamicTriShapeBlock {
     /// Vertex positions from the dynamic section, in vertex order.
     /// Empty when the shape carries no dynamic section.
     pub dynamic_positions: Vec<Vec3>,
+    /// The dynamic section's raw bytes, one `stride`-sized record
+    /// per vertex, in vertex order. Empty when the shape carries no
+    /// dynamic section. The first 12 bytes of each record are the
+    /// position (mirrored in `dynamic_positions`); the tail bytes
+    /// are uninterpreted by the loader.
+    pub dynamic_data: Vec<u8>,
     /// The dynamic section's declared size in bytes (0 when absent).
     pub dynamic_data_size: u32,
     pub trailing_bytes: usize,
@@ -4514,11 +4522,13 @@ fn parse_block(
         "BSTriShape" => Block::BsTriShape(Box::new(parse_bs_tri_shape(&mut reader, strings)?)),
         "BSDynamicTriShape" => {
             let shape = parse_bs_tri_shape(&mut reader, strings)?;
-            let (dynamic_positions, dynamic_data_size) = parse_dynamic_data(&mut reader, &shape)?;
+            let (dynamic_positions, dynamic_data, dynamic_data_size) =
+                parse_dynamic_data(&mut reader, &shape)?;
             let trailing_bytes = reader.remaining();
             Block::BsDynamicTriShape(Box::new(BsDynamicTriShapeBlock {
                 shape,
                 dynamic_positions,
+                dynamic_data,
                 dynamic_data_size,
                 trailing_bytes,
             }))
@@ -5625,17 +5635,24 @@ fn parse_bs_tri_shape(reader: &mut Reader, strings: &[String]) -> Result<BsTriSh
 /// size followed by that many bytes of dynamic vertex records. Each
 /// record is `stride` bytes (vertex desc bits 4-7, × 4); the first
 /// 12 bytes are the vertex position, the rest of the record is
-/// uninterpreted and skipped. Absent when fewer than 4 bytes remain.
-/// Returns (positions, declared data size).
-fn parse_dynamic_data(reader: &mut Reader, shape: &BsTriShapeBlock) -> Result<(Vec<Vec3>, u32)> {
+/// uninterpreted by the loader but retained verbatim in the
+/// returned raw bytes for layout inspection (P4: the FaceGen skin's
+/// records are 16 bytes — position + one float, no room for a
+/// normal). Absent when fewer than 4 bytes remain.
+/// Returns (positions, raw dynamic bytes, declared data size).
+fn parse_dynamic_data(
+    reader: &mut Reader,
+    shape: &BsTriShapeBlock,
+) -> Result<(Vec<Vec3>, Vec<u8>, u32)> {
     if reader.remaining() < 4 {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), Vec::new(), 0));
     }
     let data_size = reader.u32("dynamic data size")?;
     let bytes = reader.take(data_size as usize, "dynamic data")?;
+    let raw = bytes.to_vec();
     let stride = (((shape.vertex_desc >> 4) & 0xF) * 4) as usize;
     if stride < 12 || shape.num_vertices == 0 {
-        return Ok((Vec::new(), data_size));
+        return Ok((Vec::new(), raw, data_size));
     }
     let mut positions = Vec::new();
     let records = (bytes.len() / stride).min(shape.num_vertices as usize);
@@ -5645,7 +5662,7 @@ fn parse_dynamic_data(reader: &mut Reader, shape: &BsTriShapeBlock) -> Result<(V
             |off: usize| f32::from_le_bytes(bytes[base + off..base + off + 4].try_into().unwrap());
         positions.push([f(0), f(4), f(8)]);
     }
-    Ok((positions, data_size))
+    Ok((positions, raw, data_size))
 }
 
 fn parse_tex_desc(reader: &mut Reader) -> Result<TexDesc> {
