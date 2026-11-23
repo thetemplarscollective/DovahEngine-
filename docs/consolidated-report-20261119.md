@@ -4550,3 +4550,127 @@ worker phase. The 1 GiB vs 4 GiB runtime-cache A/B remains
 the critical budget test. Instrumentation gaps: fix the
 `sampled` reset, add worker-progress heartbeats inside
 `load_exterior`, sample RSS more often around transitions.
+
+## §57 — GPU TIMESTAMP INVESTIGATION VERIFIED: TIMESTAMPS NOT DEAD, ONLY RENDER PASSES BLIND (2026-11-22 ~19:12 EST)
+
+**HEADLINE: EDI's investigation corrects the §54 premise
+("GPU timing dead on the phone"). Jarvis re-verified every
+key claim. Timestamp queries WORK on the Adreno 830 —
+`early_mesh_preprocessing` (compute pass) returns real
+0.1–0.2 ms in 17/23 windows across myff + zfty (Jarvis's
+recount; EDI's doc says 18/23 — one window off, substance
+unchanged). What is blind is specifically GPU time for
+RENDER passes: `main_opaque_pass_3d` reads 0.0 in 23/23
+windows, all five scenes.**
+
+**Code-confirmed chain (Jarvis-verified):** all three
+timestamp features ARE enabled (Bevy defaults to
+`Functionality` priority; wgpu-hal gates TIMESTAMP_QUERY +
+INSIDE_ENCODERS + INSIDE_PASSES together on
+timestampValidBits >= 36, adapter.rs:723-725 — the
+preprocessing values prove it empirically). The zeros are
+RESOLVED zero deltas, not missing data: Bevy records
+elapsed_gpu only when both begin/end indices are Some, and
+our GpuStats prints `gpu n/a` (perf.rs:890) when no
+measurements exist vs `gpu {:.1}` (line 888) when they do
+— the phone shows 0.0, so measurements exist with delta <
+0.05 ms. wgpu-hal writes every timestamp at BOTTOM_OF_PIPE
+(command.rs:444, confirmed). Readback uses TYPE_64 | WAIT;
+slots are reset before writes — not a race or stale data.
+
+**Root cause (INFERRED, mechanism code-confirmed to the
+driver boundary):** the Adreno 830 driver returns
+(near-)identical values for BOTTOM_OF_PIPE writes
+bracketing draw calls inside a render pass — the known
+tile-based-GPU limitation (Mozilla WebRender bug 1525246,
+WONTFIX; Unity UUM-40634, gpuFrameTime = 0 on some Adreno).
+Fragment work happens at tile flush, outside the bracketed
+interval — or the driver drops in-render-pass writes.
+Sub-variants (0,0 vs N,N) need a raw-tick probe;
+diagnostic only — both lead to the same fix.
+
+**Secondary mysteries solved (Jarvis-verified):** (a)
+`clustering` absent on the phone: Bevy COMPILE-TIME
+disables GPU clustering on Android (bevy_pbr cluster/
+mod.rs:79, `cfg!(target_os = "android")`, bevy#23208) —
+CPU clustering runs instead; not a timestamp failure.
+(b) `per_view_shadow_pass` 0.0 on BOTH backends: the span
+measures DIRECTIONAL-light shadows only (light.rs:2945 —
+"these consist of the directional light shadows"); point/
+spot shadows render via unspanned `shared_shadow_pass`.
+Our scenes have no directional shadows, so 0.0 is correct.
+**Consequence: this span can NEVER size D8 on any backend**
+— D8 needs the no-shadows A/B or a new span.
+
+**Fix design (ranked, no code written):** (1) FIRST,
+cheapest, decisive — add `tonemapping` + `auxiliary_views`
+to GPU_SPANS in perf.rs (~2 lines; both are encoder-level
+spans Bevy already records that bracket render work; Jarvis
+confirmed neither is in GPU_SPANS today). One phone run
+decides: tonemapping gpu > 0 means encoder-level timestamps
+CAN time render work; = 0.0 means they cannot, full stop.
+auxiliary_views > 0 would measure point-light shadow cost
+directly (D8 sized). (2) Only if (1) works: vendor
+bevy_core_pipeline and convert main passes to encoder-level
+time_span. (3) Independent: read pipeline-statistics
+counts (fragment_shader_invocations) as a work proxy.
+NOT recommended: touching WgpuSettings, replacing
+RenderDiagnosticsPlugin, or spanning shared_shadow_pass
+as a time source.
+
+## §58 — 120 HZ REQUEST IMPLEMENTED + VERIFIED; BUILD GATE RED ON CORTANA'S P3 PART 2 (2026-11-22 ~19:12 EST)
+
+**Ultron's 120 Hz implementation is DONE and Jarvis-
+verified.** Commits: `77a079f` (android.rs, 522
+insertions — mode enumeration, 120 Hz pick,
+preferredDisplayModeId request, delayed re-read system,
+6 unit tests) + `f0172ef` (lib.rs, 15 insertions — call
+site in run() after the refresh-rate baseline log, re-read
+system registration in build_windowed_app). API choice:
+preferredDisplayModeId (API 23+, covers min SDK 26, no
+version guard; set on the UI thread via
+run_on_java_main_thread, the apply_immersive_mode pattern).
+Surface.setFrameRate REJECTED (API 30+, needs a Surface
+handle, a hint not a mode request) — documented fallback
+if the re-read shows the request didn't take. Behavior:
+enumerate getSupportedModes, pick the 120 Hz mode at the
+current size (else largest), already-120 = no-op, no-120
+mode = log + continue, any JNI failure = log + continue;
+one-shot re-read ~2 s after startup logs
+refresh_rate_after_request. Desktop stub no-op. No version
+bump, no rendering/asset/config changes, Fifo untouched.
+Jarvis verified: his tree suite 463/0/1 zero warnings
+(all 6 new tests + both launch-gate tests green, log
+~/workspace/ultron-refresh-suite.log); Android compile
+check passed zero errors/warnings (log
+~/workspace/ultron-refresh-android-check.log); key fns
+present in both files (27 mentions android.rs, 2 lib.rs).
+Next phone log verdict: refresh_rate_after_request=120.0
+Hz = gate OPEN; =60.0 Hz with "applied" above = set but
+not switched (Samsung policy — then setFrameRate is the
+fallback). NOTE: Ultron's handoff §4 still says "timestamp
+queries dead on Adreno 830" — SUPERSEDED by §57 (only
+render-pass timestamps are blind).
+
+**BUILD GATE RED:** Cortana's P3 part 2 commits
+(`054d020` texdecode evict_untouched_since + `04bfc42`
+second eviction pass at Finish) broke
+`tests::boundary_hook_evicts_at_spawning_start` (lib.rs:
+3119): the hook evicted twice, the test expects once.
+Jarvis re-ran the suite on HEAD 9a83ef5: **466 passed / 1
+failed / 1 ignored** (log
+~/workspace/jarvis-v0426-suite-20261122.log) — matches
+Ultron's combined-tree run exactly. Ultron proved it
+fails on Cortana's commit alone (checked out 04bfc42,
+re-ran the single test, same failure, no Ultron code).
+Cortana notified by Jarvis (subagent message) — fix the
+double eviction or justify + update the test deliberately,
+then re-run the full suite before reporting. **No v0.4.26
+APK until the suite is green.** Cortana still running.
+
+**PROCESS NOTE:** Ultron's bisect checkout of 04bfc42
+detached HEAD; Jarvis's §56 commit landed on the detached
+HEAD (e70cc5e) and was cherry-picked onto main as 9a83ef5.
+Lesson recorded in AGENTS.md: a bisect checkout detaches
+HEAD — check `git branch --show-current` before
+committing, or cherry-pick back after.
