@@ -5258,3 +5258,90 @@ change) → Phase B lifecycle fix (B1 audit → B2 drop-at-fire
 sweep) → Phase C bake move (C1 hash cache → C2 worker-thread
 bake = Fix 3a → C3 in-blend budget checks as fallback).
 Each item a separate commit with its own suite run.
+
+## §69 — P5 RESEARCH (EXTERIOR FPS COLLAPSE) DELIVERED + JARVIS-VERIFIED (2026-11-22 ~21:07 EST)
+
+**Church's report:** docs/research-p5-church-handoff-draft.md
+(52.6 KB, 972 lines). Research only, no code. **Jarvis
+verified the load-bearing claims:**
+
+**Verdict: combination, swap thrash dominant, world
+complexity a distant second.** Same cell (5,-11), same
+build/settings: 17.7 fps in o790 vs 6.0 fps in hxwn — the
+difference was memory state at entry (swap 1,677 vs
+1,888 MB; 26 s vs 68 s inn stay before the door). Content
+cannot explain a 3x gap on identical content. Same scene
+degrading over time: o790's Trader stay, no transition —
+fps 20.4 → 8.4, render 70.6 → 117.3 ms, update logic 28.5
+→ 58.9 ms, major faults 264k → 327k. Content bound: at
+exterior entry with healthy memory, the exterior renders
+in 49.6 ms — essentially the inn's 53–57 ms (o790 windows
+1–2 read 55.0–56.9 ms render — confirmed by Jarvis). The
+exterior's content cost is roughly inn-like.
+
+**The upload mirror is a real suspect — CONFIRMED by
+Jarvis:** `mirror_asset_uploads` (perf.rs:1429) runs in
+`Last` every frame (scheduled ruffle.rs:452);
+`AssetUploadMirror::update` (perf.rs:1335) iterates ALL
+images (`images.iter()`) and ALL meshes (`meshes.iter()`)
+with HashMap `entry` ops + `retain` passes — telemetry-
+only, O(all assets) per frame, inside the finish segment
+(7.3 → 40–43.5 ms outdoors). Whether it costs 30+ ms is
+UNPROVEN — a one-line disable A/B exonerates or implicates
+it. **Ruffle** is the largest named chunk (~14 ms inn,
+~44–54 ms exterior) but its share of render-"rest" is a
+constant ~30% across scenes — it scales with the frame
+rather than driving it; mostly thrash amplification
+(MEDIUM confidence; the HUD-off A/B is the test).
+**DovahEngine ALREADY runs Mudcrab's "Vercidium" path:**
+`early_mesh_preprocessing` reads real 0.1–0.2 ms GPU time,
+which only exists in Bevy GPU-preprocessing mode, and
+Bevy couples indirect drawing to it — Mudcrab's indirect-
+drawing "active" states are synthetic-benchmark fixtures,
+not a measured production path; there is NO indirect-
+drawing lever left to switch on; the opaque pass costs
+only 1.4–2.0 ms CPU outdoors. Draw calls are not the
+bottleneck. **Mudcrab's genuinely transferable idea** is
+its streaming controller (`streaming/control.rs`
+`StageBudgets` — confirmed at :12): finite per-frame
+microsecond budgets per background stage; the DovahEngine
+analog is budgeting/decimating the mirror and other
+unbudgeted per-frame work. Its HZB / "drop 80% of
+geometry" / "60+ FPS" claims are spec-only, unmeasured —
+proposals per Dylan's rule 8. **OpenMW's transferable
+idea** is section-scoped RAII timing (`apps/openmw/
+profile.hpp` `ScopedProfile` — confirmed at :114 +
+`components/misc/framestats.hpp` + `components/resource/
+stats.cpp` — all exist): manual `Instant` spans into the
+existing `PhaseStats` log pattern close both black boxes
+(the ~55–65 ms unattributed update-logic growth and the
+~100 ms unattributed render-"rest" growth) without a
+per-system timing facility. The render-"rest" (47.5 ms
+inn / 145.1 ms exterior) explicitly includes GPU
+backpressure, so it is not pure CPU work — and the main-
+pass GPU time is blind; the encoder-level timestamp
+conversion (vendoring `bevy_core_pipeline`, proven
+possible by `auxiliary_views` reading 3.9–5.7 ms real
+GPU) is the only test that separates GPU from CPU there.
+
+**Single biggest lever:** eliminate the swap thrash (P1's
+memory-peak design) — restores ~3x of frame time outdoors
+and is the precondition for every other optimization.
+Frame-rate acceptance: exterior entry with swap ≤ 1,200
+MB, major faults ≤ 5,000 per 5-s gameplay window,
+exterior (5,-11) fps ≥ 15 sustained over 60 s after
+entry, no LMKD across the full route. Plan is
+measurement-first: scoped spans → encoder timestamps →
+a 7-comparison A/B battery (fresh-vs-long-session
+exterior is the highest-value one — isolates thrash from
+content with ZERO code change) → fixes routed by the
+measurements. Final acceptance: sustained 30 fps (frame
+avg ≤ 33.3 ms) in inn AND exterior, 60-s windows each,
+all assets present. **Gaps:** GitLab issue 6260 unread
+(gitlab.com blocked by domain policy; OpenMW profiling
+substance comes from the local clone's implementation);
+Bevy 0.20.1 visibility/frustum-culling schedule placement
+not pinned down (flagged for the Step 1 implementer);
+power-saving/throttle state during hxwn unknown; swap
+backing store (zram vs file) unidentified; the kernel-vs-
+sampled RSS gap (3.67 GB vs 688 MB) flagged for P1.
