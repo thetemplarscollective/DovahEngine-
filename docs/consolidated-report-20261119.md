@@ -5345,3 +5345,31 @@ not pinned down (flagged for the Step 1 implementer);
 power-saving/throttle state during hxwn unknown; swap
 backing store (zram vs file) unidentified; the kernel-vs-
 sampled RSS gap (3.67 GB vs 688 MB) flagged for P1.
+
+## §70 — v0.4.27 DELIVERED (2026-11-22 ~21:15 EST)
+
+**Index-reuse crash fix** (commits 202ca12 + e7ef5c1, bump
+45d6024, code 16778267). Build took ~39 min (near-full
+aarch64 recompile; build log ~/workspace/apk-v0427-build.log).
+APK 522,054,305 B, sha256 `9985743416481a6d62227144a4b024dc
+fbfa77e8741d33be10d88c25755acfe5`, Drive file ID
+`1YqRvhWwmwM9gTIoiDZig5FzLAWRPb0Xr`. **Jarvis verified:**
+badging (0.4.27 / 16778267 / com.dovahengine.inntest / SDK
+26 / target 34); apksigner v2+v3 true; Law B count 1;
+"load: indexes start" + "indexes done" strings present
+(1 each); isGame true + appCategory 0 (CATEGORY_GAME) in
+the manifest; post-build lockfile byte-identical vs the
+pre-build hash 399e9b8b…. Local copy
+~/workspace/dovahengine-v0.4.27.apk.
+
+**Playtest asks delivered with it:** power saving OFF +
+Motion smoothness → Adaptive (the 120 Hz gate); same route
+incl. Sven's exit — REPEATED completions required before
+the fix is verified (Dylan's order); the log should show
+"load: indexes start/done" once at first load; copy the log
+before relaunching; bug report promptly after any crash.
+**Honest note delivered:** this fix removes the ~30–70 MB
+index-rebuild burst per transition, but death #14 died in
+Dressing after the worker finished — the total build
+footprint is the deeper problem, and the research round's
+P1 drop-at-fire design is the next step for that.
