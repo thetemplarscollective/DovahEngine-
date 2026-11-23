@@ -5546,3 +5546,32 @@ Both agents: separate commit per item, full suite green
 (467/0/1 baseline) + both launch-gate tests green,
 handoffs docs/p1-implementation-cortana-handoff-draft.md
 + docs/p4-implementation-ultron-handoff-draft.md.
+
+## §74 — DEATH #16: pmag CRASHED ENTERING SVEN'S (2026-11-22 ~22:33 EST)
+
+**Dylan: "It crashed while I entered svens?" — CONFIRMED
+as death #16.** The pmag log (v0.4.27 run #1) ends at
++106.920 s mid-spawn in Sven's house (Objects phase
+~3.5 s in; Sven #1/143 + Hilde #14/143 logged), with no
+shutdown line, no PANIC, no error. His word + the
+abrupt log ending agree. **Killer UNCONFIRMED** — the
+exit-info record for pmag will be in the NEXT run's log
+(bx1c was too short to carry it; it ends at +1.076 s,
+before the ~+2.1 s exit-info print). **Asked Dylan to
+launch again and send the log** — that record (reason +
+RSS) decides LMKD vs SIGNALED.
+
+**The index-reuse fix did NOT prevent this death.** The
+crash came ~3.5 s into the Sven's Objects phase, AFTER
+the worker finished (+103.343 s) — the total build
+footprint, not the index burst. Memory at the last sample:
+RSS 564 MB (peak 2,035 MB), swap 1,685 MB, sys avail
+1,270 MB — LMKD-plausible territory (hxwn died at sys
+avail 1,248 MB / swap 1,918 MB) but NOT proven. The old
+exterior (5,-11) scene's GPU resources were still
+draining while the new scene built — exactly the
+overlap Cortana's P1 drop-at-fire fix (running now,
+§73) is designed to remove. The P1 priority is
+confirmed by this death, not weakened by it. Sven's
+EXIT remains untested on v0.4.27 (he never got inside
+the house).
