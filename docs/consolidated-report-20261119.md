@@ -4481,3 +4481,72 @@ causes, fixes, unresolved issues), confirmed vs
 experimental distinguished, NO fidelity sacrifice, stability
 + frame pacing over headline FPS. Next APK only after the
 relevant checks pass.
+
+## §56 — DEATH #13 INVESTIGATION VERIFIED: LMKD TOP SUSPECT, INDEX-REBUILD BURST IS THE TRIGGER (2026-11-22 ~19:10 EST)
+
+**HEADLINE: Church's investigation is complete and Jarvis
+re-verified every key claim against code + logs. Top suspect:
+Android's low-memory killer, striking during the transition
+worker's index rebuilds. NOT confirmed until the next
+launch's exit info says LOW_MEMORY.**
+
+**The finding (code-confirmed):** `load_exterior` and
+`load_cell` rebuild ~4 full-plugin indexes from scratch on
+EVERY transition — a 920,181-entry `by_form_id` HashMap over
+`plugin.all_records()` + `TamrielCells::build` + `CellIndex::
+build` (two HashMaps) + `NpcIndex::build` (cell.rs:1123,
+1154). The Plugin ALREADY carries a by-form-ID index built
+at construction (dovah-esm lib.rs:316, `find()` at 484) —
+the rebuild is a DUPLICATE. That burst lands on top of the
+fully resident old scene (despawn only queued) + a 4,087 MB
+texture cache (99.8% of budget) at 963 MB sys avail and
+550k major faults. Same cell loaded fine 76 s earlier — the
+differentiator is pressure, not logic.
+
+**Why LMKD leads:** footprint signature matches confirmed
+lmkd death #3 almost exactly (RSS 506 + swap 1,736 ≈ 2.2 GB
+vs #3's 587 + 1,629); the death is silent in a crash-safe
+log (logger opens/appends/closes per line, startup_log.rs:
+483 — "nothing is buffered"; panic hook process-wide,
+line 456 — a Rust panic would have left a `PANIC:` line,
+none exists); the whole process died at once ~0–4 s after
+worker start (no worker-done, no heartbeat, no poll_load
+disconnect line — the Disconnected arm at lib.rs:2037
+would have logged). Worker latencies in the run were
+1.41–4.06 s, so worker-done was due +222–224.5 s.
+
+**Ruled out (Jarvis-verified):** worker panic (hook +
+disconnect arm both silent); disk cache (cell.rs has zero
+cache references; first cache read is after "load
+received", which never happened — and the "load: cell"
+line is absent from the log's last 25 lines, so the death
+is INSIDE `load_exterior`); thermal (68.8 C vs 89.6/101.9
+survived); door logic (USE/XTEL/autosave all correct);
+main-thread wedge → ANR (a wedge can't stop the worker,
+yet worker-done never appeared); GPU allocation (zero GPU
+work in the window). Sys avail 963 MB at the crash is NOT
+the lowest survived (937 MB at +194.8 s) — the trigger is
+the allocation BURST at low availability, not the level.
+CPU 1,555 MHz at the crash (lowest in the run, 68.8 C —
+stretches the rebuild, aggravating not causal).
+
+**Secondary findings (Jarvis-verified):** (a) the `despawn
+executed` transition-phase line can NEVER fire — 0
+occurrences in ANY phone log despite 5 transitions in
+zfty; `poll_load` runs only in AppState::Loading and the
+receiver is removed as the state leaves Loading, so the
+`sampled` reset tick never runs. (b) The engine's sampled
+RSS peak understates the kernel's view ~2.2× (myff sampled
+1,794 MB vs exit-info 3,988 MB) — #13's 506 MB is a lower
+bound on what lmkd saw.
+
+**Fix design (CONDITIONAL — not implemented until the exit
+info lands):** reuse the Plugin's built-in index + build
+CellIndex/TamrielCells/NpcIndex ONCE and share across
+transitions (read-only views of the immutable plugin) —
+removes the burst with no behavior or asset change. P3 part
+2 (Cortana, in flight) helps the build phase, not the
+worker phase. The 1 GiB vs 4 GiB runtime-cache A/B remains
+the critical budget test. Instrumentation gaps: fix the
+`sampled` reset, add worker-progress heartbeats inside
+`load_exterior`, sample RSS more often around transitions.
