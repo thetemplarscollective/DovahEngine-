@@ -142,8 +142,11 @@ impl TextureKey {
 
 /// One decode job: read + decode one texture. The key IS the job
 /// (it names the files to read and the decode to run).
+/// `submitted_at` (P1 A6) stamps the submit time so the drain can
+/// measure submit-to-drain pool latency per job.
 pub struct DecodeJob {
     pub key: TextureKey,
+    pub submitted_at: std::time::Instant,
 }
 
 /// A finished job: the decoded Bevy image, or `None` when the
@@ -153,6 +156,9 @@ pub struct DecodeJob {
 pub struct DecodeResult {
     pub key: TextureKey,
     pub image: Option<Image>,
+    /// P1 A6: carried through from the job — the drain computes
+    /// submit-to-drain latency from this.
+    pub submitted_at: std::time::Instant,
 }
 
 /// The worker pool: N decode threads + the job/result channels.
@@ -221,7 +227,12 @@ impl TextureWorkers {
     /// (the caller treats the texture as missing — the material
     /// proceeds without it rather than stalling).
     pub fn submit(&self, key: TextureKey) -> bool {
-        self.job_tx.send(DecodeJob { key }).is_ok()
+        self.job_tx
+            .send(DecodeJob {
+                key,
+                submitted_at: std::time::Instant::now(),
+            })
+            .is_ok()
     }
 
     /// Drain all finished results (non-blocking), applying
@@ -549,6 +560,7 @@ fn worker_loop(
             .send(DecodeResult {
                 key: job.key,
                 image,
+                submitted_at: job.submitted_at,
             })
             .is_err()
         {

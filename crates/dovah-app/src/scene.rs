@@ -1293,6 +1293,14 @@ pub struct SpawnProgress {
     /// >= bytes/16MiB frames; the terrain bake decodes
     /// synchronously and is NOT counted here).
     worker_decode_bytes: u64,
+    /// P1 A6: texture-pool latency — submit-to-drain per job,
+    /// both outcomes (a missing texture still took a worker
+    /// round-trip). Logged at "objects done" next to the stage
+    /// sums. `decode_jobs_drained` counts every drained result;
+    /// `worker_decodes` above counts only successful decodes.
+    decode_latency_total_ms: f64,
+    decode_latency_max_ms: f64,
+    decode_jobs_drained: u64,
     sync_fallbacks: usize,
     max_object_ms: f64,
     /// Terrain-bake split (§3.3, package 6): accumulated bake
@@ -1408,6 +1416,9 @@ impl SpawnProgress {
             deferred_objects: 0,
             worker_decodes: 0,
             worker_decode_bytes: 0,
+            decode_latency_total_ms: 0.0,
+            decode_latency_max_ms: 0.0,
+            decode_jobs_drained: 0,
             sync_fallbacks: 0,
             max_object_ms: 0.0,
             bake_load_us: 0,
@@ -4310,7 +4321,16 @@ pub(crate) fn spawn_chunk(
         if let (Some(pool), Some(cache)) =
             (workers.as_deref(), tex_cache.as_deref_mut())
         {
-            pool.drain(|result| match result.image {
+            pool.drain(|result| {
+                // P1 A6: pool latency — submit to drain, per job
+                // (both outcomes: a missing texture still took a
+                // worker round-trip).
+                let latency_ms = result.submitted_at.elapsed().as_secs_f64() * 1000.0;
+                progress.decode_latency_total_ms += latency_ms;
+                progress.decode_latency_max_ms =
+                    progress.decode_latency_max_ms.max(latency_ms);
+                progress.decode_jobs_drained += 1;
+                match result.image {
                 Some(image) => {
                     // D4: capture the decoded byte length before
                     // the move (the cache budget accounts decoded
@@ -4325,6 +4345,7 @@ pub(crate) fn spawn_chunk(
                 }
                 None => {
                     cache.mark_missing(result.key);
+                }
                 }
             });
         }
@@ -4430,6 +4451,17 @@ pub(crate) fn spawn_chunk(
             progress.spawn_ms,
             progress.actor_ms,
         ));
+        // P1 A6: texture-pool latency — submit to drain, per
+        // job (both outcomes). A high average here means the
+        // decode workers, not the main thread, gate the build.
+        if progress.decode_jobs_drained > 0 {
+            crate::startup_log::log(&format!(
+                "decode pool: {} jobs, avg {:.1} ms, max {:.1} ms",
+                progress.decode_jobs_drained,
+                progress.decode_latency_total_ms / progress.decode_jobs_drained as f64,
+                progress.decode_latency_max_ms,
+            ));
+        }
         // Gap accounting (Task 2): stages sum vs wall — the
         // v0.4.16 inn log had 53.7 s unaccounted (stages 78.6 s
         // vs 132.3 s wall). `actor` is NOT in the sum (it

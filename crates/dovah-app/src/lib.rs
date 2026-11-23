@@ -217,6 +217,11 @@ struct LoadedData {
     /// sums at "objects done", this is the worker-vs-main NIF
     /// time split.
     worker_load_ms: u64,
+    /// P1 A6: the instant the worker sent this payload (stamped
+    /// in the worker closure right before `tx.send`; initialized
+    /// at `load_scene` return as a fallback). `poll_load` reads
+    /// it for the channel handoff latency.
+    worker_sent_at: std::time::Instant,
 }
 
 /// What the worker thread sends back. The FIRST load also delivers
@@ -310,6 +315,12 @@ struct LoadReceiver(std::sync::Mutex<std::sync::mpsc::Receiver<Result<LoadResult
 
 impl LoadReceiver {
     fn try_recv(&self) -> Result<Result<LoadResult, String>, std::sync::mpsc::TryRecvError> {
+        // P1 A6: time the mutex wait — contention here means
+        // another poll holds the receiver lock; >1 ms is worth
+        // a line (rare, so no spam). In practice the lock is
+        // held for microseconds and this never fires — it is a
+        // tripwire, not an expected event.
+        let lock_started = std::time::Instant::now();
         // A poisoned lock (a previous holder panicked) must not
         // panic the loading system — recover the guard and carry
         // on. `try_recv` itself never panics, so in practice this
@@ -319,6 +330,10 @@ impl LoadReceiver {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let wait_ms = lock_started.elapsed().as_secs_f64() * 1000.0;
+        if wait_ms > 1.0 {
+            startup_log::log(&format!("load: receiver lock wait {wait_ms:.1} ms"));
+        }
         guard.try_recv()
     }
 }
@@ -1479,7 +1494,12 @@ fn run() -> Result<(), String> {
             let data_dir = args.data.clone();
             let target = args.target.clone();
             std::thread::spawn(move || {
-                let result = load_first(&esm, &data_dir, &target);
+                let mut result = load_first(&esm, &data_dir, &target);
+                // P1 A6: stamp the send time (the handoff-latency
+                // measurement in poll_load reads this).
+                if let Ok(LoadResult::First { data, .. }) = &mut result {
+                    data.worker_sent_at = std::time::Instant::now();
+                }
                 let _ = tx.send(result);
             });
             startup_log::log("main app: parse worker thread spawned");
@@ -1851,6 +1871,9 @@ fn load_scene(
         cell_data,
         bounds,
         worker_load_ms: started.elapsed().as_millis() as u64,
+        // P1 A6: fallback stamp — the worker closure overwrites
+        // this right before tx.send (the exact send time).
+        worker_sent_at: std::time::Instant::now(),
     })
 }
 
@@ -2098,6 +2121,15 @@ fn poll_load(
                 "load: worker load {} ms (ESM cell load — no NIF parse on the worker)",
                 data.worker_load_ms
             ));
+            // P1 A6: channel handoff latency — worker send to
+            // main-thread receipt. A large value means the main
+            // thread was busy, not the channel.
+            startup_log::log(&format!(
+                "load: handoff worker done -> received: {} ms",
+                std::time::Instant::now()
+                    .saturating_duration_since(data.worker_sent_at)
+                    .as_millis()
+            ));
             commands.insert_resource(data.cell_data);
             commands.insert_resource(provider);
             commands.insert_resource(strings);
@@ -2163,6 +2195,15 @@ fn poll_load(
             startup_log::log(&format!(
                 "load: worker load {} ms (ESM cell load — no NIF parse on the worker)",
                 data.worker_load_ms
+            ));
+            // P1 A6: channel handoff latency — worker send to
+            // main-thread receipt. A large value means the main
+            // thread was busy, not the channel.
+            startup_log::log(&format!(
+                "load: handoff worker done -> received: {} ms",
+                std::time::Instant::now()
+                    .saturating_duration_since(data.worker_sent_at)
+                    .as_millis()
             ));
             commands.insert_resource(data.cell_data);
             commands.insert_resource(data.bounds);
@@ -2624,7 +2665,7 @@ fn door_transition(
             &format!("worker start ({})", target.display_name()),
             &crate::perf::capture_memory_sample(None, None, None, None),
         ));
-        let result =
+        let mut result =
             load_scene(&shared, &shared_indexes, &target, Some(spawn)).map(|data| LoadResult::Scene { data });
         if let Ok(LoadResult::Scene { data }) = &result {
             crate::startup_log::log(&crate::scene::transition_phase_line(
@@ -2642,6 +2683,11 @@ fn door_transition(
                 "transition phase: worker done ({}) | error: {e}",
                 target.display_name()
             ));
+        }
+        // P1 A6: stamp the send time (the handoff-latency
+        // measurement in poll_load reads this).
+        if let Ok(LoadResult::Scene { data }) = &mut result {
+            data.worker_sent_at = std::time::Instant::now();
         }
         // (Ok(First) is impossible here — load_scene maps to Scene.)
         let _ = tx.send(result);
