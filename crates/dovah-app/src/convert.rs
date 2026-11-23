@@ -18,6 +18,7 @@ use bevy::image::{Image, ImageAddressMode, ImageFilterMode, ImageSampler, ImageS
 use bevy::math::{Vec3, Vec4};
 use bevy::mesh::{Indices, Mesh, PrimitiveTopology, VertexAttributeValues};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Sampler anisotropy override (implementation stage E2): the
@@ -138,6 +139,335 @@ pub fn stored_normals_are_inverted(
     n >= 4 && sum / n as f32 <= -0.3
 }
 
+/// Repair mixed triangle winding so `compute_smooth_normals`
+/// produces usable normals (P4 fix B).
+///
+/// FaceGen skin meshes carry no stored normals, so Bevy derives
+/// them from the winding. This repair orients every triangle
+/// consistently with its neighbours (two triangles sharing an
+/// edge must traverse it in opposite directions), per connected
+/// component, then flips each component independently when its
+/// own centroid vote says it points inward.
+///
+/// MEASURED HONESTY (skin_component_census, 2026-11-22): on the
+/// two FaceGen heads this repair flips ZERO triangles in the
+/// main component — the authored winding is ALREADY fully
+/// consistent (edge-consistency 1.00) and 82-86% outward by
+/// fraction. The §72 "mixed winding ~50/50" reading was a
+/// misread of the probe's MEAN DOT (0.49-0.53) as a fraction.
+/// What (B) DOES fix on real heads: Delphine's 36 disconnected
+/// single-triangle fragments at the nose tip, all authored
+/// inward — the per-component vote flips 34 of them (2 abstain
+/// as grazing), which lifts her nose/mid dot_frontal 0.26 ->
+/// 0.64 and her left cheek 0.36 -> 0.57 in simulation. The
+/// BLACK faces themselves are caused by Bevy's EPS gate (see
+/// `repair_zero_normals`), not by winding — (B) is defence for
+/// genuinely mixed meshes, (C) is the face fix.
+///
+/// The repair is IDENTITY on consistently oriented meshes: the
+/// neighbour pass flips nothing and the centroid vote confirms
+/// the existing orientation — so meshes that already compute good
+/// normals are untouched. It only runs on the no-stored-normals
+/// path. Degenerate triangles (zero area) and non-manifold edges
+/// are handled gracefully: degenerate triangles abstain from the
+/// vote, and a triangle already oriented by an earlier neighbour
+/// keeps its first decision.
+fn repair_triangle_winding(positions: &[[f32; 3]], indices: &[u32]) -> Vec<u32> {
+    let tri_count = indices.len() / 3;
+    if tri_count == 0 {
+        return indices.to_vec();
+    }
+    // Edge map: undirected edge (lo, hi) -> (triangle, traverses lo->hi).
+    let mut edge_map: HashMap<(u32, u32), Vec<(usize, bool)>> = HashMap::new();
+    for t in 0..tri_count {
+        let (a, b, c) = (indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]);
+        for (u, v) in [(a, b), (b, c), (c, a)] {
+            let key = if u < v { (u, v) } else { (v, u) };
+            edge_map.entry(key).or_default().push((t, u == key.0));
+        }
+    }
+    // Orient every triangle consistently with its neighbours.
+    // flip[t] = whether triangle t is flipped relative to its
+    // authored winding. The seed of each connected component
+    // keeps its authored winding; the per-component vote below
+    // fixes the inside/outside direction of each component.
+    let mut flip: Vec<Option<bool>> = vec![None; tri_count];
+    let mut comp_tris: Vec<Vec<usize>> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for seed in 0..tri_count {
+        if flip[seed].is_some() {
+            continue;
+        }
+        flip[seed] = Some(false);
+        let mut tris = vec![seed];
+        stack.push(seed);
+        while let Some(t) = stack.pop() {
+            let flip_t = flip[t].unwrap();
+            let (a, b, c) = (indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]);
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                let key = if u < v { (u, v) } else { (v, u) };
+                let dir_t = u == key.0;
+                let Some(neighbours) = edge_map.get(&key) else {
+                    continue;
+                };
+                for &(n, dir_n) in neighbours {
+                    if n == t || flip[n].is_some() {
+                        continue;
+                    }
+                    // The neighbour must traverse the shared edge
+                    // in the OPPOSITE effective direction to t.
+                    // Effective direction = authored direction XOR
+                    // flip, so flip_n = (dir_n == dir_t) XOR flip_t.
+                    flip[n] = Some((dir_n == dir_t) ^ flip_t);
+                    tris.push(n);
+                    stack.push(n);
+                }
+            }
+        }
+        comp_tris.push(tris);
+    }
+    let mut out = indices.to_vec();
+    for t in 0..tri_count {
+        if flip[t] == Some(true) {
+            out.swap(t * 3 + 1, t * 3 + 2);
+        }
+    }
+    // Per-component orientation vote: a consistently oriented
+    // component is either all-outward or all-inward, and the
+    // neighbour pass's seed decides which — so vote each
+    // component against its OWN centroid (the mean of its
+    // triangle midpoints — the component's interior reference).
+    // Components with fewer than 4 triangles cannot be closed,
+    // so they vote against the MESH centroid instead (the only
+    // available "inside" reference for a lone fragment — this is
+    // what flips Delphine's inward nose-tip singles). Only flip
+    // when the vote is decisive (outward fraction < 0.25): open
+    // or ambiguous components keep the neighbour-pass result,
+    // which preserves the seed triangle's authored orientation.
+    // Triangles whose face normal is nearly perpendicular to the
+    // centroid direction abstain (flat/open geometry votes noise).
+    if !positions.is_empty() {
+        let n = positions.len() as f32;
+        let mut mesh_centroid = [0.0f32; 3];
+        for p in positions {
+            mesh_centroid[0] += p[0];
+            mesh_centroid[1] += p[1];
+            mesh_centroid[2] += p[2];
+        }
+        mesh_centroid = [
+            mesh_centroid[0] / n,
+            mesh_centroid[1] / n,
+            mesh_centroid[2] / n,
+        ];
+        for tris in &comp_tris {
+            // Reference centre: the component's own midpoint
+            // average when it has enough triangles to be closed
+            // (a tetrahedron, the smallest closed mesh, has 4),
+            // else the mesh centroid.
+            let mut ref_centre = mesh_centroid;
+            if tris.len() >= 4 {
+                let mut c = [0.0f32; 3];
+                let mut m = 0usize;
+                for &t in tris {
+                    let (a, b, cc) = (
+                        out[t * 3] as usize,
+                        out[t * 3 + 1] as usize,
+                        out[t * 3 + 2] as usize,
+                    );
+                    if a >= positions.len() || b >= positions.len() || cc >= positions.len() {
+                        continue;
+                    }
+                    c[0] += (positions[a][0] + positions[b][0] + positions[cc][0]) / 3.0;
+                    c[1] += (positions[a][1] + positions[b][1] + positions[cc][1]) / 3.0;
+                    c[2] += (positions[a][2] + positions[b][2] + positions[cc][2]) / 3.0;
+                    m += 1;
+                }
+                if m > 0 {
+                    let mf = m as f32;
+                    ref_centre = [c[0] / mf, c[1] / mf, c[2] / mf];
+                }
+            }
+            let mut outward = 0usize;
+            let mut total = 0usize;
+            for &t in tris {
+                let (a, b, c) = (
+                    out[t * 3] as usize,
+                    out[t * 3 + 1] as usize,
+                    out[t * 3 + 2] as usize,
+                );
+                if a >= positions.len() || b >= positions.len() || c >= positions.len() {
+                    continue;
+                }
+                let (pa, pb, pc) = (positions[a], positions[b], positions[c]);
+                let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+                let v = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+                let f = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                let fl = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+                if fl < 1e-12 {
+                    continue; // Degenerate triangle: abstains.
+                }
+                let mid = [
+                    (pa[0] + pb[0] + pc[0]) / 3.0,
+                    (pa[1] + pb[1] + pc[1]) / 3.0,
+                    (pa[2] + pb[2] + pc[2]) / 3.0,
+                ];
+                let d = [
+                    mid[0] - ref_centre[0],
+                    mid[1] - ref_centre[1],
+                    mid[2] - ref_centre[2],
+                ];
+                let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if dl < 1e-12 {
+                    continue; // Midpoint at the centre: abstains.
+                }
+                let cos = (f[0] * d[0] + f[1] * d[1] + f[2] * d[2]) / (fl * dl);
+                if cos.abs() < 0.1 {
+                    continue; // Grazing triangle: abstains.
+                }
+                total += 1;
+                if cos > 0.0 {
+                    outward += 1;
+                }
+            }
+            if total >= 1 && (outward as f32 / total as f32) < 0.25 {
+                for &t in tris {
+                    out.swap(t * 3 + 1, t * 3 + 2);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Repair near-zero normals left by `compute_smooth_normals`
+/// (P4 fix C) — THIS is the black-face fix, not the winding
+/// repair. ROOT CAUSE (proven by skin_component_census, exact
+/// replication of Bevy 0.20.1's algorithm): Bevy's
+/// `compute_smooth_normals` gates each corner weight on
+/// `length_squared * length_squared > f32::EPSILON` — a
+/// SCALE-DEPENDENT test. At Bevy metre scale the FaceGen skin's
+/// small triangles (edges ~0.01-0.03 m) gate to weight 0:
+/// 3,680/5,082 corners gated on Embry, 3,897/5,118 on Delphine,
+/// leaving 570/898 (63%) and 676/996 (68%) of skin vertices with
+/// EXACTLY ZERO normals — N·L = 0, ambient only, black mask.
+/// In NIF units (70x larger) nothing gates, which is why the
+/// NIF-space simulation looked healthy.
+///
+/// A zero-normal vertex gets the AREA-WEIGHTED average of its
+/// adjacent face normals (the smooth normal Bevy would have
+/// computed without the gate — area weighting has no EPS gate),
+/// or the outward-from-centroid direction when it has no usable
+/// adjacent triangles. Returns the number of vertices repaired.
+/// Bevy's `compute_smooth_normals` normalises with
+/// `try_normalize().unwrap_or(ZERO)`, so a fully gated vertex
+/// comes out as exactly [0, 0, 0] — the 1e-6 threshold catches
+/// those (and float dust); it does not second-guess a real unit
+/// normal.
+fn repair_zero_normals(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    normals: &mut [[f32; 3]],
+) -> usize {
+    let nverts = positions.len();
+    if nverts == 0 || normals.is_empty() {
+        return 0;
+    }
+    // Area-weighted sum of adjacent face normals per vertex
+    // (raw cross products — no EPS gate, no normalisation until
+    // the end, exactly Bevy's compute_area_weighted_normals).
+    let mut acc = vec![[0.0f32; 3]; nverts];
+    for tri in indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a >= nverts || b >= nverts || c >= nverts {
+            continue;
+        }
+        let (pa, pb, pc) = (positions[a], positions[b], positions[c]);
+        let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let v = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let f = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        if (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt() < 1e-12 {
+            continue;
+        }
+        for &vi in &[a, b, c] {
+            acc[vi][0] += f[0];
+            acc[vi][1] += f[1];
+            acc[vi][2] += f[2];
+        }
+    }
+    let n = nverts as f32;
+    let mut centroid = [0.0f32; 3];
+    for p in positions {
+        centroid[0] += p[0];
+        centroid[1] += p[1];
+        centroid[2] += p[2];
+    }
+    centroid = [centroid[0] / n, centroid[1] / n, centroid[2] / n];
+    let mut repaired = 0;
+    for (vi, nrm) in normals.iter_mut().enumerate() {
+        let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+        if len >= 1e-6 {
+            continue;
+        }
+        if vi >= nverts {
+            continue;
+        }
+        let l = (acc[vi][0] * acc[vi][0]
+            + acc[vi][1] * acc[vi][1]
+            + acc[vi][2] * acc[vi][2])
+        .sqrt();
+        if l > 1e-12 {
+            *nrm = [acc[vi][0] / l, acc[vi][1] / l, acc[vi][2] / l];
+            repaired += 1;
+            continue;
+        }
+        // No usable adjacent triangles: outward from the centroid.
+        let d = [
+            positions[vi][0] - centroid[0],
+            positions[vi][1] - centroid[1],
+            positions[vi][2] - centroid[2],
+        ];
+        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if dl > 1e-9 {
+            *nrm = [d[0] / dl, d[1] / dl, d[2] / dl];
+            repaired += 1;
+        }
+    }
+    repaired
+}
+
+/// Apply [`repair_zero_normals`] to a Bevy mesh in place (P4 fix
+/// C). Reads positions + indices + normals from the mesh; no-op
+/// when any of them is missing.
+fn repair_zero_normals_on_mesh(bevy_mesh: &mut Mesh) -> usize {
+    let Some(VertexAttributeValues::Float32x3(positions)) =
+        bevy_mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return 0;
+    };
+    let positions = positions.clone();
+    let Some(indices) = bevy_mesh.indices() else {
+        return 0;
+    };
+    let indices: Vec<u32> = match indices {
+        Indices::U32(v) => v.clone(),
+        Indices::U16(v) => v.iter().map(|&i| i as u32).collect(),
+    };
+    let Some(VertexAttributeValues::Float32x3(normals)) =
+        bevy_mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        return 0;
+    };
+    repair_zero_normals(&positions, &indices, normals)
+}
+
 /// Convert one dovah-nif mesh into a Bevy mesh. Returns `None` when
 /// the mesh has no vertices or no indices.
 pub fn nif_mesh_to_bevy(mesh: &dovah_nif::Mesh) -> Option<Mesh> {
@@ -167,12 +497,26 @@ pub fn nif_mesh_to_bevy(mesh: &dovah_nif::Mesh) -> Option<Mesh> {
         positions.push(coords::to_bevy_position(sky.to_array()).to_array());
     }
 
+    // P4 (B): meshes with no stored normals get their normals
+    // computed from the winding — repair mixed winding first.
+    // The repair is identity on consistently oriented meshes
+    // (the FaceGen skin's main component already is — the black
+    // faces are Bevy's EPS gate, see repair_zero_normals — not
+    // winding), and it flips inward disconnected fragments
+    // (Delphine's 36 nose-tip singles). Meshes WITH stored
+    // normals never reach it.
+    let indices: Vec<u32> = if mesh.normals.is_empty() {
+        repair_triangle_winding(&positions, &mesh.indices)
+    } else {
+        mesh.indices.clone()
+    };
+
     let mut bevy_mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     );
     bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
-    bevy_mesh.insert_indices(Indices::U32(mesh.indices.clone()));
+    bevy_mesh.insert_indices(Indices::U32(indices));
 
     // v0.4.7: FaceGen heads ship stored normals that point INTO
     // the head (probe K1: computed-vs-stored mean dot -0.40..-0.59
@@ -259,6 +603,10 @@ pub fn nif_mesh_to_bevy(mesh: &dovah_nif::Mesh) -> Option<Mesh> {
     }
     if mesh.normals.is_empty() {
         bevy_mesh.compute_smooth_normals();
+        // P4 (C): THE face fix — Bevy's EPS gate zeroes 63-68%
+        // of skin vertices at metre scale; repair them with the
+        // area-weighted smooth average (see repair_zero_normals).
+        repair_zero_normals_on_mesh(&mut bevy_mesh);
     }
     // v0.4.15 (face features): FaceGen mouth meshes sit ~1-1.6u
     // behind the skin but nearly touch it at the corners
@@ -833,6 +1181,175 @@ mod tests {
         let bevy = nif_mesh_to_bevy(&grid_mesh([0.0, 0.0, 1.0])).unwrap();
         for n in output_normals(&bevy) {
             assert_eq!(n, [0.0, 1.0, 0.0]);
+        }
+    }
+
+    /// Tetrahedron vertices in NIF units: O=(0,0,0), X=(70,0,0),
+    /// Y=(0,70,0), Z=(0,0,70). Outward winding (every face normal
+    /// points away from the centroid):
+    /// base (0,2,1) faces -Z, OXZ (0,1,3) faces -Y, OYZ (0,3,2)
+    /// faces -X, XYZ (1,2,3) faces +(1,1,1).
+    fn tetra_vertices() -> Vec<[f32; 3]> {
+        vec![
+            [0.0, 0.0, 0.0],
+            [70.0, 0.0, 0.0],
+            [0.0, 70.0, 0.0],
+            [0.0, 0.0, 70.0],
+        ]
+    }
+
+    fn tetra_outward() -> Vec<u32> {
+        vec![0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]
+    }
+
+    #[test]
+    fn winding_repair_fixes_one_flipped_face() {
+        // P4 (B): a tetrahedron with the base flipped (mixed
+        // winding, the FaceGen skin's defect in miniature) comes
+        // back with the base flipped to match its neighbours.
+        let verts = tetra_vertices();
+        let mut mixed = tetra_outward();
+        mixed[0..3].copy_from_slice(&[0, 1, 2]);
+        assert_eq!(repair_triangle_winding(&verts, &mixed), tetra_outward());
+    }
+
+    #[test]
+    fn winding_repair_is_identity_on_consistent_mesh() {
+        // The safety property: a consistently oriented mesh is
+        // untouched (no flips, no global flip).
+        let verts = tetra_vertices();
+        let idx = tetra_outward();
+        assert_eq!(repair_triangle_winding(&verts, &idx), idx);
+    }
+
+    #[test]
+    fn winding_repair_flips_inside_out_mesh() {
+        // A consistently oriented but INSIDE-OUT tetrahedron
+        // (every triangle reversed) comes back outward — the
+        // centroid vote catches what the neighbour pass cannot
+        // (reversing all triangles keeps every edge consistent).
+        let verts = tetra_vertices();
+        let inside_out = vec![0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2];
+        assert_eq!(
+            repair_triangle_winding(&verts, &inside_out),
+            tetra_outward()
+        );
+    }
+
+    #[test]
+    fn winding_repair_leaves_flat_grid_alone() {
+        // A flat open grid has no inside/outside: the vote
+        // abstains (every triangle grazes) and the consistent
+        // authored winding is kept.
+        let m = grid_mesh([0.0, 0.0, 1.0]);
+        assert_eq!(repair_triangle_winding(&m.vertices, &m.indices), m.indices);
+    }
+
+    #[test]
+    fn winding_repair_votes_per_component() {
+        // P4 (B): two disjoint tetrahedra, one outward and one
+        // inside-out — each component votes against its OWN
+        // centroid, so the inside-out one flips and the outward
+        // one is untouched (a single global vote could only fix
+        // one of them).
+        let mut verts = tetra_vertices();
+        for v in tetra_vertices() {
+            verts.push([v[0] + 700.0, v[1], v[2]]);
+        }
+        let mut idx = tetra_outward();
+        // Tetra B (verts 4-7): inside-out (every triangle reversed).
+        idx.extend_from_slice(&[4, 5, 6, 4, 7, 5, 4, 6, 7, 5, 7, 6]);
+        let out = repair_triangle_winding(&verts, &idx);
+        let mut expected = tetra_outward();
+        expected.extend_from_slice(&[4, 6, 5, 4, 5, 7, 4, 7, 6, 5, 6, 7]);
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn winding_repair_flips_lone_inward_triangle() {
+        // P4 (B): a lone triangle detached from the main mesh,
+        // wound inward (Delphine's 36 nose-tip fragments in
+        // miniature) flips by its own mesh-centroid vote, while
+        // the outward tetrahedron is untouched.
+        let mut verts = tetra_vertices();
+        verts.push([700.0, 0.0, 0.0]);
+        verts.push([700.0, 0.0, 70.0]);
+        verts.push([700.0, 70.0, 0.0]);
+        let mut idx = tetra_outward();
+        idx.extend_from_slice(&[4, 5, 6]); // Normal -X: inward.
+        let out = repair_triangle_winding(&verts, &idx);
+        let mut expected = tetra_outward();
+        expected.extend_from_slice(&[4, 6, 5]); // Flipped to +X.
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn zero_normal_repair_uses_area_weighted_average() {
+        // P4 (C): zero normals are replaced by the AREA-WEIGHTED
+        // average of adjacent face normals (the smooth normal
+        // Bevy would have computed without its EPS gate); a
+        // healthy normal is untouched. Tetra faces all have
+        // |cross| 4900 except the slanted face (4900*sqrt(3),
+        // normal +(1,1,1)/sqrt(3)): vertex 0 averages three equal
+        // faces to (-1,-1,-1)/sqrt(3); vertex 2's faces sum to
+        // (0,1,0) (x and z cancel); vertex 3's cancel in x/y to
+        // (0,0,+1).
+        let verts = tetra_vertices();
+        let idx = tetra_outward();
+        let mut normals = vec![[0.0, 0.0, 0.0]; 4];
+        normals[1] = [0.0, 1.0, 0.0];
+        let repaired = repair_zero_normals(&verts, &idx, &mut normals);
+        assert_eq!(repaired, 3);
+        assert_eq!(normals[1], [0.0, 1.0, 0.0]);
+        let s3 = 1.0f32 / 3.0f32.sqrt();
+        for k in 0..3 {
+            assert!((normals[0][k] + s3).abs() < 1e-5, "vertex 0 axis {k}");
+        }
+        assert_eq!(normals[2], [0.0, 1.0, 0.0]);
+        assert_eq!(normals[3], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn no_normals_mesh_gets_outward_computed_normals() {
+        // P4 end to end: a no-stored-normals mesh with mixed
+        // winding converts to a Bevy mesh whose computed normals
+        // are all nonzero and point outward (dot with the
+        // vertex-to-centroid direction > 0.5). Without the repair
+        // the flipped base drags vertex 0's normal to dot 0.33.
+        let mut mesh = triangle_mesh();
+        mesh.vertices = tetra_vertices();
+        let mut mixed = tetra_outward();
+        mixed[0..3].copy_from_slice(&[0, 1, 2]);
+        mesh.indices = mixed;
+        mesh.normals = vec![];
+        mesh.uvs = vec![];
+        let bevy = nif_mesh_to_bevy(&mesh).unwrap();
+        let positions = bevy
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap()
+            .to_vec();
+        let normals = output_normals(&bevy);
+        let n = positions.len() as f32;
+        let mut centroid = [0.0f32; 3];
+        for p in &positions {
+            centroid[0] += p[0];
+            centroid[1] += p[1];
+            centroid[2] += p[2];
+        }
+        centroid = [centroid[0] / n, centroid[1] / n, centroid[2] / n];
+        for (v, nrm) in normals.iter().enumerate() {
+            let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
+            assert!(len > 0.99, "vertex {v} normal is zero/degenerate: {nrm:?}");
+            let d = [
+                positions[v][0] - centroid[0],
+                positions[v][1] - centroid[1],
+                positions[v][2] - centroid[2],
+            ];
+            let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let dot = (nrm[0] * d[0] + nrm[1] * d[1] + nrm[2] * d[2]) / (len * dl);
+            assert!(dot > 0.5, "vertex {v} normal points inward: dot {dot}");
         }
     }
 
