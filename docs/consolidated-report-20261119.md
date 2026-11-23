@@ -5107,3 +5107,65 @@ miscounted) before any fix.
 **v0.4.27 build still running** (was compiling Bevy crates
 ~20:37 — near-full aarch64 rebuild; result arrives as a
 handoff). The research agents need no lock (read-only).
+
+## §67 — P2 RESEARCH (KTX2 / ADRENO FORMATS) DELIVERED + JARVIS-VERIFIED (2026-11-22 ~21:03 EST)
+
+**EDI's report:** docs/research-p2-edi-handoff-draft.md (33.7 KB,
+§§0–10). Research only, no code. **Jarvis verified the code
+claims:** Mudcrab HEAD e03213f; `convert_with_options`
+(texture.rs:244), `native_ktx2_format` (:432), `intel_tex_2`
+BC7 (:1540/1542), `encode_basis_ktx2` (called :874/:890);
+ADR-0014 Route B (desktop-only, maintainer-approved);
+wgpu-hal TEXTURE_COMPRESSION_BC mapping (adapter.rs:746);
+Bevy Functionality priority (renderer/mod.rs:322);
+`Queue::write_texture` validates with `aligned=false`
+(wgpu-core queue.rs:~891, "alignment not required for buffer
+offset or bytes per row"); our `invert_normal_x` /
+`reconstruct_normal_z` (convert.rs:491/505). Line numbers
+drift a few lines from EDI's cites (function starts vs call
+sites) — substance confirmed throughout. NOT re-verified by
+Jarvis: vulkan.gpuinfo.org report 50733 (EDI-verified; the
+phone feature probe is the decisive step anyway).
+
+**Verdict:** Mudcrab has NO Android texture pipeline to adopt
+(desktop-only by explicit maintainer decision, ADR-0014 Route
+B; the portable profile is deferred to open issue #548, no
+code). But its native-preservation half is what we need, and
+it is PROBABLY usable on our phone: report 50733 (Adreno 830)
+shows `textureCompressionBC: true` + ASTC_LDR + ETC2. If
+Samsung's driver exposes the same bit, native BC1/BC3 blocks
+upload directly with zero loss, cutting the ~4 GB Riverwood
+GPU payload to ~1.2–1.8 GB (2.2–3.3x). Confidence: BC on
+Adreno 830 silicon HIGH; on Samsung's driver MEDIUM (report
+50733 is a OnePlus device, Android 15, driver 512.800.46).
+Cortana's "BC not on Adreno" is STALE (older generations;
+Qualcomm added BC exposure in the 8 Gen 3 / 8 Elite driver
+generation); Ultron's "not in the Android baseline" is true
+but irrelevant (BC is optional, not absent).
+
+**The census decides the payoff** (31,710 .dds): BC3 17,436
+(55%), uncompressed 10,237 (32%), BC1 4,037 (13%),
+BC4/BC5/BC7/DX10 zero. **68% of BC3 files are normal maps**
+(11,938). Our normal path does two per-texel CPU transforms;
+Z reconstruction is nearly a no-op for BC3 (the baker stored
+Z in blue — MEDIUM confidence), but the X inversion MUST move
+into the vendored bevy_pbr shader (one line, next to
+`flip_normal_map_y`) — WITHOUT it the savings roughly halve
+(1.3–1.4x instead of 2.2–3.3x). Uncompressed sources (32%)
+stay RGBA8 under the no-lossy rule; Mudcrab's lossy BC7
+encoding of them is forbidden. Fallback if BC is absent:
+UASTC→ASTC is lossy twice over + needs two Bevy features we
+lack (`ktx2` + `basis-universal`, the latter a C++ cross-
+compile) — needs a separate owner decision; if BC is absent
+and the no-lossy line holds, staying on RGBA8 is correct.
+Report also contains: exact current-pipeline mapping, a
+versioned converted-cache design (separate namespace/budget
+from the untouched 8 GB disk cache), GPU-memory measurement
+options (wgpu exposes nothing; proxies: dumpsys meminfo
+Graphics PSS, bug-report dma-buf/KGSL, VK_EXT_memory_budget
+probe), a pixel-diff visual-comparison method, and a 7-step
+plan starting with the phone feature probe (our logs never
+print `adapter.features()` — that is the one probe away from
+confirmation). Process note: the GitHub #274 page fetch was
+flagged, so all #274 facts are grounded in the local clone's
+ADR-0014 + spec, read from disk.
