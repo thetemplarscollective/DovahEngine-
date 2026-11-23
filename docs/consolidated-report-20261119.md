@@ -5575,3 +5575,91 @@ overlap Cortana's P1 drop-at-fire fix (running now,
 confirmed by this death, not weakened by it. Sven's
 EXIT remains untested on v0.4.27 (he never got inside
 the house).
+
+## §75 — P1 IMPLEMENTATION COMPLETE + JARVIS-VERIFIED (2026-11-22 ~23:38 EST)
+
+**Cortana DONE. 11 commits on main, HEAD b11d928, all
+Jarvis-verified by reading the diffs + greps (suite NOT
+re-run by Jarvis — the tree carries Ultron's uncommitted
+P4 convert.rs work, so a run now would be a mid-edit
+verdict; the full re-run happens after Ultron lands).**
+
+- A1 `479110b`: FirstLoadBaseline + "gpu drained:
+  DRAINED|NOT DRAINED" verdict line (lib.rs:2269, with
+  image/mesh/material counts) + the `sampled` reset fix
+  (the "despawn executed" line can now fire every
+  transition).
+- A2 `11ec2bd`: phase-aware heartbeat — Dressing names
+  the land cell, MapBake names the baker's progress (the
+  stale FarmhouseLDoor01 name is dead).
+- A3 `4bf171c`: one `terrain bake: cell (x,y) load N us
+  blend M us` line per bake, logged immediately.
+- A4 `055f5a0`: `worker_load_ms` in the payload +
+  `load: worker load N ms` at receipt (D4: there is no
+  worker-side NIF work — all NIF stages run on the main
+  thread — so this measures worker-ESM-time vs main-
+  NIF-time).
+- A5 `206674f`: `retained_line()` at three phase
+  boundaries (mesh/material/tex/collision/merge/grid
+  counts + VmHWM).
+- A6 `9866876`: handoff latency (`worker_sent_at`),
+  receiver lock-wait tripwire (>1 ms), pool latency via
+  `submitted_at`.
+- A7 `65e3f97`: `android::graphics_memory()`
+  (Debug.MemoryInfo JNI + total-pss fallback) + `gfx N
+  MB` segment on all transition-phase lines; Android
+  check clean, zero warnings.
+- **B2 `abe2461` — THE FIX**: `commands.remove_resource-
+  ::<scene::SpawnProgress>();` at the fire frame
+  (lib.rs:2781), zero new params. B1 audit PASSES —
+  every runtime consumer takes `Option<...>`; begin_
+  spawning re-inserts on OnEnter(Spawning).
+- B3 `246ef8e`: boundary eviction moved to new
+  `OnEnter(Loading)` system `transition_cache_cleanup`
+  (lib.rs:2037, registered :2454) + unconditional
+  logging. **D2: `evict_at_boundary` is budget-gated —
+  a no-op at 4 GiB — so B3 is a structural move +
+  logging; selective freeing comes from B4.**
+- B4 `0931231`: key-set eviction at load receipt.
+  **D1 REDESIGN: the report's worker-side key
+  enumeration is impossible — `load_scene` loads only
+  cell data; NIF work is main-thread and the worker has
+  no AssetProvider.** Instead the TextureCache records
+  every key the build binds, snapshots the set at
+  Finish keyed by cell form ID, and poll_load evicts
+  entries NOT in the destination's recorded set at
+  receipt (Ready-only; first visits skip). Zero worker
+  cost.
+- B5 `b11d928`: **D3 REDESIGN — the periodic eviction
+  sweep is unsound** (the Finish second eviction already
+  bounds the cache to the current scene's working set;
+  in InGame all entries are held by live materials, so
+  evicting frees NO GPU while forcing re-decodes).
+  Log-only measurement probe instead (30 s cadence,
+  >300 s candidates, no eviction).
+- **D5: A8 (upload backlog) is design-only** in the
+  handoff — it needs a render-world system in ruffle.rs
+  (Ultron's file); exact design written for
+  coordination.
+
+**Suites (Cortana's runs):** A1–A6/B2/B3 green
+(474–475/0/1, zero warnings). B4/B5: 477 passed / 1
+failed / 1 ignored, zero warnings — the 1 failure is
+`convert::tests::zero_normal_repair_uses_area_weighted_
+average`, Ultron's uncommitted P4 work (521 uncommitted
+lines in convert.rs, his file). No P1 commit touches
+convert.rs; all P1 tests pass, incl. 3 new ones. Both
+launch-gate tests pass individually
+(cortana-p1-launch-gate.log). File boundaries respected
+(verified: no P1 commit touches dovah-nif, convert.rs,
+perf.rs, startup_log.rs, Cargo.toml/lock, or the build
+worktree). Handoff: docs/p1-implementation-cortana-
+handoff-draft.md (31.4 KB).
+
+**Phone gates:** A1 gates B2 — the `gpu drained:` line
+must read DRAINED after B2; if NOT DRAINED, the drain
+doesn't complete and the design needs revision before
+B4's benefit can be claimed. A7's `gfx` segment
+(Samsung's stat keys unconfirmed). B5's candidate count
+after a 5+ min stay (predicted 0). B4's 0 re-decodes on
+re-visit routes.
