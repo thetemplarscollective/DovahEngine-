@@ -1006,6 +1006,15 @@ fn run() -> Result<(), String> {
         Some(hz) => startup_log::log(&format!("display: refresh_rate={hz:.1} Hz")),
         None => startup_log::log("display: refresh_rate=unknown (JNI failed)"),
     }
+    // Frame-rate phase (2026-11-22): request the 120 Hz
+    // display mode — the v0.4.24 phone log showed 60.0 Hz,
+    // and 120 fps is impossible until the app asks for a
+    // 120 Hz mode. The call is a desktop no-op; on Android
+    // it enumerates the modes and queues the window-attribute
+    // change on the UI thread. The delayed re-read system
+    // (registered in build_windowed_app) logs whether the
+    // request took effect. Never fails startup.
+    android::request_high_refresh_rate();
     // Frame-rate phase: resolve the shadow A/B (CLI > config
     // > default) and insert it before the app branches, so
     // both the screenshot and the windowed/phone paths see
@@ -1559,6 +1568,12 @@ fn build_windowed_app(
     // regains focus (Android only).
     #[cfg(target_os = "android")]
     app.add_systems(Update, android::reapply_immersive_on_focus);
+    // Frame-rate phase (2026-11-22): one-shot re-read of
+    // the refresh rate ~2 s after startup — the proof line
+    // for the 120 Hz mode request (Android only; silent
+    // when no request was queued).
+    #[cfg(target_os = "android")]
+    app.add_systems(Update, android::log_refresh_rate_after_request);
     app.add_systems(Startup, spawn_loading_screen)
         .add_systems(Update, poll_load.run_if(in_state(AppState::Loading)))
         // v0.2.2: first-frame marker — logs on ticks 1 and 2.
