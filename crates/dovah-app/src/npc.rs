@@ -66,7 +66,7 @@
 //! have (cell.rs loads from the plugin only). Follow-up, not
 //! this milestone.
 
-use dovah_esm::{Field, Record};
+use dovah_esm::{Field, Plugin, Record};
 use std::collections::HashMap;
 
 /// The DefaultRace form ID (0x00000019): the fallback race for
@@ -129,12 +129,20 @@ pub struct NpcIndex {
 }
 
 impl NpcIndex {
-    pub fn build(by_form_id: &HashMap<u32, &Record>) -> Self {
+    /// Build from the plugin's records in FILE order (death #13
+    /// fix: the old build iterated a per-load `by_form_id`
+    /// HashMap's values, whose order is randomized per instance —
+    /// the prefix pass's winner was nondeterministic across
+    /// loads. File order makes it deterministic: the first
+    /// prefix match in file order wins. The exact pass is
+    /// unaffected (exact EDIDs are unique per key, and the
+    /// exact pass runs first either way).
+    pub fn build(plugin: &Plugin) -> Self {
         let mut naked: HashMap<(u32, BodyKind), (Option<String>, Option<String>)> = HashMap::new();
         // Two passes: exact base EDIDs first, then prefix matches
         // only for keys the exact pass didn't fill.
         for exact_only in [true, false] {
-            for record in by_form_id.values() {
+            for record in plugin.all_records() {
                 if record.type_str() != "ARMA" {
                     continue;
                 }
@@ -260,12 +268,12 @@ pub fn body_parts(index: &NpcIndex, race: u32, female: bool) -> Vec<String> {
 /// same chain the NPC outfit resolution uses, factored out so
 /// there is one code path.
 pub fn armor_model(
-    by_form_id: &HashMap<u32, &Record>,
+    plugin: &Plugin,
     armo_id: u32,
     race: u32,
     female: bool,
 ) -> Option<String> {
-    let armo = by_form_id.get(&armo_id)?;
+    let armo = plugin.find(armo_id)?;
     if armo.type_str() != "ARMO" {
         return None;
     }
@@ -276,7 +284,7 @@ pub fn armor_model(
                 return None;
             }
             let id = u32::from_le_bytes(f.data[0..4].try_into().unwrap());
-            by_form_id.get(&id).copied()
+            plugin.find(id)
         })
         .filter(|a| a.type_str() == "ARMA")
         .collect();
@@ -330,7 +338,7 @@ fn lvli_entries(lvli: &Record) -> Vec<(i16, u32)> {
 /// at level 1 the calc-all-levels flag (0x01) changes nothing —
 /// only level-1 entries are eligible either way.
 fn resolve_outfit_lvli(
-    by_form_id: &HashMap<u32, &Record>,
+    plugin: &Plugin,
     lvli_id: u32,
     npc_form_id: u32,
     depth: u32,
@@ -338,7 +346,7 @@ fn resolve_outfit_lvli(
     if depth > 4 {
         return Vec::new();
     }
-    let Some(lvli) = by_form_id.get(&lvli_id) else {
+    let Some(lvli) = plugin.find(lvli_id) else {
         return Vec::new();
     };
     if lvli.type_str() != "LVLI" {
@@ -360,13 +368,13 @@ fn resolve_outfit_lvli(
     if use_all {
         let mut out = Vec::new();
         for item in eligible {
-            if by_form_id
-                .get(&item)
+            if plugin
+                .find(item)
                 .map(|r| r.type_str() == "LVLI")
                 .unwrap_or(false)
             {
                 out.extend(resolve_outfit_lvli(
-                    by_form_id,
+                    plugin,
                     item,
                     npc_form_id,
                     depth + 1,
@@ -393,12 +401,12 @@ fn resolve_outfit_lvli(
         return Vec::new();
     }
     let picked = eligible[(hash as usize) % eligible.len()];
-    if by_form_id
-        .get(&picked)
+    if plugin
+        .find(picked)
         .map(|r| r.type_str() == "LVLI")
         .unwrap_or(false)
     {
-        resolve_outfit_lvli(by_form_id, picked, npc_form_id, depth + 1)
+        resolve_outfit_lvli(plugin, picked, npc_form_id, depth + 1)
     } else {
         vec![picked]
     }
@@ -411,7 +419,7 @@ fn resolve_outfit_lvli(
 /// there is nothing to gate on. Only 23 NPCs get their outfit
 /// this way, most of them creatures the resolver rejects anyway
 /// (Draugr, Falmer, Dwarven automatons).
-fn effective_outfit_id(by_form_id: &HashMap<u32, &Record>, npc: &Record) -> Option<u32> {
+fn effective_outfit_id(plugin: &Plugin, npc: &Record) -> Option<u32> {
     let mut current = Some(npc);
     let mut depth = 0;
     while let Some(record) = current {
@@ -422,7 +430,7 @@ fn effective_outfit_id(by_form_id: &HashMap<u32, &Record>, npc: &Record) -> Opti
             return None;
         }
         depth += 1;
-        current = form_id_from_field(record, b"TPLT").and_then(|id| by_form_id.get(&id).copied());
+        current = form_id_from_field(record, b"TPLT").and_then(|id| plugin.find(id));
     }
     None
 }
@@ -463,8 +471,8 @@ pub fn race_has_facegen(race: &Record) -> bool {
 /// for the inn's NPCs, whose fixture races are absent in
 /// tests). A missing base, or a base that is not NPC_ at all,
 /// reads as a creature: it is certainly not a person.
-pub fn npc_is_creature(by_form_id: &HashMap<u32, &Record>, npc_form_id: u32) -> bool {
-    let Some(npc) = by_form_id.get(&npc_form_id) else {
+pub fn npc_is_creature(plugin: &Plugin, npc_form_id: u32) -> bool {
+    let Some(npc) = plugin.find(npc_form_id) else {
         return true;
     };
     if npc.type_str() != "NPC_" {
@@ -473,7 +481,7 @@ pub fn npc_is_creature(by_form_id: &HashMap<u32, &Record>, npc_form_id: u32) -> 
     let Some(race_id) = form_id_from_field(npc, b"RNAM") else {
         return false;
     };
-    let Some(race) = by_form_id.get(&race_id) else {
+    let Some(race) = plugin.find(race_id) else {
         return false;
     };
     !race_has_facegen(race)
@@ -489,15 +497,15 @@ pub fn npc_is_creature(by_form_id: &HashMap<u32, &Record>, npc_form_id: u32) -> 
 /// chicken's human body and talked to "Chicken"). Creatures render
 /// as the red capsule until the creature-model milestone.
 pub fn resolve_npc(
-    by_form_id: &HashMap<u32, &Record>,
+    plugin: &Plugin,
     index: &NpcIndex,
     npc_form_id: u32,
 ) -> Option<NpcModels> {
-    let npc = by_form_id.get(&npc_form_id)?;
+    let npc = plugin.find(npc_form_id)?;
     if npc.type_str() != "NPC_" {
         return None;
     }
-    if npc_is_creature(by_form_id, npc_form_id) {
+    if npc_is_creature(plugin, npc_form_id) {
         return None;
     }
     let female = npc
@@ -517,23 +525,23 @@ pub fn resolve_npc(
     // returns None for a non-ARMO, so any outfit whose entries
     // are lists (the Riverwood guards: ONE LVLI entry) rendered
     // with no outfit at all — the v0.4.6 naked guard.
-    if let Some(outfit_id) = effective_outfit_id(by_form_id, npc) {
-        if let Some(outfit) = by_form_id.get(&outfit_id) {
+    if let Some(outfit_id) = effective_outfit_id(plugin, npc) {
+        if let Some(outfit) = plugin.find(outfit_id) {
             for inam in outfit.fields(b"INAM") {
                 for entry_id in form_id_list(inam) {
-                    let Some(entry) = by_form_id.get(&entry_id) else {
+                    let Some(entry) = plugin.find(entry_id) else {
                         continue;
                     };
                     match entry.type_str().as_str() {
                         "ARMO" => {
-                            if let Some(model) = armor_model(by_form_id, entry_id, race, female) {
+                            if let Some(model) = armor_model(plugin, entry_id, race, female) {
                                 parts.push(model);
                             }
                         }
                         "LVLI" => {
-                            for armo_id in resolve_outfit_lvli(by_form_id, entry_id, npc_form_id, 0)
+                            for armo_id in resolve_outfit_lvli(plugin, entry_id, npc_form_id, 0)
                             {
-                                if let Some(model) = armor_model(by_form_id, armo_id, race, female)
+                                if let Some(model) = armor_model(plugin, armo_id, race, female)
                                 {
                                     parts.push(model);
                                 }
@@ -595,10 +603,35 @@ mod tests {
         record(b"ARMA", form_id, fields)
     }
 
-    /// A minimal plugin index: the three DefaultRace body ARMAs
-    /// plus one outfit chain (female robe + male-only boots).
-    fn test_index() -> (HashMap<u32, Record>, NpcIndex) {
-        let records = vec![
+    /// A test Plugin from a flat record list: one Top group
+    /// holding them all. The helpers resolve through the
+    /// plugin's built-in by-form-ID index (death #13 fix), so
+    /// fixtures build a real Plugin instead of a throwaway
+    /// HashMap. The group label is inert here — the index only
+    /// reads labels on world/cell-children groups.
+    fn plugin_from_records(records: Vec<Record>) -> Plugin {
+        use dovah_esm::{Group, GroupChild, GroupType};
+        Plugin::from_parts(
+            Record {
+                record_type: *b"TES4",
+                flags: 0,
+                form_id: 0,
+                version: 44,
+                fields: Vec::new(),
+            },
+            vec![Group {
+                label: *b"NPC_",
+                group_type: GroupType::Top,
+                children: records.into_iter().map(GroupChild::Record).collect(),
+            }],
+        )
+    }
+
+    /// The base fixture records: the three DefaultRace body
+    /// ARMAs plus one outfit chain (female robe + male-only
+    /// boots).
+    fn test_records() -> Vec<Record> {
+        vec![
             arma(
                 0x0000_0d67,
                 "NakedTorso",
@@ -696,19 +729,31 @@ mod tests {
                     field(b"ACBS", vec![0x00, 0x00, 0x00, 0x00]),
                 ],
             ),
-        ];
-        let by_form_id: HashMap<u32, Record> =
-            records.into_iter().map(|r| (r.form_id, r)).collect();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let index = NpcIndex::build(&refs);
-        (by_form_id, index)
+        ]
+    }
+
+    /// The base fixtures plus `extra` records, as a Plugin with
+    /// its NpcIndex built. `extra` records must not duplicate a
+    /// base form ID — `Plugin::find` is first-wins, so a
+    /// duplicate would silently resolve to the base record.
+    fn test_plugin(extra: Vec<Record>) -> (Plugin, NpcIndex) {
+        let mut records = test_records();
+        records.extend(extra);
+        let plugin = plugin_from_records(records);
+        let index = NpcIndex::build(&plugin);
+        (plugin, index)
+    }
+
+    /// A minimal plugin index: the three DefaultRace body ARMAs
+    /// plus one outfit chain (female robe + male-only boots).
+    fn test_index() -> (Plugin, NpcIndex) {
+        test_plugin(Vec::new())
     }
 
     #[test]
     fn female_breton_resolves_full_chain() {
-        let (by_form_id, index) = test_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0001_3478).unwrap();
+        let (plugin, index) = test_index();
+        let models = resolve_npc(&plugin, &index, 0x0001_3478).unwrap();
         assert!(models.female);
         // Body (exact EDID wins over Afflicted) + robe (Breton
         // ARMA, female model) + head. Boots are male-only, so a
@@ -727,9 +772,8 @@ mod tests {
 
     #[test]
     fn male_nord_without_outfit_is_body_plus_head() {
-        let (by_form_id, index) = test_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0001_3479).unwrap();
+        let (plugin, index) = test_index();
+        let models = resolve_npc(&plugin, &index, 0x0001_3479).unwrap();
         assert!(!models.female);
         assert_eq!(
             models.parts,
@@ -744,16 +788,15 @@ mod tests {
 
     #[test]
     fn race_fallback_picks_default_arma() {
-        let (by_form_id, _index) = test_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
+        let (plugin, _index) = test_index();
         // Boots ARMA is DefaultRace only: a Nord NPC still gets it
         // (male model).
-        let boots = refs[&0x0000_2002];
+        let boots = plugin.find(0x0000_2002).unwrap();
         let armas: Vec<&Record> = boots
             .fields(b"MODL")
             .filter_map(|f| {
                 let id = u32::from_le_bytes(f.data[0..4].try_into().unwrap());
-                refs.get(&id).copied()
+                plugin.find(id)
             })
             .collect();
         let picked = pick_arma(&armas, 0x0001_3746).unwrap();
@@ -765,10 +808,9 @@ mod tests {
 
     #[test]
     fn non_npc_and_missing_form_ids_return_none() {
-        let (by_form_id, index) = test_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        assert!(resolve_npc(&refs, &index, 0x0000_2001).is_none()); // ARMO, not NPC_
-        assert!(resolve_npc(&refs, &index, 0x0000_9999).is_none()); // missing
+        let (plugin, index) = test_index();
+        assert!(resolve_npc(&plugin, &index, 0x0000_2001).is_none()); // ARMO, not NPC_
+        assert!(resolve_npc(&plugin, &index, 0x0000_9999).is_none()); // missing
     }
 
     /// A synthetic RACE record: a 164-byte DATA field with the
@@ -788,17 +830,9 @@ mod tests {
         // The real flag values from race_flag_sweep:
         // ChickenRace 0x00100908 (no FaceGen head), NordRace
         // 0x50a08943 (FaceGen head set).
-        let (mut by_form_id, index) = test_index();
-        by_form_id.insert(
-            0x000a_919d,
+        let (plugin, index) = test_plugin(vec![
             race_record(0x000a_919d, "ChickenRace", 0x0010_0908),
-        );
-        by_form_id.insert(
-            0x0001_3746,
             race_record(0x0001_3746, "NordRace", 0x50a0_8943),
-        );
-        by_form_id.insert(
-            0x000a_91a0,
             record(
                 b"NPC_",
                 0x000a_91a0,
@@ -808,9 +842,6 @@ mod tests {
                     field(b"ACBS", vec![0x00, 0x00, 0x00, 0x00]),
                 ],
             ),
-        );
-        by_form_id.insert(
-            0x0001_3480,
             record(
                 b"NPC_",
                 0x0001_3480,
@@ -820,11 +851,8 @@ mod tests {
                     field(b"ACBS", vec![0x00, 0x00, 0x00, 0x00]),
                 ],
             ),
-        );
-        // An NPC_ whose race record is absent from the plugin:
-        // the humanoid default (the pre-existing behaviour).
-        by_form_id.insert(
-            0x0001_3500,
+            // An NPC_ whose race record is absent from the plugin:
+            // the humanoid default (the pre-existing behaviour).
             record(
                 b"NPC_",
                 0x0001_3500,
@@ -834,24 +862,23 @@ mod tests {
                     field(b"ACBS", vec![0x00, 0x00, 0x00, 0x00]),
                 ],
             ),
-        );
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
+        ]);
 
         // The flag itself, on the real values.
-        assert!(!race_has_facegen(refs[&0x000a_919d]));
-        assert!(race_has_facegen(refs[&0x0001_3746]));
+        assert!(!race_has_facegen(plugin.find(0x000a_919d).unwrap()));
+        assert!(race_has_facegen(plugin.find(0x0001_3746).unwrap()));
         // The creature predicate.
-        assert!(npc_is_creature(&refs, 0x000a_91a0));
-        assert!(!npc_is_creature(&refs, 0x0001_3480));
-        assert!(!npc_is_creature(&refs, 0x0001_3500));
-        assert!(npc_is_creature(&refs, 0x0000_2001)); // ARMO: not a person
-        assert!(npc_is_creature(&refs, 0x0000_9999)); // missing: not a person
+        assert!(npc_is_creature(&plugin, 0x000a_91a0));
+        assert!(!npc_is_creature(&plugin, 0x0001_3480));
+        assert!(!npc_is_creature(&plugin, 0x0001_3500));
+        assert!(npc_is_creature(&plugin, 0x0000_2001)); // ARMO: not a person
+        assert!(npc_is_creature(&plugin, 0x0000_9999)); // missing: not a person
                                                       // The rendering consequence: the chicken gets no human
                                                       // body (the scene falls back to the red capsule); the
                                                       // Nord and the race-less NPC resolve as before.
-        assert!(resolve_npc(&refs, &index, 0x000a_91a0).is_none());
-        assert!(resolve_npc(&refs, &index, 0x0001_3480).is_some());
-        assert!(resolve_npc(&refs, &index, 0x0001_3500).is_some());
+        assert!(resolve_npc(&plugin, &index, 0x000a_91a0).is_none());
+        assert!(resolve_npc(&plugin, &index, 0x0001_3480).is_some());
+        assert!(resolve_npc(&plugin, &index, 0x0001_3500).is_some());
     }
 
     #[test]
@@ -905,10 +932,12 @@ mod tests {
     /// list), a pick-one variety list, a chance-none-100 list,
     /// and template NPCs. The guard NPC reuses the real
     /// GuardRiverwoodImperial01 form ID (0x000274ab).
-    fn lvli_index() -> (HashMap<u32, Record>, NpcIndex) {
-        let (mut by_form_id, index) = test_index();
-        by_form_id.insert(
-            0x0000_1004,
+    fn lvli_index() -> (Plugin, NpcIndex) {
+        let otft = |form_id: u32, entries: &[u32]| {
+            let data: Vec<u8> = entries.iter().flat_map(|id| id.to_le_bytes()).collect();
+            record(b"OTFT", form_id, vec![field(b"INAM", data)])
+        };
+        test_plugin(vec![
             arma(
                 0x0000_1004,
                 "HelmetAA",
@@ -916,9 +945,6 @@ mod tests {
                 "helmet_m.nif",
                 "helmet_f.nif",
             ),
-        );
-        by_form_id.insert(
-            0x0000_2003,
             record(
                 b"ARMO",
                 0x0000_2003,
@@ -927,11 +953,8 @@ mod tests {
                     id_field(b"MODL", 0x0000_1004),
                 ],
             ),
-        );
-        // The guard list, mirroring OutfitListGuardWhiterun
-        // (LVLF 0x04, one nested helmet list).
-        by_form_id.insert(
-            0x0000_4001,
+            // The guard list, mirroring OutfitListGuardWhiterun
+            // (LVLF 0x04, one nested helmet list).
             lvli(
                 0x0000_4001,
                 "GuardList",
@@ -939,14 +962,8 @@ mod tests {
                 LVLI_FLAG_USE_ALL,
                 &[(1, 0x0000_2001), (1, 0x0000_2002), (1, 0x0000_4002)],
             ),
-        );
-        by_form_id.insert(
-            0x0000_4002,
             lvli(0x0000_4002, "HelmetList", 0, 0, &[(1, 0x0000_2003)]),
-        );
-        // A per-slot variety list: three pieces, one worn.
-        by_form_id.insert(
-            0x0000_4003,
+            // A per-slot variety list: three pieces, one worn.
             lvli(
                 0x0000_4003,
                 "VarietyList",
@@ -954,62 +971,37 @@ mod tests {
                 0,
                 &[(1, 0x0000_2001), (1, 0x0000_2002), (1, 0x0000_2003)],
             ),
-        );
-        // Chance None 100: the list never yields.
-        by_form_id.insert(
-            0x0000_4004,
+            // Chance None 100: the list never yields.
             lvli(0x0000_4004, "CursedList", 100, 0, &[(1, 0x0000_2001)]),
-        );
-        let otft = |form_id: u32, entries: &[u32]| {
-            let data: Vec<u8> = entries.iter().flat_map(|id| id.to_le_bytes()).collect();
-            record(b"OTFT", form_id, vec![field(b"INAM", data)])
-        };
-        by_form_id.insert(0x0000_3002, otft(0x0000_3002, &[0x0000_4001]));
-        by_form_id.insert(0x0000_3003, otft(0x0000_3003, &[0x0000_4003]));
-        by_form_id.insert(0x0000_3004, otft(0x0000_3004, &[0x0000_4004]));
-        by_form_id.insert(0x0000_3005, otft(0x0000_3005, &[0x0000_2003]));
-        by_form_id.insert(
-            0x0002_74ab,
+            otft(0x0000_3002, &[0x0000_4001]),
+            otft(0x0000_3003, &[0x0000_4003]),
+            otft(0x0000_3004, &[0x0000_4004]),
+            otft(0x0000_3005, &[0x0000_2003]),
             male_nord_npc(
                 0x0002_74ab,
                 "GuardRiverwoodImperial01",
                 vec![id_field(b"DOFT", 0x0000_3002)],
             ),
-        );
-        by_form_id.insert(
-            0x0002_74ac,
             male_nord_npc(
                 0x0002_74ac,
                 "VarietyWearer",
                 vec![id_field(b"DOFT", 0x0000_3003)],
             ),
-        );
-        by_form_id.insert(
-            0x0002_74ad,
             male_nord_npc(
                 0x0002_74ad,
                 "CursedWearer",
                 vec![id_field(b"DOFT", 0x0000_3004)],
             ),
-        );
-        by_form_id.insert(
-            0x0000_3100,
             male_nord_npc(
                 0x0000_3100,
                 "TemplateWithOutfit",
                 vec![id_field(b"DOFT", 0x0000_3001)],
             ),
-        );
-        by_form_id.insert(
-            0x0000_3101,
             male_nord_npc(
                 0x0000_3101,
                 "TemplatedNoOutfit",
                 vec![id_field(b"TPLT", 0x0000_3100)],
             ),
-        );
-        by_form_id.insert(
-            0x0000_3102,
             male_nord_npc(
                 0x0000_3102,
                 "OwnOutfitBeatsTemplate",
@@ -1018,8 +1010,7 @@ mod tests {
                     id_field(b"TPLT", 0x0000_3100),
                 ],
             ),
-        );
-        (by_form_id, index)
+        ])
     }
 
     #[test]
@@ -1027,9 +1018,8 @@ mod tests {
         // The v0.4.6 naked guard, mirrored: the outfit's only
         // INAM entry is a Use-All LVLI (robe + boots + nested
         // helmet list). The old chain gave 0 outfit pieces.
-        let (by_form_id, index) = lvli_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0002_74ab).unwrap();
+        let (plugin, index) = lvli_index();
+        let models = resolve_npc(&plugin, &index, 0x0002_74ab).unwrap();
         assert_eq!(
             models.parts,
             vec![
@@ -1050,9 +1040,8 @@ mod tests {
         // list — the take-all rule would stack all three pieces.
         // Which one is the deterministic hash's pick; the test
         // pins the count and the membership, not the pick.
-        let (by_form_id, index) = lvli_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0002_74ac).unwrap();
+        let (plugin, index) = lvli_index();
+        let models = resolve_npc(&plugin, &index, 0x0002_74ac).unwrap();
         assert_eq!(models.parts.len(), 5); // body x3 + 1 outfit + head
         assert!(matches!(
             models.parts[3].as_str(),
@@ -1060,15 +1049,14 @@ mod tests {
         ));
         // And the pick is stable: the same NPC resolves the same
         // way every time.
-        let again = resolve_npc(&refs, &index, 0x0002_74ac).unwrap();
+        let again = resolve_npc(&plugin, &index, 0x0002_74ac).unwrap();
         assert_eq!(models.parts, again.parts);
     }
 
     #[test]
     fn chance_none_hundred_yields_no_outfit_piece() {
-        let (by_form_id, index) = lvli_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0002_74ad).unwrap();
+        let (plugin, index) = lvli_index();
+        let models = resolve_npc(&plugin, &index, 0x0002_74ad).unwrap();
         assert_eq!(
             models.parts,
             vec![
@@ -1082,9 +1070,8 @@ mod tests {
 
     #[test]
     fn outfit_inherited_from_template() {
-        let (by_form_id, index) = lvli_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0000_3101).unwrap();
+        let (plugin, index) = lvli_index();
+        let models = resolve_npc(&plugin, &index, 0x0000_3101).unwrap();
         assert_eq!(
             models.parts,
             vec![
@@ -1100,9 +1087,8 @@ mod tests {
 
     #[test]
     fn own_doft_beats_template_doft() {
-        let (by_form_id, index) = lvli_index();
-        let refs: HashMap<u32, &Record> = by_form_id.iter().map(|(id, r)| (*id, r)).collect();
-        let models = resolve_npc(&refs, &index, 0x0000_3102).unwrap();
+        let (plugin, index) = lvli_index();
+        let models = resolve_npc(&plugin, &index, 0x0000_3102).unwrap();
         assert_eq!(
             models.parts,
             vec![

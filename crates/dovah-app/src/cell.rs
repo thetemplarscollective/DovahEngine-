@@ -263,7 +263,7 @@ pub fn parse_dalc(data: &[u8]) -> Option<[[u8; 3]; 6]> {
 /// The LGTM's DALC supplies its directional ambient.
 pub fn resolve_cell_lighting(
     cell: &Record,
-    by_form_id: &std::collections::HashMap<u32, &Record>,
+    plugin: &Plugin,
 ) -> Option<CellLighting> {
     let xcll = cell
         .field(b"XCLL")
@@ -287,7 +287,7 @@ pub fn resolve_cell_lighting(
                 None
             }
         })
-        .and_then(|id| by_form_id.get(&id).copied());
+        .and_then(|id| plugin.find(id));
     let mut template = ltmp
         .and_then(|r| r.field(b"DATA"))
         .and_then(|f| parse_cell_lighting(&f.data));
@@ -668,10 +668,10 @@ fn form_id_from_field(record: &Record, field_type: &[u8; 4]) -> Option<u32> {
 /// LTEX `TNAM` -> TXST form ID, TXST `TX00` -> diffuse texture
 /// path (e.g. `Landscape\Dirt02.dds`). Returns `None` when any
 /// link is missing — the bake then skips that layer.
-fn resolve_ltex_diffuse(ltex_id: u32, by_form_id: &HashMap<u32, &Record>) -> Option<String> {
-    let ltex = by_form_id.get(&ltex_id)?;
+fn resolve_ltex_diffuse(ltex_id: u32, plugin: &Plugin) -> Option<String> {
+    let ltex = plugin.find(ltex_id)?;
     let txst_id = form_id_from_field(ltex, b"TNAM")?;
-    let txst = by_form_id.get(&txst_id)?;
+    let txst = plugin.find(txst_id)?;
     let path = txst.field(b"TX00")?.as_str();
     if path.is_empty() {
         return None;
@@ -689,12 +689,12 @@ fn resolve_ltex_diffuse(ltex_id: u32, by_form_id: &HashMap<u32, &Record>) -> Opt
 
 /// Fill in the resolved diffuse paths on a decoded LAND's base
 /// texture and VTXT layers.
-fn resolve_land_textures(land: &mut LandData, by_form_id: &HashMap<u32, &Record>) {
+fn resolve_land_textures(land: &mut LandData, plugin: &Plugin) {
     if let Some(ltex) = land.base_ltex {
-        land.base_diffuse = resolve_ltex_diffuse(ltex, by_form_id);
+        land.base_diffuse = resolve_ltex_diffuse(ltex, plugin);
     }
     for layer in &mut land.layers {
-        layer.diffuse = resolve_ltex_diffuse(layer.ltex, by_form_id);
+        layer.diffuse = resolve_ltex_diffuse(layer.ltex, plugin);
     }
 }
 
@@ -853,8 +853,9 @@ fn is_marker_base(base: &Record) -> bool {
 /// initially-disabled flag, plus its XESP enable-parent chain.
 /// A ref with an enable parent spawns only when the parent is
 /// enabled (XOR the XESP "opposite of parent" flag, bit 0 of
-/// byte 4). The parent is resolved through `by_form_id`, which
-/// holds every record — enable markers live in the persistent
+/// byte 4). The parent is resolved through the plugin's
+/// built-in by-form-ID index (`plugin.find`), which holds
+/// every record — enable markers live in the persistent
 /// cell with no position and never enter the load set, so they
 /// cannot be found among the loaded refs. Chains are walked
 /// with a depth cap (real chains are 1-2 deep; the cap also
@@ -869,7 +870,7 @@ fn is_marker_base(base: &Record) -> bool {
 /// 0xC00). The loader ignored XESP, spawned all three, and one
 /// of them wandered Riverwood naked. The Imperial guards'
 /// parent (0x0001b754) is enabled, so they still spawn.
-fn ref_enabled(record: &Record, by_form_id: &HashMap<u32, &Record>, depth: u8) -> bool {
+fn ref_enabled(record: &Record, plugin: &Plugin, depth: u8) -> bool {
     if record.flags & FLAG_INITIALLY_DISABLED != 0 {
         return false;
     }
@@ -881,10 +882,10 @@ fn ref_enabled(record: &Record, by_form_id: &HashMap<u32, &Record>, depth: u8) -
     }
     let parent_id = u32::from_le_bytes(xesp.data[0..4].try_into().unwrap());
     let opposite = xesp.data[4] & 1 != 0;
-    let Some(parent) = by_form_id.get(&parent_id) else {
+    let Some(parent) = plugin.find(parent_id) else {
         return true;
     };
-    ref_enabled(parent, by_form_id, depth + 1) != opposite
+    ref_enabled(parent, plugin, depth + 1) != opposite
 }
 
 /// Turn placed records into [`PlacedObject`]s, appending to `data`
@@ -892,7 +893,7 @@ fn ref_enabled(record: &Record, by_form_id: &HashMap<u32, &Record>, depth: u8) -
 /// exterior loaders — the filtering rules are the same in both.
 fn append_objects(
     records: &[&Record],
-    by_form_id: &HashMap<u32, &Record>,
+    plugin: &Plugin,
     npc_index: &NpcIndex,
     data: &mut CellData,
 ) {
@@ -902,7 +903,7 @@ fn append_objects(
             data.skipped_other_types += 1;
             continue;
         }
-        if !ref_enabled(r, by_form_id, 0) {
+        if !ref_enabled(r, plugin, 0) {
             data.skipped_disabled += 1;
             continue;
         }
@@ -919,7 +920,7 @@ fn append_objects(
             data.skipped_no_base += 1;
             continue;
         };
-        let Some(base) = by_form_id.get(&base_id) else {
+        let Some(base) = plugin.find(base_id) else {
             data.skipped_no_base += 1;
             continue;
         };
@@ -1019,13 +1020,13 @@ fn append_objects(
         // Creatures resolve to nothing (see `npc_is_creature`) —
         // they are animals, not people in animal suits.
         let actor_models = if is_actor {
-            resolve_npc(by_form_id, npc_index, base_id)
+            resolve_npc(plugin, npc_index, base_id)
                 .map(|m| m.parts)
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
-        let is_creature = is_actor && npc_is_creature(by_form_id, base_id);
+        let is_creature = is_actor && npc_is_creature(plugin, base_id);
         data.objects.push(PlacedObject {
             ref_form_id: r.form_id,
             base_form_id: base_id,
@@ -1053,11 +1054,11 @@ fn append_objects(
 /// on the grid cell the XTEL position falls in.
 fn resolve_xtel_target(
     index: &CellIndex,
-    by_form_id: &HashMap<u32, &Record>,
+    plugin: &Plugin,
     xtel: &XtelTarget,
 ) -> SceneTarget {
     if let Some(parent_id) = index.parent_cell_of(xtel.dest_ref) {
-        if let Some(cell) = by_form_id.get(&parent_id) {
+        if let Some(cell) = plugin.find(parent_id) {
             if cell.type_str() == "CELL" && cell_is_interior(cell) {
                 if let Some(edid) = cell.edid() {
                     return SceneTarget::Interior {
@@ -1075,14 +1076,14 @@ fn resolve_xtel_target(
 
 /// Build the door triggers for a loaded scene from its objects'
 /// XTEL fields.
-fn build_doors(data: &mut CellData, index: &CellIndex, by_form_id: &HashMap<u32, &Record>) {
+fn build_doors(data: &mut CellData, index: &CellIndex, plugin: &Plugin) {
     let mut doors = Vec::new();
     for o in &data.objects {
         if let Some(xtel) = o.xtel {
             doors.push(DoorTrigger {
                 ref_form_id: o.ref_form_id,
                 trigger_pos: o.position,
-                target: resolve_xtel_target(index, by_form_id, &xtel),
+                target: resolve_xtel_target(index, plugin, &xtel),
                 spawn: SpawnPoint::from(xtel),
             });
         }
@@ -1121,15 +1122,11 @@ fn empty_cell_data(
 /// player arrives (`None` = the default viewpoint); it is set when
 /// the load was triggered by walking through a door.
 pub fn load_cell(plugin: &Plugin, edid: &str, spawn: Option<SpawnPoint>) -> Option<CellData> {
-    let mut by_form_id: HashMap<u32, &Record> = HashMap::new();
-    for record in plugin.all_records() {
-        by_form_id.insert(record.form_id, record);
-    }
     let cell = find_cell(plugin, edid)?;
     let interior = cell_is_interior(cell);
     let index = CellIndex::build(plugin);
     let placed = index.children_of(cell.form_id).to_vec();
-    let npc_index = NpcIndex::build(&by_form_id);
+    let npc_index = NpcIndex::build(plugin);
 
     let mut data = empty_cell_data(
         cell.edid().unwrap_or_default(),
@@ -1140,9 +1137,9 @@ pub fn load_cell(plugin: &Plugin, edid: &str, spawn: Option<SpawnPoint>) -> Opti
     // Rendering round 3: the cell's own lighting (XCLL +
     // LGTM) — the ambient + directional the renderer uses
     // instead of the invented global wash.
-    data.lighting = resolve_cell_lighting(cell, &by_form_id);
-    append_objects(&placed, &by_form_id, &npc_index, &mut data);
-    build_doors(&mut data, &index, &by_form_id);
+    data.lighting = resolve_cell_lighting(cell, plugin);
+    append_objects(&placed, plugin, &npc_index, &mut data);
+    build_doors(&mut data, &index, plugin);
     Some(data)
 }
 
@@ -1156,14 +1153,10 @@ pub fn load_exterior(
     center: (i32, i32),
     spawn: Option<SpawnPoint>,
 ) -> Option<CellData> {
-    let mut by_form_id: HashMap<u32, &Record> = HashMap::new();
-    for record in plugin.all_records() {
-        by_form_id.insert(record.form_id, record);
-    }
     let tamriel = TamrielCells::build(plugin)?;
     let center_cell = tamriel.get(center)?;
     let index = CellIndex::build(plugin);
-    let npc_index = NpcIndex::build(&by_form_id);
+    let npc_index = NpcIndex::build(plugin);
 
     let mut data = empty_cell_data(
         format!("Riverwood ({}, {})", center.0, center.1),
@@ -1181,18 +1174,18 @@ pub fn load_exterior(
             let children = index.children_of(cell.form_id);
             if let Some(land) = children.iter().find(|r| r.type_str() == "LAND") {
                 if let Some(mut decoded) = decode_land(land, (gx, gy)) {
-                    resolve_land_textures(&mut decoded, &by_form_id);
+                    resolve_land_textures(&mut decoded, plugin);
                     data.lands.push(decoded);
                 }
             }
-            append_objects(children, &by_form_id, &npc_index, &mut data);
+            append_objects(children, plugin, &npc_index, &mut data);
         }
     }
     // Water: one surface per cell whose terrain dips below its
     // resolved level (XCLW/XCWT, else the Tamriel DNAM/NAM2
     // defaults). Resolved after the LAND loop so the height
     // check reads the decoded terrain.
-    data.waters = resolve_waters(&tamriel, &data.lands, &by_form_id, center);
+    data.waters = resolve_waters(&tamriel, &data.lands, plugin, center);
 
     // Persistent refs: filed under Tamriel's persistent cell
     // (form 0x00000d74), positioned all over the world. Keep the
@@ -1220,8 +1213,8 @@ pub fn load_exterior(
             }
         })
         .collect();
-    append_objects(&in_block, &by_form_id, &npc_index, &mut data);
-    build_doors(&mut data, &index, &by_form_id);
+    append_objects(&in_block, plugin, &npc_index, &mut data);
+    build_doors(&mut data, &index, plugin);
     Some(data)
 }
 
@@ -1238,11 +1231,11 @@ pub fn load_exterior(
 fn resolve_waters(
     tamriel: &TamrielCells,
     lands: &[LandData],
-    by_form_id: &HashMap<u32, &Record>,
+    plugin: &Plugin,
     center: (i32, i32),
 ) -> Vec<WaterSurface> {
-    let (default_level, default_type) = by_form_id
-        .get(&TAMRIEL_WRLD)
+    let (default_level, default_type) = plugin
+        .find(TAMRIEL_WRLD)
         .map(|w| parse_wrld_water(w))
         .unwrap_or((None, None));
     let mut waters = Vec::new();
@@ -1258,7 +1251,7 @@ fn resolve_waters(
             let Some(watr_id) = xcwt.or(default_type) else {
                 continue;
             };
-            let Some(watr_rec) = by_form_id.get(&watr_id) else {
+            let Some(watr_rec) = plugin.find(watr_id) else {
                 continue;
             };
             let Some(watr) = parse_watr(watr_rec) else {
@@ -1349,6 +1342,24 @@ mod tests {
             version: 44,
             fields,
         }
+    }
+
+    /// A test Plugin from a flat record list: one Top group
+    /// holding them all. The helpers resolve through the
+    /// plugin's built-in by-form-ID index (death #13 fix), so
+    /// fixtures build a real Plugin instead of a throwaway
+    /// HashMap. The group label is inert here — the index only
+    /// reads labels on world/cell-children groups.
+    fn plugin_from_records(records: Vec<Record>) -> Plugin {
+        use dovah_esm::GroupChild;
+        Plugin::from_parts(
+            record(0, b"TES4", vec![]),
+            vec![Group {
+                label: *b"REFR",
+                group_type: GroupType::Top,
+                children: records.into_iter().map(GroupChild::Record).collect(),
+            }],
+        )
     }
 
     #[test]
@@ -1516,9 +1527,8 @@ mod tests {
             b"LGTM",
             vec![Field { field_type: *b"DATA", data: tmpl }],
         );
-        let mut by_form_id = std::collections::HashMap::new();
-        by_form_id.insert(0x42u32, &lgtm);
-        let l = resolve_cell_lighting(&cell, &by_form_id).unwrap();
+        let plugin = plugin_from_records(vec![lgtm]);
+        let l = resolve_cell_lighting(&cell, &plugin).unwrap();
         // Inherit bits set: template wins.
         assert_eq!(l.ambient, [45, 48, 48]);
         assert_eq!(l.directional, [65, 70, 80]);
@@ -1527,7 +1537,7 @@ mod tests {
         assert_eq!(l.directional_rot_z, 150);
         // No LTMP and no XCLL: None.
         let bare = record(0x1, b"CELL", vec![]);
-        assert!(resolve_cell_lighting(&bare, &by_form_id).is_none());
+        assert!(resolve_cell_lighting(&bare, &plugin).is_none());
     }
 
     #[test]
@@ -1643,13 +1653,12 @@ mod tests {
                 },
             ],
         };
-        let mut by_form_id: HashMap<u32, &Record> = HashMap::new();
-        by_form_id.insert(base.form_id, &base);
-        let npc_index = NpcIndex::build(&by_form_id);
+        let plugin = plugin_from_records(vec![base]);
+        let npc_index = NpcIndex::build(&plugin);
 
         // Interior: the ref survives with its light attached.
         let mut interior = empty_cell_data("Inn".to_string(), 0x133c6, true, None);
-        append_objects(&[&refr], &by_form_id, &npc_index, &mut interior);
+        append_objects(&[&refr], &plugin, &npc_index, &mut interior);
         assert_eq!(interior.objects.len(), 1);
         assert_eq!(interior.skipped_no_model, 0);
         let light = interior.objects[0].light.expect("light parsed");
@@ -1662,7 +1671,7 @@ mod tests {
         // LIGH refs in the Riverwood 3x3 being dropped by this
         // filter, which is why the exterior reported 0 lights.
         let mut exterior = empty_cell_data("Tamriel".to_string(), 0x3c, false, None);
-        append_objects(&[&refr], &by_form_id, &npc_index, &mut exterior);
+        append_objects(&[&refr], &plugin, &npc_index, &mut exterior);
         assert_eq!(exterior.objects.len(), 1);
         assert_eq!(exterior.skipped_no_model, 0);
         let light = exterior.objects[0].light.expect("light parsed");
@@ -1698,35 +1707,40 @@ mod tests {
         }
         let disabled_parent = xesp_record(0x1b753, FLAG_INITIALLY_DISABLED, None);
         let enabled_parent = xesp_record(0x1b754, 0, None);
-        let mut by_form_id: HashMap<u32, &Record> = HashMap::new();
-        by_form_id.insert(disabled_parent.form_id, &disabled_parent);
-        by_form_id.insert(enabled_parent.form_id, &enabled_parent);
-
         // Stormcloak guard: disabled parent, no opposite flag.
         let stormcloak = xesp_record(0x1b74f, 0, Some((0x1b753, 0)));
-        assert!(!ref_enabled(&stormcloak, &by_form_id, 0));
         // Imperial guard: enabled parent.
         let imperial = xesp_record(0x1b743, 0, Some((0x1b754, 0)));
-        assert!(ref_enabled(&imperial, &by_form_id, 0));
         // Opposite flag: disabled parent + opposite = enabled.
         let flipped = xesp_record(0x1b750, 0, Some((0x1b753, 1)));
-        assert!(ref_enabled(&flipped, &by_form_id, 0));
         // Opposite flag: enabled parent + opposite = disabled.
         let flipped2 = xesp_record(0x1b751, 0, Some((0x1b754, 1)));
-        assert!(!ref_enabled(&flipped2, &by_form_id, 0));
         // Missing parent (DLC record we do not load): enabled.
         let orphan = xesp_record(0x1b752, 0, Some((0xdeadbeef, 0)));
-        assert!(ref_enabled(&orphan, &by_form_id, 0));
         // No XESP at all: the flag alone decides.
         let plain = xesp_record(0x1b755, 0, None);
-        assert!(ref_enabled(&plain, &by_form_id, 0));
         let plain_disabled = xesp_record(0x1b756, FLAG_INITIALLY_DISABLED, None);
-        assert!(!ref_enabled(&plain_disabled, &by_form_id, 0));
         // Chain: a child of the Stormcloak guard inherits the
         // disabled state through two levels.
         let grandchild = xesp_record(0x1b757, 0, Some((0x1b74f, 0)));
-        by_form_id.insert(stormcloak.form_id, &stormcloak);
-        assert!(!ref_enabled(&grandchild, &by_form_id, 0));
+        // The plugin holds clones of every record the chain walk
+        // may resolve: the two parents and the stormcloak (the
+        // grandchild's parent). The other refs are only ever
+        // passed directly, never looked up.
+        let plugin = plugin_from_records(vec![
+            disabled_parent.clone(),
+            enabled_parent.clone(),
+            stormcloak.clone(),
+        ]);
+
+        assert!(!ref_enabled(&stormcloak, &plugin, 0));
+        assert!(ref_enabled(&imperial, &plugin, 0));
+        assert!(ref_enabled(&flipped, &plugin, 0));
+        assert!(!ref_enabled(&flipped2, &plugin, 0));
+        assert!(ref_enabled(&orphan, &plugin, 0));
+        assert!(ref_enabled(&plain, &plugin, 0));
+        assert!(!ref_enabled(&plain_disabled, &plugin, 0));
+        assert!(!ref_enabled(&grandchild, &plugin, 0));
     }
 
     #[test]
@@ -1893,10 +1907,6 @@ mod tests {
             ],
         );
         let index = CellIndex::build(&plugin);
-        let mut by_form_id: HashMap<u32, &Record> = HashMap::new();
-        for r in plugin.all_records() {
-            by_form_id.insert(r.form_id, r);
-        }
 
         // The exterior door's XTEL points at the interior door
         // ref, whose parent cell is the inn → Interior target.
@@ -1906,7 +1916,7 @@ mod tests {
             rot: [0.0, 0.0, -0.008],
         };
         assert_eq!(
-            resolve_xtel_target(&index, &by_form_id, &out_xtel),
+            resolve_xtel_target(&index, &plugin, &out_xtel),
             SceneTarget::Interior {
                 form_id: 0x000133c6,
                 edid: "RiverwoodSleepingGiantInn".to_string()
@@ -1921,7 +1931,7 @@ mod tests {
             rot: [0.0, 0.0, -0.842],
         };
         assert_eq!(
-            resolve_xtel_target(&index, &by_form_id, &in_xtel),
+            resolve_xtel_target(&index, &plugin, &in_xtel),
             SceneTarget::Exterior { grid: (5, -11) }
         );
     }

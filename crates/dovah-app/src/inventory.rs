@@ -932,7 +932,7 @@ impl ItemCatalog {
         // its entries can be leveled lists (the player's default
         // outfit, ArmorIronAllOutfit, points at ArmorIronSetAll),
         // and the LVLI map does not exist until the loop runs.
-        let npc_index = npc::NpcIndex::build(&by_form_id);
+        let npc_index = npc::NpcIndex::build(plugin);
         let player_body = npc::body_parts(&npc_index, player_race, player_female);
         let player_head = if player_female {
             "Actors\\Character\\Character Assets\\FemaleHead.nif".to_string()
@@ -1023,7 +1023,7 @@ impl ItemCatalog {
                         // whichever ground model the record has.
                         if def.kind == ItemKind::Armor {
                             def.worn_model = npc::armor_model(
-                                &by_form_id,
+                                plugin,
                                 record.form_id,
                                 player_race,
                                 player_female,
