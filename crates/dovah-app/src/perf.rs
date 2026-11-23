@@ -619,6 +619,45 @@ pub fn log_phase_time(
 /// leaving a stale `Some` that would otherwise misattribute
 /// the next InGame entry's first update to the finish
 /// segment.
+/// P2 feature probe (2026-11-23): one-shot log of the GPU's
+/// texture-compression feature bits — the decisive answer to
+/// whether native BC uploads are possible on this device.
+/// Adapter features = what the driver offers; device features
+/// = what Bevy enabled (Functionality priority requests all
+/// adapter features, so the two should agree; a disagreement
+/// would mean Bevy declined a bit the driver offers). Fires
+/// once when both resources exist; never fires in headless
+/// runs where the render world never initialises. Not
+/// Android-gated: the desktop (lavapipe) line is the control
+/// proving the probe itself works.
+pub fn log_gpu_features_once(
+    mut fired: Local<bool>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapter>>,
+    device: Option<Res<bevy::render::renderer::RenderDevice>>,
+) {
+    if *fired {
+        return;
+    }
+    let (Some(adapter), Some(device)) = (adapter, device) else {
+        return;
+    };
+    *fired = true;
+    let af = adapter.features();
+    let df = device.features();
+    let bc = bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_BC;
+    let astc = bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_ASTC;
+    let etc2 = bevy::render::render_resource::WgpuFeatures::TEXTURE_COMPRESSION_ETC2;
+    crate::startup_log::log(&format!(
+        "gpu: adapter_features bc={} astc={} etc2={} | device_features bc={} astc={} etc2={}",
+        af.contains(bc),
+        af.contains(astc),
+        af.contains(etc2),
+        df.contains(bc),
+        df.contains(astc),
+        df.contains(etc2),
+    ));
+}
+
 pub fn reset_phase_mailbox(
     mailbox: Res<RenderPhaseMailbox>,
     mut stats: ResMut<PhaseStats>,

@@ -1657,6 +1657,12 @@ fn build_windowed_app(
     // when no request was queued).
     #[cfg(target_os = "android")]
     app.add_systems(Update, android::log_refresh_rate_after_request);
+    // P2 feature probe (2026-11-23): one-shot log of the GPU's
+    // texture-compression bits (adapter + device) — the
+    // decisive answer to whether native BC uploads are
+    // possible on this device. Not Android-gated: the
+    // desktop line is the control proving the probe works.
+    app.add_systems(Update, crate::perf::log_gpu_features_once);
     app.add_systems(Startup, spawn_loading_screen)
         .add_systems(Update, poll_load.run_if(in_state(AppState::Loading)))
         // v0.2.2: first-frame marker — logs on ticks 1 and 2.
