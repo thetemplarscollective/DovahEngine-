@@ -3004,14 +3004,19 @@ mod tests {
         assert_eq!(cam_query.iter(app.world()).count(), 1);
     }
 
-    /// Phase 2: the scene-boundary eviction hook is WIRED —
+    /// Phase 2 + P3 part 2: BOTH eviction passes are WIRED —
     /// `begin_spawning` evicts the pre-populated cache down to
-    /// budget when the build starts, and never evicts an
-    /// in-flight key. The fake cell has one object with a
-    /// missing NIF, so the build loads no textures of its own:
-    /// the only cache activity is the hook.
+    /// budget when the build starts, and the Finish hook evicts
+    /// entries the build never touched. The fake cell has one
+    /// object with a missing NIF, so the build loads no
+    /// textures of its own: A goes to the boundary pass (LRU,
+    /// over budget) and B goes to the second pass (untouched
+    /// during the build — referenced by nothing live), while D
+    /// stays in flight through both. The attribution is exact:
+    /// after A leaves, the cache is under budget, so only the
+    /// Finish pass could have removed B.
     #[test]
-    fn boundary_hook_evicts_at_spawning_start() {
+    fn boundary_hook_and_second_pass_evict_in_one_build() {
         let (_tx, rx) = std::sync::mpsc::channel::<Result<LoadResult, String>>();
         let mut app = App::new();
         insert_shared_resources(&mut app);
@@ -3029,8 +3034,10 @@ mod tests {
         }
         // Pre-populate the cache OVER budget before the build:
         // two Ready entries (100 MiB each) against a 150 MiB
-        // budget, plus one InFlight key. The hook (OnEnter
-        // Spawning) must evict A (LRU) and keep B + D.
+        // budget, plus one InFlight key. The boundary hook
+        // (OnEnter Spawning) must evict A (LRU) and keep B + D;
+        // the Finish hook must then evict B (untouched — the
+        // fake cell binds no textures) and keep D in flight.
         let mib = 1024 * 1024;
         let mut cache = texdecode::TextureCache::new(150 * mib);
         let a = texdecode::TextureKey::normal("textures\\bogus\\a.dds");
@@ -3113,17 +3120,21 @@ mod tests {
             AppState::InGame,
             "the build did not finish within 30 frames"
         );
-        // The hook fired at begin_spawning: A evicted (LRU),
-        // B kept, D still in flight.
+        // Both passes fired: A evicted at the boundary (LRU,
+        // over budget), B evicted at Finish (untouched during
+        // the build — the fake cell binds no textures, so B is
+        // referenced by nothing live), D still in flight
+        // (never a victim of either pass).
         let mut cache = app.world_mut().resource_mut::<texdecode::TextureCache>();
-        assert_eq!(cache.stats().evictions, 1, "the hook evicted once");
+        assert_eq!(
+            cache.stats().evictions,
+            2,
+            "one boundary eviction + one second-pass eviction"
+        );
         assert!(cache.get(&a).is_none(), "A evicted at the boundary");
         assert!(
-            matches!(
-                cache.get(&b),
-                Some(texdecode::TextureState::Ready(..))
-            ),
-            "B survives under budget"
+            cache.get(&b).is_none(),
+            "B evicted at Finish (untouched by the new scene)"
         );
         assert!(
             matches!(
