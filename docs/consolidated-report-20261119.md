@@ -5373,3 +5373,74 @@ index-rebuild burst per transition, but death #14 died in
 Dressing after the worker finished — the total build
 footprint is the deeper problem, and the research round's
 P1 drop-at-fire design is the next step for that.
+
+## §71 — v0.4.27 RUN #1 (pmag) ANALYSED + CORRECTION: hxwn WAS DEATH #15 (2026-11-22 ~21:52 EST)
+
+**CORRECTION — death tally 14 → 15.** §65 said hxwn ended
+with Dylan closing it himself ("This none crashed"). That
+was based on his word and is WRONG. pmag's exit-info block
+proves it: record [2] LOW_MEMORY, rss 497,456 kB, ts
+1795397785719 (~20:36:25 EST) — hxwn's log ends at
++139.678 s with NO close/shutdown line, and its last
+sampled RSS (496 MB) matches the kernel's kill RSS (497
+MB) almost exactly. **hxwn was silently killed by the
+system for low memory — death #15, LMKD-confirmed.**
+Record [1] (USER_REQUESTED, rss 0, 7 s later, pid 20677)
+is a quick relaunch-and-remove. An LMKD kill shows no
+crash dialog — the app just vanishes — which is why Dylan
+read it as "none crashed". Jarvis owns the §65 misread:
+his word was taken over the log's abrupt ending.
+
+**pmag (415 lines, v0.4.27, commit 45d6024):** route inn
+(build done +30.522 s warm, fps 14.3–15.7) → exterior
+(5,-11) via front door 0x00013419 (+58.751 s, build done
++77.328 s, 18.6 s door-to-playable) → Sven's house via
+door 0x0001cbb0 (+102.746 s) → **log ends +106.920 s
+mid-spawn** (Sven's Objects phase, ~3.5 s in; Sven #1/143
++ Hilde #14/143 logged). **pmag's exit is UNKNOWN** —
+bx1c's log is too short to include the exit-info block
+(it ends at +1.076 s, before the ~+2.1 s print), and the
+next run's log will carry pmag's record. No PANIC/error
+in either log. Memory at the end: RSS 564 MB, swap
+1,685 MB, sys avail 1,270 MB — an LMKD kill is possible
+but NOT proven (hxwn died at sys avail 1,248 MB / swap
+1,918 MB). **Sven's EXIT is still untested on v0.4.27**
+(pmag never got inside the house) — the repeated-
+completions requirement stands.
+
+**Index-reuse fix — WORKING AS DESIGNED:** "load: indexes
+start/done" appears EXACTLY ONCE (+16.823/+17.812 s,
+0.99 s), never rebuilt on transitions. Exterior worker:
+start +58.787 s → done +58.851 s (64 ms). Sven's worker:
+start +102.806 s → done +103.343 s (0.5 s).
+
+**Exterior FPS (pmag):** 18.5 → 21.2 → 21.2 fps at entry
+(windows 6–8), collapsing to 9.3 → 8.8 fps within ~20 s
+(windows 9–10). Both phases double: update 38–40 → 97–
+100 ms (logic 25–28 → 69–74, finish 12–13 → 26–28),
+render 46–51 → 98–105 ms (rest 42–47 → 91–97). Ruffle
+16 → 38–41 ms (same HUD — thrash amplification). Swap
+1,704 → 1,771 MB, major faults 74,484 → 110,614 across
+the gameplay. **The P5 verdict holds on v0.4.27: thrash
+dominant.** Exterior build: objects wall 9,006 ms
+(gap 3,087 ms — still there), Dressing ~9 s, bake load
+8,313 ms / blend 0 ms (warm), extract+hash 11,883 ms
+(still the wall), disk cache 197/197 hits, BCn 0 ms.
+Second eviction fired again (196 entries / 1,272 MB —
+same scene, same numbers). Thermal peaked 99.6 C during
+the exterior spawn. The repeated "spawn object #1/143
+Sven model" lines are NORMAL chunked-spawn per-frame
+logging (the exterior spawn shows the same pattern —
+#1 logged 4×), not a stall.
+
+**bx1c (20 lines):** v0.4.27 starting cleanly — config
+confirmed (4096/4x/persistent on/8192/no_shadows off),
+disk cache 495 entries / 4,026 MB, parse worker spawned
+at +1.075 s. **Display STILL 60 Hz max, no 120 Hz mode**
+— power saving / Motion smoothness still gating. bx1c's
+fate unknown (copied ~1 s after launch, or ended at +1 s).
+
+**pmag exit-info [0]:** USER_REQUESTED, rss 3,922,020 kB
+(~21:49:16 EST) — the run before pmag, Dylan closed it;
+the highest USER_REQUESTED kernel RSS yet (3.92 GB vs
+g9rs's 3.67 GB). Its log is gone (rotated out).
