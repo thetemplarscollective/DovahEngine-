@@ -4773,3 +4773,70 @@ build-done cache drop (P3 part 2), and tonemapping gpu
 (encoder-level timestamps). Same route; install over
 v0.4.25; cfg updated to 8192 MB disk budget; copy the log
 before relaunching.
+
+## §61 — GAMING HUB INVESTIGATION: MANIFEST CORRECT, SAMSUNG DETECTION IS STORE-BASED (2026-11-22 ~19:51 EST)
+
+**HEADLINE: Dylan reports DovahEngine is still not
+recognized by Samsung Gaming Hub. Jarvis verified the
+manifest is CORRECT — both flags are on the `<application>`
+element in the v0.4.26 APK. The blocker is Samsung's
+detection, which keys on store registration and install
+source, NOT the manifest. No manifest correction exists;
+no new APK is needed (v0.4.26 already carries the flags).
+Manual add is Samsung's documented path.**
+
+**Manifest verification (v0.4.26 APK, aapt dump xmltree —
+CONFIRMED):** `E: application` carries
+`android:isGame(0x010103f4)=0xffffffff` (true) and
+`android:appCategory(0x01010545)=0x0` (CATEGORY_GAME),
+with the correct framework attribute IDs, on the
+`<application>` element — exactly where they belong. Also
+present: MAIN/LAUNCHER intent-filter on NativeActivity.
+**There is NO Gradle merge step in our pipeline** — cargo-
+apk/ndk-build generates the manifest directly from
+Cargo.toml metadata and aapt packages it, so the APK's
+manifest IS the final manifest; nothing can be lost in a
+merge. Items 1–2 of Dylan's order are CLOSED.
+
+**Samsung detection (researched, not assumed):**
+- Samsung's own docs: Game Launcher/Gaming Hub "collects
+  games downloaded from Play Store and Galaxy Store";
+  "game icons may not appear if the game was downloaded
+  from an unauthorized app store." Community reports
+  confirm: "Games not downloaded from the Google Play
+  store are not added to the Gaming Hub."
+- Samsung's own StackOverflow answer (via a developer
+  gist): "this categorization is done based on the
+  application category registered on the app stores. If
+  the app (package id) is registered or enlisted as a
+  game in any store, it's recognized and categorized as a
+  game." Samsung runs a package-ID-based detection system
+  (server-side) with manual overrides via Developer
+  Support (support@samsungdevelopers.com).
+- The three signals (dmgforge guide): manifest category
+  (we have it), the installer's category hint via
+  setApplicationCategoryHint (only a store supplies this
+  — a sideloaded APK has no store behind it), and the
+  maker's own list (Samsung: Play/Galaxy Store only).
+  "A build you install yourself may not qualify."
+- `android:isGame` is deprecated since API 26;
+  appCategory is the current signal. We set both.
+
+**What this means:** the manifest is done — everything an
+APK can declare is declared. Auto-detection needs store
+provenance (a Play Store or Galaxy Store listing for
+com.dovahengine.inntest) or Samsung's manual override.
+Neither is a manifest tweak. The installed-version branch
+is still open: if Dylan's phone runs v0.4.24 or earlier,
+the flags aren't on the phone at all — he was asked to
+check Settings → Apps → Dovahengine Inn Test → version.
+
+**Manual add (Samsung's documented path, given to Dylan):**
+Gaming Hub → Expand icon in My Games → More options (three
+dots) → Add games → select Dovahengine Inn Test. Caveat
+from community reports: manually added sideloaded games
+sometimes still don't trigger Game Booster features (USB
+PD bypass, game optimization) — manual add puts it in the
+hub; full game-feature treatment may still need store
+provenance. Secondary option: Game Plugins → Game Booster
+Plus scan (2021-era workaround; may not exist on One UI 8).
