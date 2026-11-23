@@ -5663,3 +5663,114 @@ B4's benefit can be claimed. A7's `gfx` segment
 (Samsung's stat keys unconfirmed). B5's candidate count
 after a 5+ min stay (predicted 0). B4's 0 re-decodes on
 re-visit routes.
+
+## §76 — P4 VERIFIED: §72 MECHANISM REFUTED, TRUE CAUSE FOUND + FIXED (2026-11-23 ~00:48 EST)
+
+**Ultron DONE. P4 complete + Jarvis-verified. HEAD
+173bf90 (after Jarvis's P2 probe commit).**
+
+**CORRECTION — §72's mechanism is REFUTED, and Jarvis
+owns the misread.** The "mixed winding cancels normals"
+explanation was wrong: authored winding is fully
+consistent (edge-consistency 1.00 on both heads). The
+winding_out values (0.49–0.53 face-front) that §72 read
+as "half the triangles wound inward" were MEAN DOTS of
+the converted normals — dragged toward zero by the
+majority-zeroed vertices — not fractions of outward
+triangles. **The TRUE cause, proven by exact simulation
+of Bevy 0.20.1's algorithm and confirmed by Jarvis in
+the Bevy source: `compute_smooth_normals` gates each
+corner weight on `length_squared * length_squared >
+f32::EPSILON`** (bevy_mesh-0.20.1/src/mesh.rs:1825–1842)
+— a scale-dependent test (length^4). At metre scale it
+zeroes 570/898 (63%) of Embry's skin vertices and
+676/996 (68%) of Delphine's. Zero normal ⇒ N·L = 0 ⇒
+black mask. (Edges need ≳1.05 cm each to pass the gate;
+a detailed face mesh is mostly sub-centimetre
+triangles.)
+
+**(A) REFUTED** (commit `efe9186`): FaceGen dynamic
+records are 16 bytes (position + 1 float) on all 21,132
+BSDynamicTriShape blocks in Skyrim SE; the skin's
+vdesc lacks the normal bit and the tail float is all
+zero. True normals cannot be parsed — fell through to
+(B)+(C).
+
+**(B)+(C) IMPLEMENTED** (commit `8022419`, convert.rs
+only, +518/−1): (B) `repair_triangle_winding` —
+edge-BFS orientation + a vote per component (own
+centroid when ≥4 tris, else mesh centroid). Flips 0
+tris on the main components; flips 34 of Delphine's 37
+components (inward nose-tip singles). (C) `repair_zero_
+normals` — zero-normal vertices get the area-weighted
+average of adjacent face normals (no EPS gate). This
+is the face fix — repairs 570 verts on Embry, 676 on
+Delphine.
+
+**Validation — ALL JARVIS-RE-VERIFIED:**
+- Probe v4.5.1, both heads (face-feature-postfix2-
+  20261122.log): cheeks 0.02–0.05 → **0.53–0.59**
+  (Embry L 0.57 / R 0.59, Delphine L 0.57 / R 0.53;
+  nose/mid 0.52/0.64; forehead 0.65/0.63) — all four
+  clear the 0.4 threshold with margin. conv_nrm_out
+  0.14–0.17 → **0.56/0.57**. Every number reproduced
+  the sim prediction exactly.
+- **Threshold recalibration ACCEPTED:** conv_nrm_out
+  ≥ 0.6 is above the geometric ceiling — perfect
+  ungated smooth normals give ~0.57 probe-equivalent
+  (concave regions legitimately point away from
+  radial). Recalibrated to ~0.5 (sim) / ~0.55
+  (probe). The achieved 0.56/0.57 meets it. Ultron
+  did NOT hack the code to chase 0.6.
+- Screenshot comparison: **Jarvis read both
+  before/after PNGs directly — Delphine's face goes
+  from a pure black mask (sharp boundary at the brow)
+  to fully lit skin with visible eyes/nose/mouth; the
+  rest of the frame is identical.** Jarvis's own
+  tight-face-box measurement: Delphine mean R 45.1 →
+  109.7, dark share 69.3% → 10.1%; Embry R 72.4 →
+  95.6, dark 44.6% → 11.9%. (Ultron's tighter-box
+  numbers differ in the exact figures — R 25.0→123.1,
+  dark 61.7%→3.9% — same conclusion. Note: the
+  p4-face-diff.py centre-40% measurement is the WRONG
+  region for this medium-shot framing — the face is
+  ~3% of that box — which is why Jarvis's re-run of
+  it showed only +2.3 R; the tight-box + visual
+  confirmation are the verdict.)
+- **Suite (Jarvis re-run on the final tree, P1+P4+P2
+  probe): 478/0/1, ZERO warnings**
+  (jarvis-v0428-suite-20261123.log). Both launch-gate
+  tests green individually
+  (jarvis-v0428-launch-gate-20261123.log). 28/28
+  convert tests incl. 8 P4 tests.
+- File boundaries honoured: 8022419 touches ONLY
+  convert.rs; lib.rs/scene.rs/Cargo untouched by
+  Ultron. Handoff: docs/p4-implementation-ultron-
+  handoff-draft.md (14 KB).
+
+**P2 FEATURE PROBE (Jarvis, commit `173bf90`):**
+`log_gpu_features_once` (perf.rs, registered in
+lib.rs) — one-shot log of `gpu: adapter_features bc=?
+astc=? etc2=? | device_features bc=? astc=? etc2=?`
+once both render resources exist. Adapter = what the
+driver offers; device = what Bevy enabled. Verified
+API paths before writing: `RenderAdapter` derefs to
+wgpu `Adapter` (`features()` at wgpu adapter.rs:159);
+`RenderDevice::features()` at bevy_render
+render_device.rs:41; flags via
+`bevy_render::render_resource::WgpuFeatures`
+(TEXTURE_COMPRESSION_BC/ASTC/ETC2 confirmed in
+wgpu-types 30). Not Android-gated (desktop lavapipe
+line is the control).
+
+**Still owed:** the PHONE verdict on the faces
+(desktop proof only — Dylan's playtest decides). The
+Embry wedge is still unidentified. The
+`compute_area_weighted_normals` root-cause switch
+(Bevy HAS an ungated area-weighted variant — no EPS
+gate in its path) is a follow-up decision, not taken
+here: the repair targets only zero normals, leaving
+the working path untouched. VM replacement (boot
+~05:09 UTC) SIGTERM-killed Ultron's first probe-build
+at ~27 min; lavapipe wiped + restored (mesa 25.2.8,
+cogentco fix re-applied); all work survived.
