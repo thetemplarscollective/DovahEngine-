@@ -4419,3 +4419,65 @@ Sven's during this run.
 
 **Open question for Dylan:** did the Sven's exit finish
 loading after the log copy, or did the run die there?
+
+## §55 — DEATH #13 CONFIRMED (Sven's exit crash) + DYLAN'S DEVELOPMENT ORDER (2026-11-22 ~19:06 EST)
+
+**HEADLINE: Dylan corrected the record — DovahEngine DID
+crash on the Sven's-house exit; it did NOT finish loading
+Riverwood. Death tally 12 → 13. The zfty log's end
+(+220.537 s, "transition phase: worker start (Riverwood
+(5, -12))") is a CONFIRMED user-observed crash, not an
+incomplete log. Highest-priority stability investigation.**
+
+**The crash, from the log:** the transition fired correctly
+(door 0x0001cbaf → Exterior (5, -12)); autosave wrote;
+despawn started (222 entities queued); then the worker
+phase began and the log STOPS — no panic, no error, no
+worker output, no scene-build line. Memory at the crash:
+RSS 506 MB (peak 2078 MB), swap 1736 MB, sys avail 972 MB
+(the run's lowest), major faults 550k, thermal 68.8 C.
+The run's own fate is NOT in this log — the next launch's
+ApplicationExitInfo names the killer (LMKD vs native crash
+vs other). Dylan has been asked to relaunch and send that
+log. Church (03) is investigating (read-only first): the
+code path between worker start and first worker output,
+the memory state vs the confirmed LMKD deaths, the P3
+overlap at worker start, and the exit-info decision
+procedure. Dylan's explicit order: do NOT assume the disk
+cache caused it.
+
+**Dylan's development order (2026-11-22 ~19:06 EST):**
+1. Persistent disk cache budget 4096 → 8192 MB (phone
+   passes the safety checks; guard floor 51.2 GB, 93 GB
+   free, 41.8 GB headroom — 8 GB fits). Runtime RAM/GPU
+   texture cache budget UNCHANGED. Config change only —
+   the delivered dovahengine.cfg is updated; Dylan changes
+   the one line in his Downloads copy. No rebuild.
+2. Memory + FPS degradation = HIGHEST priority (after the
+   crash): investigate the actual cause, do not assume
+   swap; instrument pressure, swap-in/out, PSI, GPU
+   allocations, texture residency, transitions, frame
+   timings. No asset removal. Attention to memory retained
+   across transitions.
+3. Rendering: run the no-shadows A/B (Dylan's phone test);
+   investigate the GPU timestamp 0.0 (EDI, running);
+   separate CPU/GPU bottlenecks with reliable
+   measurements; no speculative rendering changes.
+4. 120 Hz: implement display-mode negotiation (Ultron,
+   running); verify rate + presented FPS independently;
+   no 120 FPS claim until measured.
+5. Sven's exit: transition-phase instrumentation + exit
+   info; reproduce; determine crash/stall/LMKD/log. Now
+   answered in part: CONFIRMED crash. The exit must
+   complete REPEATED phone tests before verified.
+6. Visual correctness continues: black faces (Hilde),
+   fire glow without flames, water.
+7. Verification retests: Delphine dialogue + repeat-click
+   fix, green block, upper Trader door. Combat + forge
+   still HALTED.
+Build rules: isolated changes, targeted tests before
+building, clear report (measured results, confirmed
+causes, fixes, unresolved issues), confirmed vs
+experimental distinguished, NO fidelity sacrifice, stability
++ frame pacing over headline FPS. Next APK only after the
+relevant checks pass.
