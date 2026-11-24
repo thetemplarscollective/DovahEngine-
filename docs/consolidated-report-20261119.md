@@ -7120,3 +7120,53 @@ retained as-is. The Step 0 scope document
 (dovahengine-step0-scope-20261124.md) is the companion deliverable
 for this round. No build is authorized — Step 0 awaits the owner's
 explicit authorization.
+
+## §96. GPT accepts the Step 0 scope — two binding clarifications
+(2026-11-24 ~05:56 EST)
+
+GPT reviewed the Step 0 Implementation Scope and Status Report v3.
+The Step 0 scope is ACCEPTED as the implementation specification,
+with two clarifications. Everything else remains as specified. The
+planning phase is closed. No more research documents or design
+revisions unless testing reveals a genuine contradiction — so NO
+scope v2 is issued. The scope document v1
+(dovahengine-step0-scope-20261124.md) PLUS the two clarifications in
+this section together form the accepted specification. Any
+implementer must read this section alongside the scope doc.
+
+**CLARIFICATION 1 — M-2 stays observation-only.** Do NOT implement
+B1 reservation or fallback behavior simply to generate telemetry.
+The checklist's M-2 definition lists "reservations, channel bytes,
+fallback count, decode latency distribution" — but the reservation
+and fallback fields are B1 concepts (the worst-case byte reservation
+R and the fallback formula), and B1 is NOT implemented. M-2 therefore
+measures only what exists: decode jobs in flight (count + keys, via
+the per-worker state struct), the decode-result channel's queued
+bytes, and the decode latency distribution. The reservation and
+fallback fields are reported as UNAVAILABLE (B1 not implemented) —
+never synthesized by implementing B1. Estimated values are labeled
+honestly as estimates; unavailable fields are reported as
+unavailable. This corrects the scope doc's M-2 wording ("their
+reserved bytes... the fallback count"), which is superseded by this
+clarification.
+
+**CLARIFICATION 2 — M-7 must distinguish three levels.** The delayed
+image-release observation must report separately, and never conflate:
+(a) BEVY ASSET REMOVAL — the asset leaves the main-world
+Assets<Image> store (observable via the asset count + the specific
+identities no longer in the store); (b) RENDER-WORLD RESOURCE
+RELEASE — the render world's RenderAssets drops the GPU texture
+(observable via the render-world asset count where available; any
+inference from timing is labeled as an inference); (c) ACTUAL GPU
+MEMORY RECLAMATION — the driver freeing the VRAM. (c) is NOT
+observable on this phone (no GPU-memory instrument exists — the JNI
+read is silent) and is reported as UNMEASURED. Never claim physical
+GPU memory has been freed without evidence. The three levels are
+separate facts; a release at (a) does not imply (b), and (b) does not
+imply (c).
+
+**Standing (restated by the review):** preserve P1 eviction, all
+Skyrim assets, the current renderer, and the existing loading
+behavior. The pause crash and Trader-door targeting remain separate
+workstreams. No native BC, combat, forge, or unrelated feature
+changes. **No build until the owner explicitly authorizes Step 0.**
