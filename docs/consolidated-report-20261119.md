@@ -6385,3 +6385,126 @@ missing data.
 native-BC go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open
 questions; §3.5 water pinning; the 21:42:50 SIGKILL question. No code
 changes authorized by this round.
+
+## §85. Phase 3 correction v2.2 — seven final amendments
+(2026-11-24 ~03:00–03:12 EST)
+
+GPT reviewed the Phase 3 Correction v2.1, accepted the overall
+architecture, found the five original corrections substantially
+addressed, and identified seven remaining safety issues. Cortana produced
+the narrow amendment; Jarvis verified every load-bearing citation against
+the code before synthesizing it.
+
+**Deliverable:** `~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-phase3-correction-v2.2-20261124.md`
+(985 lines, 60,242 B) — supersedes v2.1 §1.3, §1.4, §2.3–§2.6, §3.3–§3.6,
+§4.3–§4.5, §5.2–§5.4, §6.1, §7 (amended), §8 (amended) ONLY. Everything
+else in v2.1 stands. Delivered to Dylan 2026-11-24 ~03:12 EST. **No
+feature build or new APK until this amended plan AND the v0.4.29 phone
+verdict have been reviewed** (Dylan, 2026-11-24).
+
+**The seven amendments (one theme: v2.1's bounds were enforced, but
+several against the wrong quantity or with an unexamined failure mode):**
+1. **B1 — header-preflight fallback.** v2.1's failure rule silently
+   dropped valid textures: `Missing` is permanent ("do not retry",
+   `texdecode.rs:581-583`, VERIFIED) and the cache is app-lifetime.
+   Corrected: retry the header read 3×, then submit with a fallback
+   reservation R_fb = min(18·S_file, census_max_R) (plain) /
+   min(26·S_src + 10·S_grad, census_max_R_palette) — rigorous because
+   W ≤ 8·S for any DDS format (BC1's 8× is the max expansion; Jarvis
+   checked the arithmetic: R = W + L0 + 2S ≤ 18S). The DECODE decides
+   Missing, never the preflight. Test T2a forces header failures and
+   proves the textures still arrive (census + pixel-diff); a suite unit
+   test asserts R_fb ≥ R_true over all 31,710 census headers.
+2. **B2 — oversized admission + unified accounting + SystemParam.**
+   (a) Oversized image/mesh admitted alone when the backlog is empty,
+   logged, overshoot bounded by the single asset; oversized meshes are
+   HELD (not dropped and re-converted forever). (b) ALL producers
+   enumerated into one accounting: build-time adds (drain, terrain,
+   bake, water ×3 — `scene.rs:5001/5027/5040`, VERIFIED — Builder ×8,
+   merge flush `merge.rs:253`) gated through a single admission helper;
+   materials exempt by measured size (<1 KB, count in `MemorySample`);
+   InGame-only producers exempt but mirror-visible; the Ruffle HUD
+   texture is a render-world allocation (`ruffle.rs:235/489/1592`,
+   VERIFIED — never passes through `Assets<Image>`) reported as a
+   standing GPU reservation. (c) **The process-wide static is REPLACED
+   by a grouped Bevy SystemParam.** Verified in Bevy 0.20.1
+   (`all_tuples!(impl_system_function, 0, 16, F)`,
+   `function_system.rs:995`) that a derived SystemParam counts as ONE
+   parameter, and the codebase already has FOUR derives
+   (`HudDriveParams` `ruffle.rs:986-1002`, `SaveCaptureParams`
+   `save.rs:481`, `CharacterUiParams` `character.rs:1884`,
+   `PauseUiParams` `pause.rs:758` — all VERIFIED; the last two use the
+   fully-qualified derive path). Minimal grouping: the three asset
+   stores → one `SpawnStores` struct (16 → 14 params; add
+   `Res<AssetUploadMirror>` → 15). Staleness analysis UNCHANGED.
+3. **B3 — maximum LIVE terrain-texture memory.** Last-use release: the
+   per-build `tex_cache` (`SpawnProgress.tex_cache`, `scene.rs:1224`,
+   VERIFIED — `HashMap<String, Option<Arc<DecodedTexture>>>`) holds
+   one Arc per layer for the whole build; before Dressing, compute each
+   layer's last (bake, quadrant) from `CellData.lands: Vec<LandData>`
+   (`cell.rs:524`, Dressing iterates in index order,
+   `scene.rs:4528-4529` — both VERIFIED) and remove each layer after its
+   last use — ZERO re-decode cost (a released layer is never needed
+   again; per-bake scoping rejected). New invariant: max live bytes
+   equals the pre-computed expected peak and is strictly less than the
+   accumulated total. Hash validation now runs on FORCED CACHE MISSES
+   (`persistent_cache = off` — a cache hit would bypass the subdivision
+   entirely).
+4. **B4 — two-tier estimator.** Tier 1 (K-ratio) still gates admission;
+   Tier 2 is a STRUCTURAL bound from the NIF header's per-block sizes
+   (`dovah-nif/src/lib.rs:2168-2212` — VERIFIED: num_blocks +
+   block_type_index + block_sizes): 6 × Σ(geometry block sizes) + 1 KB
+   × #blocks, where 6 is format-derived (converter emits max 64
+   B/vertex — the five attribute inserts VERIFIED at
+   `convert.rs:518/548/551/578/599-601`; min NIF vertex 12 B; 64/12 ≈
+   5.33 < 6; index widening 2× < 6). Containment: chunk ends immediately
+   on the first underestimate (at most one per chunk); overshoot bounded
+   by (structural_bound − estimate), known pre-admission; oversized path
+   admits on the STRUCTURAL bound; actual > structural is a formula
+   defect, logged loud. Honest flag: the Havok per-triangle collision
+   term is the one empirical term in the bound.
+5. **Budget calibration.** No budget at/above the baseline peak. The
+   death data yields NO safe absolute threshold (no kill band — kills
+   span 66–562 MB exit-info RSS, and exit-info ≠ sampled RSS), so the
+   target is relative: **0.75 × baseline peak** per budget (subject to
+   floors), stepping down 10% per passing run, up only on
+   budget-attributable stall failures, never back to the baseline peak
+   without a gate failure + design review. Stall budget: ≤5
+   episodes/exterior build, ≤+25% build time, zero on the inn. New test
+   T9.
+6. **Stall recovery.** Stall now requires ALL THREE: no drain progress
+   ≥1 byte over a backlog-scaled threshold (max(10 s, 3 ×
+   backlog/drain-rate), computed live) AND no worker liveness (key
+   changes/completions, or hold exceeding the per-key expected decode
+   duration from reservation size + measured throughput) AND detector
+   armed (build yielding, not inside synchronous work — a long bake
+   never triggers). Before recovery, FOUR verifications: cleanup
+   (channel 0, backlog 0 over 2 frames, SpawnProgress dropped), worker
+   generation advanced (generation tag on `DecodeJob`/`DecodeResult`;
+   old results discarded; stuck key re-queued; new jobs reach live
+   workers automatically via the shared `Arc<Mutex<Receiver>>`,
+   `texdecode.rs:193`, VERIFIED), reservations released (ledger reads
+   0), autosave verified FRESH for this transition (cell + position vs
+   a `TransitionRecord` recorded at fire time — the write is best-effort
+   (`save.rs:618-635`, VERIFIED: "autosave failed" logs and the
+   transition carries on, leaving the PREVIOUS transition's autosave in
+   the slot), so a stale slot is a real case; mtime is secondary).
+7. **Measurement.** Two separate instruments: the global allocator
+   answers ONLY the process-wide peak (cross-checked against VmHWM);
+   stage attribution comes ONLY from explicit per-site counters at the
+   `scene build: stages` boundaries (`scene.rs:4434`); attribution
+   coverage (Σ attributed / process peak) reported per build, <80%
+   fails the measurement. Cross-thread attribution via drain-time
+   attribution (M-2 submit record), job-carried stage tag as fallback.
+
+**Consolidated invariants I-1…I-10 (§8); revised tests
+T1a–c/T2a/T3a–c/T4a–b/T5a–c/T6a–c/T7/T8/T9 (§9.1); landing-order
+amendments (§9.2 — Step 0 gains the SystemParam regrouping, stage
+counters, last-use map, fallback formula, Tier-2 computation,
+TransitionRecord; the 0.75 calibration applies from the first build that
+sets each budget).**
+
+**Decisions still owed:** this amended Phase 3 design itself; P2
+native-BC go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open
+questions; §3.5 water pinning; the 21:42:50 SIGKILL question. No code
+changes authorized by this round.
