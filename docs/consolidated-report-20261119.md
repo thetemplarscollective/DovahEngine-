@@ -6911,3 +6911,61 @@ targeting fix (new defect, cause confirmed); (5) what happened at
 pressed the second time (pause or USE — the log shows a USE press).
 No code changes authorized by this round. P2 native-BC go-ahead still
 unanswered (stays unapproved).
+
+## §90. Exit-info correlation — death tally update; the 05:17 SIGKILL
+is NOT the pause crash (2026-11-24 ~05:40–05:50 EST)
+
+Dylan uploaded the exit-info log in the main chat (archived as
+`dovahengine/gameplay/dovahengine-exit-info-v0429-i27r-20261124.log`).
+It contains EXACTLY the same three records as the test run's own
+startup-log head (same timestamps, PIDs, reasons) — the same block,
+not new records. The main-chat handoff suggested the 05:17:53 SIGKILL
+was the most likely candidate for the pause-button crash Dylan
+described at 05:36. That correlation is WRONG on timing, and this
+section corrects it.
+
+**CORRECTION — the pause crash is NOT in this exit-info block.**
+The test run was ~05:30–05:35 EST; the pause crash happened at
+~05:35, INSIDE the run (log +314.6 s, wgpu device loss + panic
+cascade, §89). All three exit records predate the run by 8–18
+minutes: [2] 05:17:53 SIGNALED status 9 rss 0; [1] 05:19:35
+LOW_MEMORY rss 68,104 kB; [0] 05:22:29 USER_REQUESTED. The pause
+crash's exit record does not exist in any log yet — it will appear in
+the NEXT launch's exit-info block. Still owed.
+
+**DEATH ACCOUNTING UPDATE (tally 16 → 19).**
+- **#17 CONFIRMED LMKD** — 05:19:35 EST, rss 68,104 kB (66.5 MB).
+  The second-lowest confirmed LMKD RSS in the table (#12 is 66,436
+  kB). It sits at the very bottom of the confirmed 66–562 MB range
+  and reinforces that there is NO kill band. Context unknown (a
+  launch before the test run; what Dylan was doing is unasked).
+- **Second SIGKILL, mechanism unknown** — 05:17:53 EST, status 9,
+  rss 0. Same category as the 21:42:50 SIGKILL (still unanswered).
+  NOT LMKD (the system would have reported LOW_MEMORY).
+- **USER_REQUESTED (05:22:29)** — Dylan force-stopped / removed from
+  Recents. NOT a death.
+- **Pause crash (~05:35 EST)** — the 19th unexpected death: wgpu
+  device loss + 3-panic cascade (AppExit::error), mechanism KNOWN
+  from the startup log, exit record PENDING (next launch). New
+  category: PANIC/WGPU.
+- **New tally: 19 unexpected deaths** = 11 confirmed LMKD + 1 Samsung
+  policy kill + 2 SIGKILL-unknown + 1 panic/wgpu (exit record
+  pending) + 4 unproven (#1, #2, #4, #13 zfty). The two Samsung
+  AL_Kills (2026-11-23 06:36 + 19:34 EST) remain NOT counted (no
+  evidence he was playing).
+
+**TRADER DOOR — attribution correction.** The main-chat handoff
+called it "the KNOWN door-destination bug (0x00070e68, reported Nov
+20)". The mechanism proven in §89 is TARGETING, not destination
+data: the ≤2.0 m eye-gate admits the upper door (1.73 m above the
+eye) and the 3D ranking picks it. The destination (XTEL) is correct.
+If the symptom was reported Nov 20, then the 95aa155 fix (vertical
+gate + 3D ranking) did NOT cure it — the gate is too loose for doors
+stacked 3.43 m apart. The fix direction stands (gate on
+vertical-from-feet).
+
+**PAUSE CRASH — folded into the v0.4.29 verification** as a new
+defect (§89). Its exit record is owed (next launch). The gate
+decision, Step 0 authorization, the 05:17–05:22 launch context, and
+what Dylan pressed the second time (pause or USE) are still owed.
+No code changes authorized by this round.
