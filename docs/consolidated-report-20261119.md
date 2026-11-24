@@ -8553,3 +8553,77 @@ Fresh launch, inventory in the Sleeping Giant Inn, no transitions,
 existing v0.4.30 APK. Procedure:
 `dovahengine-v0430-t1b-procedure-20261124.md`. No code changes, no
 speculative graphics patches, no architectural replanning.
+
+## §110. T1b result — the inventory SURVIVES in the inn, early; pause survives too; death #22's exit-info record confirmed (2026-11-24 ~17:37 EST)
+
+Dylan ran T1b and sent the log (311 lines, archived
+`gameplay/dovahengine-startup-v0430-t1b-20261124.log`). v0.4.30,
+commit 577bcec, config budget 4096 / aniso 4 / persistent ON/8192
+/ no_shadows off. Disk cache WARM (511 entries / 4,135 MB).
+
+### The run
+
+Fresh launch in the Sleeping Giant Inn. Inn build: 437 objects,
+419 real meshes, 256 textures, 0 evictions, 0 re-decodes, 3,221
+hits / 256 misses, peak RSS 1,976 MB (Objects phase, +334 MB
+delta) — the same peak-by-first-build pattern as the baselines.
+
+- **+45.724s: inventory opened** (press logged +45.968s) — within
+  the first minute, as the procedure required.
+- **+49.810s: cluster diag 2 views** — the item-model camera is
+  active (the second view, §11.3.1, confirmed live in this run).
+- **+66.129s: inventory closed.** Open for **20.4 seconds** —
+  double the 10 s the procedure required.
+- **+68.176s: pause opened** (NOT in the procedure — Dylan opened
+  it after closing the inventory). Pause stayed open until the run
+  ended.
+- **+87.452s: clean exit** (`app.run() returned`).
+
+**Zero crash signatures in this run** (grep: 0 `device lost` / 0
+`wgpu error` / 0 `panic` / 0 `Fence` lines in the run body — the
+only matches are the handler-installation line and the two
+historical CRASH_NATIVE exit-info records in the log head).
+Render-phase maxes with the inventory open: 78.9 / 83.2 / 97.1 ms
+— no ~11 s stall, no fence-wait signature. FPS with the inventory
+open: 18.0 / 17.9 / 17.0; with pause open: 15.7 / 20.0 / 20.1.
+
+### The verdict
+
+**The inventory SURVIVES in the inn, early.** The menu alone, in
+the inn, in a fresh session, is NOT sufficient to crash. This now
+holds for BOTH menus: inventory 1/1 survive in the inn early;
+pause 3/3 survive in the inn early (g9rs, hxwn, and this run's
+unplanned +68.176s pause, open ~19 s).
+
+**Per §109 correction #2, this does NOT prove the exterior's GPU
+load is necessary.** T1b confounds the scene (inn vs exterior) AND
+the session state (fresh vs accumulated — no transitions, no
+evictions, no churn). The trigger needs something T1b doesn't
+have: either the exterior's load OR the accumulated session state.
+**The next discriminating test is T2** — inventory in the
+exterior with a MINIMAL session (fresh launch, straight out the
+door, open the inventory immediately): if it crashes, the scene is
+the key variable; if it survives, the accumulated session is. T2
+is proposed, not yet approved.
+
+### Death #22's exit-info record (now in hand)
+
+The T1b log head confirms the exit-info record for death #22
+(the T1 inventory crash): **CRASH_NATIVE (5), status 6, rss
+4,505,872 kB (4.29 GB), pid 6118, ts 1795557283160** — matching
+the T1 tombstone (PID 6118, 16:54:42). Sampled RSS at the loss was
+884 MB, so the exit-info vs sampled divergence for T1 is ~5.1× —
+consistent with the pause crashes' 5–8× divergence (§103). The
+divergence mechanism remains UNKNOWN.
+
+### A new Samsung policy kill (NOT counted)
+
+The log head also shows a NEW AL_Kill: **[0] OTHER (13), status 0,
+rss 0, pid 19244, ts 1795557311093** — 27.9 s after the T1 crash
+(16:55:11 EST). A process launched after the T1 crash was killed
+by Samsung's "over 1 slots" policy. Context unknown, no evidence
+Dylan was playing — per the standing rule, NOT counted as a death
+(the third such uncounted AL_Kill, after 2026-11-24 06:36:25 and
+07:52:26).
+
+### Death tally unchanged: 22.

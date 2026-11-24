@@ -2091,3 +2091,47 @@ the device loss remain UNIDENTIFIED.
 Fresh launch, inventory in the Sleeping Giant Inn, no transitions,
 existing v0.4.30 APK. No code changes, no speculative graphics
 patches, no architectural replanning.
+
+## 13. T1b result — the inventory survives in the inn, early (2026-11-24 ~17:37 EST)
+
+**The run.** Fresh launch, v0.4.30, warm disk cache. Inventory
+opened +45.724s, closed +66.129s — **open 20.4 s, no crash**.
+Pause then opened +68.176s (not in the procedure) and survived
+~19 s to a clean exit at +87.452s. Zero crash signatures in the
+run (no device loss, no wgpu error, no panic, no fence lines).
+Render-phase maxes with the inventory open: 78.9 / 83.2 / 97.1 ms
+— no ~11 s stall. Cluster diag confirmed 2 views while the
+inventory was open (the item-model camera, §11.3.1).
+
+**The verdict.** The menu alone, in the inn, in a fresh session,
+is NOT sufficient to crash — now confirmed for BOTH menus
+(inventory 1/1, pause 3/3 in the inn early). Per §12 correction
+#2, this does NOT prove the exterior's GPU load is necessary:
+T1b confounds the scene (inn vs exterior) AND the session state
+(fresh vs accumulated). The trigger needs something T1b doesn't
+have — either the exterior's load OR the accumulated session
+state.
+
+**The next discriminating test is T2** — inventory in the
+exterior with a MINIMAL session (fresh launch, straight out the
+door, open the inventory immediately). If it crashes, the scene is
+the key variable; if it survives, the accumulated session is. T2
+is proposed, not yet approved.
+
+**Death #22's exit-info record (now in hand):** CRASH_NATIVE (5),
+status 6, rss 4,505,872 kB (4.29 GB), pid 6118 — matching the T1
+tombstone. Sampled RSS at the loss was 884 MB: the exit-info vs
+sampled divergence for T1 is ~5.1×, consistent with the pause
+crashes' 5–8× divergence. The divergence mechanism remains
+UNKNOWN.
+
+**A new Samsung policy kill (NOT counted):** AL_Kill, pid 19244,
+27.9 s after the T1 crash (16:55:11 EST). Context unknown — per
+the standing rule, not counted as a death.
+
+**Hypothesis standing after T1b:** H1 SUSPECTED (strongest),
+unchanged — the trigger needs something T1b lacks, and H1's
+mechanism (a GPU stall tripped by menu-open rendering) is
+compatible with either the exterior's load or the accumulated
+session state being the missing ingredient. No hypothesis is
+ruled out or confirmed by T1b alone. Death tally unchanged: 22.
