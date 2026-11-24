@@ -6121,3 +6121,53 @@ first-visit transition; the fire-frame log line should show ~0 ready
 remaining; no re-decode storm; Sven's exit repeated. Faces already
 verified lit on v0.4.28 (§80) — no need to re-verify; the mouth flap +
 neck seam are still present in this build (v0.4.30).
+
+## §82 — Foundation audit round (2026-11-23 ~23:39–23:55 EST)
+
+Dylan ordered a source-level foundation audit vs OpenMW + Mudcrab
+(6 areas: player/first-person, NPC foundation, original interface,
+lighting/fire, loading/memory lifecycle, Sleeping Giant Inn validation
+scene). Four read-only researchers, all Jarvis-verified; synthesis
+delivered as the foundation-gap report.
+
+**Handoffs (all untracked drafts in docs/):** Church Areas 1+2
+(1,271 lines), EDI Area 3 (1,191 lines), Ultron Area 4 (1,131 lines),
+Cortana Area 5 (1,769 lines). **Synthesis:**
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-foundation-gap-report-20261123.md`
+(835 lines, 54,252 B) — classification master table, confirmed fixes
+vs open defects, exact asset dependencies, cross-system dependency
+graph, diagnoses, reference comparison, the minimal vertical slice,
+memory budget, phone-gated acceptance tests, designed probes,
+decisions owed. Dylan's six report requirements (2026-11-23 ~23:43)
+all applied.
+
+**Headline findings:** (1) Fire invisible for FIVE independent reasons
+(no particle pipeline = the main flame; effect-shader emissive black
+via TWO blocks, BOTH NAILED — dovah-nif override-gated default
+lib.rs:3128-3149 + Bevy unlit path ignoring emissive pbr.wesl:83-88;
+cards faint by construction ~0.18%; glow RENDERED alpha never
+measured; no billboard facing). (2) TWO memory peaks, not one —
+Peak 2 (build accumulation) killed deaths #14/#16 after the worker
+finished; ktr4's peak RSS was set by a cold inn load with no old
+scene. (3) Smallest animated NPC = Mudcrab-proven clip player, NOT a
+behavior-graph evaluator (~10,000 lines, OUT). (4) OpenMW's falloff
+CONFIRMED identical to Law B including the d→0 singularity
+(openmw.cfg: UseConstant=0, LinearMethod=1, LinearValue=3.0). (5)
+OpenMW parses NiPSys but has NO NiPSys renderer; Mudcrab doesn't
+parse particles and has NO Flash-to-Bevy code (no crates/scripting).
+(6) Interface.bsa = 336 files (40 SWF + 6 GFX + 152 DDS + 105 strings
++ 33 TXT) — header count Jarvis-verified. (7) Dialogue open cost
+35,234 ms must be understood before any new menu player (F-UI-01).
+
+**Corrections:** inn light count 9 → 8 (double-counted 0x0009dcf1 +
+fade-0 LGTM directional); glow "CONFIRMED invisible" PARTIALLY
+CORRECTED (raw texture measured, rendered form never measured);
+E1 emissive cause NAILED (closes the "cause not nailed" item).
+Face-sconce draft corrected for the light count.
+
+**Decisions owed (unchanged + new):** this plan itself (review
+before any build); P2 native-BC go-ahead (still unanswered);
+v0.4.29 phone verdict (walks Cortana's §6 tree); M5/M4 open
+questions (keycaps on touch, New Game handler, fast travel,
+stats-mode-only, $ token approach, LSCR selection, menu latency
+budget). No code changes authorized by this round.
