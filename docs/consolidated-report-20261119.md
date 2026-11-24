@@ -7591,3 +7591,155 @@ re-decode rate (71%) is the P1 cost; the GPU texture estimates
 (1.25–2.55 GB/scene) are the largest memory figure but are
 ESTIMATES. Runs 2 and 3 will confirm or contradict these
 numbers. NO fix prioritization until all three logs are in.
+
+## §100. Baselines 2–3 + the three-baseline synthesis — the memory system is healthy, the pause crash is the crash (2026-11-24 ~15:52 EST)
+
+**Run identity.** Dylan uploaded two more logs:
+`dovahengine-startup_26_m82k.log` (2,013 lines, 593,850 B) and
+`dovahengine-startup-prev_27_kg6w.log` (2,014 lines, 595,674 B),
+archived as `dovahengine-startup-v0430-m82k-20261124.log` and
+`dovahengine-startup-v0430-prev-kg6w-20261124.log`. Both v0.4.30,
+commit 577bcec, same config. The file-name numbers (26, 27) are
+upload labels, NOT launch order — the exit-info heads establish
+the order: kg6w launched first (run 2), m82k second (run 3).
+kg6w's head has the run-1 crash as its most recent record;
+m82k's head has run 2's crash + the user remove-task after it.
+
+**Exit-info — both pause-crash exit records CONFIRMED.**
+- kg6w's head [0]: CRASH_NATIVE (5), status 6, rss 4,463,404 kB
+  (4.36 GB), 2026-11-24 15:17:46 EST — **the run-1 pause crash
+  (death #20)**. The timestamp matches the amdt log's end
+  (+298 s ≈ 15:17:46) exactly. kg6w's head also still holds the
+  v0.4.29 pause crash ([4], 4.29 GB, 05:34:14 EST) and the two
+  AL_Kills (06:36:25, 07:52:26).
+- m82k's head [1]: CRASH_NATIVE (5), status 6, rss 4,588,492 kB
+  (4.49 GB), 2026-11-24 15:47:23 EST — **the run-2 pause crash
+  (death #21)**. m82k's head [0] is the USER_REQUESTED remove-task
+  1 s later (15:47:24 EST).
+- All three pause crashes now have confirmed exit records:
+  v0.4.29 (4.29 GB), run 1 (4.36 GB), run 2 (4.49 GB) — all
+  CRASH_NATIVE, status 6 (SIGABRT). The exit-info RSS (4.29–4.49
+  GB) is ~5–6× the last sampled RSS in each run (541 / 755 /
+  904 MB) — the divergence mechanism is still UNKNOWN. Do not
+  present either figure as "the" memory at the crash without
+  naming the instrument.
+
+**Death tally 20 → 21.** Run 2's pause crash is death #21 — the
+THIRD pause crash. Tally: 11 confirmed LMKD + 1 Samsung policy
+kill + 2 SIGKILL-unknown + 3 panic/wgpu (v0.4.29 + v0.4.30 runs
+1–2, all pause crashes, all exit-record-confirmed) + 4 unproven.
+
+**Run 2 (kg6w) — route completed, warm cache, pause crash #3.**
+Disk cache at startup: 511 entries / 4,135 MB (WARM — run 1
+wrote it). 10 builds, same texture counts as run 1
+(256/249/139/222/86/169/86/169/178/155). 10th build +222.572s
+(route ~67 s faster than run 1's ~290 s — the warm cache).
+Trader exit via the ground-floor door (0x000133e9) again. Peak
+RSS 2,089 MB, set by the inn's Objects phase (delta +403 MB —
+much larger than run 1's +62 MB); every later boundary +0 MB.
+The pause crash: +226.381s menu #1 → pause opened (ONE press);
++228.864s perf phase window 6 (render avg 69.8 ms, max 1,995.5
+ms); +228.884s mem (RSS 904 MB, swap 1,654 MB, sys avail 1,449
+MB) AND `wgpu device lost` at the same timestamp (2.5 s after
+opening pause); +228.917s AppExit::error; the SAME 3-panic
+cascade (+228.922s mapped-range, +229.312s SwapchainAcquire
+Semaphore, +229.351s destructor cleanup). **The render max
+across the three pause crashes is 11,338 ms (v0.4.29), 204.7 ms
+(run 1), 1,995.5 ms (run 2) — it varies by 55×, so the stall is
+NOT the cause.** The device loss happens 2.5–3.8 s after opening
+pause regardless. The cause is tied to the pause menu itself
+(or the device state after ~4–5 min of play), not to a render
+stall.
+
+**Run 3 (m82k) — route completed, warm cache, NO crash.** Disk
+cache at startup: 511 entries / 4,135 MB (same as run 2 — the
+cache did not grow between runs 2 and 3). 10 builds, identical
+texture counts. 10th build +256.289s; log ends +256.839s (0.55 s
+later — Dylan copied the log right after the route completed,
+while the app was still running). NO menu press, NO device loss,
+NO panic. Peak RSS 1,852 MB, set by the inn's Objects phase
+(delta +173 MB); every later boundary +0 MB. Run 3 is the clean
+baseline. (Its final cache snapshot was not captured — the log
+ends mid-session — so its re-decode count is inferred from the
+identical eviction pattern + identical m2 job count, not
+directly observed.)
+
+**The three-baseline comparison (all three runs now in).**
+
+| Metric | Run 1 (cold) | Run 2 (warm) | Run 3 (warm) |
+|---|---|---|---|
+| Disk cache at start | 11 / 79 MB | 511 / 4,135 MB | 511 / 4,135 MB |
+| Peak RSS | 1,667 MB | 2,089 MB | 1,852 MB |
+| Peak set by | Inn Objects (+62) | Inn Objects (+403) | Inn Objects (+173) |
+| Route time | ~290 s | ~223 s | ~256 s |
+| M-7a removal time | 0.08–0.34 s | 0.09–0.37 s | 0.10–0.38 s |
+| M-7a removals | 256/259/139/179/86/11+168/86/232/111 | same totals | same totals |
+| M-7b | matches m7a exactly | matches m7a exactly | matches m7a exactly |
+| M-3 backlog max | 49 MB | 36 MB | 30 MB |
+| M-2 results queued max | 1.4 MB (1) | 28 MB (2) | 5.6 MB (1) |
+| M-2 in-flight max | 103 | 10 | 5 |
+| M-2 mean latency | 2,593 ms | 712 ms | 797 ms |
+| M-2 >1 s share | 42% | 30% | 34% |
+| M-6 tracked live max | 2,574 MB | 2,574 MB | 2,574 MB |
+| Fire-frame eviction | 256/248/139/221 | identical | identical |
+| Re-decodes | 1,205/1,704 (71%) | 1,205/1,704 (71%) | inferred same |
+| Drain | 0/9 DRAINED | 1/9 (T3) | 1/9 (T3) |
+| Crash | Pause (#20) | Pause (#21) | None |
+
+**What the three baselines AGREE on (the findings that hold
+across all three runs):**
+1. P1 is confirmed at levels (a) and (b) in all three runs —
+   the M-7 release timing (0.08–0.38 s Bevy, ~0.5 s render
+   world) and the removal counts are identical.
+2. The peak RSS is set by the inn's Objects phase in all three
+   runs — no transition exceeds it. The three peaks (1,667 /
+   2,089 / 1,852 MB, mean ~1,869 MB, spread 422 MB) are the
+   first-build peak, not a transition peak.
+3. The decode result channel does NOT accumulate (max 1.4–28 MB
+   queued, 1–2 results).
+4. The upload backlog is small (30–49 MB at the phase
+   boundaries).
+5. The tracked live is deterministic (2,574 MB max in all three).
+6. The fire-frame eviction is deterministic (identical numbers).
+7. The warm cache cuts decode latency ~3.5× (2,593 → 712–797 ms)
+   and in-flight jobs ~10–20× (103 → 5–10), but RAISES the peak
+   RSS (1,667 → 1,852–2,089 MB) — the warm cache trades CPU
+   time for a higher memory peak (more concurrent allocations
+   because the build does not wait for decodes).
+8. The drain check is a race (0/9, 1/9, 1/9 — T3 only, the
+   smallest scene, where the sample lands late enough).
+
+**What the baselines decide (step 5 of the owner's six-point
+order — prioritize fixes from measured evidence).** The three
+foundation-audit concerns about unbounded queues (decode result
+channel, upload backlog) and held GPU textures are NOT borne out
+by the measurement. The memory system is HEALTHY: no
+accumulation, prompt release, no LMKD kill in any of the three
+baseline runs (the LMKD deaths were all in earlier builds,
+before the P1 revision). The remaining problems, ranked by what
+the measurement shows:
+1. **The pause crash (TOP STABILITY ISSUE).** Three
+   reproductions, the only thing killing the app now. A graphics
+   failure (wgpu device loss), NOT memory. Separate track,
+   investigation already authorized (owner decision point 3).
+   The stall is eliminated as the cause; the investigation now
+   targets the pause menu itself (what it does to the device /
+   surface / swapchain in the 2.5–3.8 s before the loss).
+2. **The re-decode cost (71%).** 1,205 re-decodes per run, each
+   distinct texture decoded ~3.4× — the fire-frame eviction
+   drops shared textures that the next scene re-decodes. A
+   PERFORMANCE cost, not a stability issue. The fix direction is
+   a targeted eviction (evict only the textures NOT in the next
+   scene's set) instead of the full-set eviction — but that
+   requires knowing the next scene's texture set at the fire
+   frame, which the engine does not have yet. A design decision
+   for the implementation review, not a unilateral change.
+3. **The decode latency tail (30–42% >1 s).** The builds are
+   decode-bound. P2 native-BC is the big lever (decode on the
+   GPU, no CPU decompression) — but it is UNAPPROVED (the
+   owner's go-ahead is still unanswered). The warm cache already
+   cuts the mean latency 3.5×.
+The prioritization is presented to the owner for his call
+(which fix to BUILD first). The pause-crash investigation
+(Church, read-only) starts now under the existing authorization
+— it does not depend on the memory-fix prioritization.
