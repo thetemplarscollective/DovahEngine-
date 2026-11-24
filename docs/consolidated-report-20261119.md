@@ -8627,3 +8627,34 @@ Dylan was playing — per the standing rule, NOT counted as a death
 07:52:26).
 
 ### Death tally unchanged: 22.
+
+## §111. T2 authorized — inventory in the exterior, minimal session (2026-11-24 ~17:42 EST)
+
+Owner-authorized (2026-11-24 ~17:42 EST). Procedure:
+`dovahengine-v0430-t2-procedure-20261124.md`. Existing v0.4.30
+APK; existing graphics configuration and disk cache unchanged; no
+code changes, no rebuild, no speculative fixes.
+
+**The run:** fresh launch → Sleeping Giant Inn → exit directly
+to Riverwood (one door transition only) → wait until the exterior
+has fully loaded → immediately open the Inventory → keep it open
+30 s unless the app crashes. Record any freezes, render stalls, or
+device loss. No additional scene transitions, no pause-menu test.
+Preserve the startup log before relaunching; if the crash
+reproduces, collect the Android bug report.
+
+**The comparison frame:**
+
+| Run | Scene | Session | Result |
+|---|---|---|---|
+| T1b | Inn | Fresh, early | SURVIVED (20.4 s) |
+| T2 | Exterior | Minimal (1 transition) | ? |
+| T1 | Exterior | Full route, late | CRASHED (23 s after open) |
+
+**Interpretation (owner's qualification):** if T2 crashes, the
+SCENE is the key variable — the exterior's GPU load (or something
+about the exterior) is what the trigger needs, and the accumulated
+session is not necessary. If T2 survives 30 s, that FAVORS
+accumulated-session effects (the trigger needs the transitions,
+the evictions, the churn) — but it does NOT conclusively prove
+them. A single run can also miss an intermittent failure.
