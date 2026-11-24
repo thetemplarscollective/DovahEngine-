@@ -6007,3 +6007,79 @@ open note: if the phone still reads NOT DRAINED but
 with a small image count (40–60 vs baseline 30),
 that's SLOW drain, not absent drain — a timing
 question, not a design failure.
+
+## §80 — P4 FACE VERDICT: LIT ON THE PHONE + NEW DEFECTS (2026-11-23 ~21:16 EST)
+
+Dylan sent 5 phone screenshots (no log), saved as
+gameplay/v0428-faces-delphine-front.jpg,
+v0428-faces-delphine-profile-mouth-flap.jpg,
+v0428-faces-embry-front.jpg, v0428-inn-wide-bar.jpg,
+v0428-inn-ceiling-chandelier.jpg. Version is v0.4.28
+by proof: the faces are lit, and the P4 fix shipped
+only in v0.4.28. This verdict rests on the
+screenshots alone.
+
+**VERDICT — P4 WORKS ON THE PHONE.** Delphine (front)
+and Embry (front): skin lit, features readable, the
+black mask GONE. The EPS-gate repair (§76) now has
+its phone counterpart to the desktop proof. The face
+verdict is no longer owed.
+
+**NEW DEFECTS, all visible in the shots:**
+
+1. **Delphine mouth flap** (profile shot): a
+flesh-coloured flap protrudes forward-down from her
+mouth, ~15 cm in world scale, with a dark slit on
+it. The FaceGen mouth-interior mesh renders OUTSIDE
+the head. Cause UNKNOWN. Suspects: the wrong bone
+transform on the mouth mesh (jaw vs head), or a
+coordinate-space mismatch. Needs a probe: mouth-mesh
+bind-pose bounds vs skin-mesh bounds from
+Delphine's FaceGen NIF. NOT the Embry pale wedge
+(different defect, still unidentified).
+
+2. **Neck seam:** a dark/black band at the head-body
+junction on Delphine (front + profile) and Embry
+(front). The head and body meshes do not meet
+cleanly; the gap reads black.
+
+3. **Embry pale/washed-out skin:** face + arms read
+grey-white, desaturated. Cause unknown (lighting vs
+body texture). Lower priority.
+
+4. **Horns flat bright yellow:** drinking horns
+(table) + wall horns render as flat saturated
+yellow with no shading in all five shots. Material
+defect — suspect an unlit/emissive path or a
+missing-texture fallback. Needs a material probe
+on the horn NIF.
+
+5. **Sconces don't work right** (Dylan's words): no
+candle flames visible on ANY fixture — the
+chandelier is dark with no glow (ceiling shot),
+the fireplace shows no flame (wide shot). Same
+family as the known invisible-fire gap (no
+particle pipeline, E1 emissive zero pixels).
+Sconce LIGH records need a check: are they in the
+light list, do they cast?
+
+6. **Windows pure white rectangles** (ceiling shot):
+panes blank/overexposed, no glass detail. Lower
+priority.
+
+7. **Orgnar's face looks dark from across the room**
+(wide shot) — INCONCLUSIVE at distance (could be
+shadow). Note only.
+
+**Dialogue still NOT opened on v0.4.28** — the shots
+show "Talk to" prompts, no dialogue menu. The
+dialogue path on this build remains untested.
+
+**What ships when:** NONE of these fixes is in
+v0.4.29 (P1 revision only; build queued behind the
+memory watch — attempt 1 OOM-killed, retry killed
+by a runtime restart). Face follow-up (mouth flap,
+neck seam) + sconce/horn investigation is v0.4.30
+work, starting after v0.4.29 ships: the box's
+memory is the constraint, and investigation renders
+would compete with the build.
