@@ -6279,3 +6279,109 @@ Skyrim data + every APK delivery; files stay, uploads stop).
 go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open questions;
 §3.5 water pinning; the 21:42:50 SIGKILL question. No code changes
 authorized by this round.
+
+## §84. Phase 3 correction v2.1 — five engineering corrections
+(2026-11-24 ~00:32–00:45 EST)
+
+Dylan reviewed v2 and ACCEPTED the seven corrections + the Milestone 1 /
+Milestone 2 roadmap as the technical direction, but required FIVE final
+engineering corrections to Phase 3 before implementation approval. Cortana
+produced the narrow correction; Jarvis verified every load-bearing citation
+against the code before synthesizing it.
+
+**Deliverable:** `~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-phase3-correction-v2.1-20261124.md`
+(1,168 lines, 68,435 B) — supersedes v2 §3.3, F-3.2R, F-3.3R, F-3.8R, and
+v2 §9.2 criterion 5 ONLY. Everything else in v2 stands. Delivered to Dylan
+2026-11-24 ~00:45 EST. **No feature build or new APK until this corrected
+plan AND the v0.4.29 phone verdict have been reviewed** (Dylan, 2026-11-24).
+
+**The five corrections (one principle: a budget checked after the
+allocation is a report, not a budget):**
+1. **B1 — byte budget, not job count.** Worst-case decoded bytes reserved
+   BEFORE each submit, from the 128-byte DDS header: R = W + L0 + 2·S_file
+   (plain/normal), R = W_src + 2·L0_src + L0_grad + 2·S_src + 2·S_grad
+   (palette). The decode terms are code-confirmed (two source copies:
+   `texdecode.rs:367` + `dovah-dds/src/lib.rs:297`; accumulator
+   `convert.rs:755-775` grows geometrically — R-ACC requires
+   `Vec::with_capacity(W)`; normal transforms in place, 0 extra).
+   Two-phase ledger: reserve R at submit, downgrade to W_actual at
+   completion, release at admission to `Assets<Image>` (atomic handoff
+   with B2). Oversized texture admitted ALONE with the ledger empty —
+   overshoot bounded by that one asset. NO mean anywhere (the 16 × mean
+   cap is dead). Budget calibrated from the M-2 measured peak, floored
+   at the census-max R.
+2. **B2 — admission with reservation.** Per-texture check inside the drain
+   closure (hold in a `held` list in the TextureCache, retried first,
+   key stays InFlight) and per-object mesh check pre-conversion (B4
+   estimate) + post-conversion (exact `mesh_byte_split`, `perf.rs:1337`).
+   After a deferral the arm tries smaller objects; a full no-admit pass
+   yields the frame. Mirror gap VERIFIED: snapshot (`perf.rs:1441-1463`)
+   sums img_cpu but NOT un-extracted mesh bytes — M-3 adds
+   `mesh_cpu_bytes`; backlog = img_cpu + mesh_cpu, running peak tracked
+   across the whole build. The backlog reaches `spawn_chunk` via a
+   process-wide static (the 16-param cap forbids a 17th parameter —
+   VERIFIED: 16 params at `scene.rs:4143-4175`; `DECODE_TIMERS`
+   `texdecode.rs:297` is the precedent) — one render phase stale, in the
+   safe (overestimate) direction. 256 MB restated as a QUEUE-SIZE CAP,
+   not a drain-time guarantee (Bevy's limit is soft — `lib.rs:182-195`
+   documents it); recalibration `bound_new = observed_peak × 1.25`.
+3. **B3 — enforceable bake limits.** DELAY: a bake pass starts only when
+   the channel is drained AND backlog + 4 MiB ≤ bound AND the pass's
+   uncached layer bytes fit the per-pass budget. SUBDIVIDE: 4 QUADRANT
+   passes (each blends its own 512² quarter with only its quadrant's
+   layers — exact disjoint quarters, no cross-quadrant reads), layer-group
+   subdivision as fallback. Output byte-identical by construction (same
+   per-pixel arithmetic, same layer order), proven by a per-bake output
+   hash vs the pre-subdivision baseline. Cache lookup reordered before
+   layer resolution (today layers decode BEFORE the lookup —
+   `vtxt.rs:236-257`, VERIFIED). Output-tiling REJECTED (layers are
+   tiled, so tiling splits work, not memory).
+4. **B4 — pre-admission estimation.** Before `spawn_one`, estimate the
+   object: memoized max-over-observations for repeat NIF sets, else
+   K × Σ decompressed NIF bytes (K = max observed ratio, floored at 2;
+   decompressed size via a new API reading the BSA original-size prefix —
+   `dovah-bsa/src/lib.rs:280-345`, VERIFIED). No-NIF objects: 64 KB
+   constant. Estimate must OVERESTIMATE; underestimates are detected by
+   the M-6 counter, logged, and recalibrate K upward. Oversized object
+   admitted alone in its own chunk, logged. Never dropped, never split.
+5. **Phase gates — no forced-open.** Stall = zero drain progress (channel
+   depth/bytes or backlog decrease) over 10 s (~3× the worst legitimate
+   drain time for a full backlog at a throttled 5 fps; a config value,
+   validated against the measured drain rate). On stall: full diagnostic
+   logged (channel, backlog, ledger, per-worker state incl. stuck-worker
+   detection, gate state), then recovery by reloading the door-transition
+   autosave — written at `lib.rs:2803`, BEFORE the despawn+drop at 2847
+   (VERIFIED, with the 30-frame grace comment) — via the existing
+   `LoadRequested` (`save.rs:206`) / `load_save_on_request` (`save.rs:643`,
+   both VERIFIED). "Return to the previous scene" is NOT available (the
+   old scene is already dropped) — the design says so honestly. Autosave
+   missing/corrupt → stay on the loading screen with the diagnostic + 2
+   capped retries, then wait for the player to close. No menu fallback
+   (`AppState` has only Loading/Spawning/InGame, `lib.rs:200`).
+   Invariant stated explicitly: no path admits work past a cap without
+   the drain condition being met.
+
+**Measurement corrections (§6):** M-6 tracks cumulative AND max-live bytes
+per stage (tracking global allocator preferred, explicit accounting as
+fallback); minimum 3 repeated baseline runs, spread = max−min, fail delta
+= max(50 MB, 2 × spread); asset identity via a sorted form-ID census hash
+(expected set from the load path's REFR iteration, compared in-engine at
+build done + desktop baseline-vs-fix); gate criterion 5 REVISED — ANY
+unexpected process death fails, classification recorded separately.
+
+**Landing order (§7):** measurement extensions → unchanged F-3.1R/F-3.6R/
+F-3.4R/F-3.5R → B1 → B4 → B2 → B3 → gates → F-3.7R last, one per build.
+Acceptance tests T1–T8 in §8 (T6 proves the stall recovery via test-only
+fault injection).
+
+**Audio/voice data COMPLETE (this round):** Sounds.bsa + Voices_en0.bsa
+downloads finished 2026-11-24 ~00:32–00:34 EST and VERIFIED: sizes exact
+vs Drive (1,535,523,399 + 1,807,969,854 B); BSA headers clean (Sounds
+v105/6,192 files, Voices v105/75,408 files). All 18 BSAs are now on the VM
+and verified. Voice work (C9 talking, NPC voices) is no longer gated on
+missing data.
+
+**Decisions still owed:** this corrected Phase 3 design itself; P2
+native-BC go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open
+questions; §3.5 water pinning; the 21:42:50 SIGKILL question. No code
+changes authorized by this round.
