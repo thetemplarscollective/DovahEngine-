@@ -6508,3 +6508,119 @@ sets each budget).**
 native-BC go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open
 questions; §3.5 water pinning; the 21:42:50 SIGKILL question. No code
 changes authorized by this round.
+
+## §86. Phase 3 safety addendum to v2.2 — three corrections + two checks
+(2026-11-24 ~04:17–04:24 EST)
+
+Dylan reviewed v2.2 and ACCEPTED the revised architecture (the seven
+v2.1 issues substantially addressed). He did NOT want another complete
+foundation-plan rewrite. Before implementation approval he required
+three remaining safety assumptions corrected plus two implementation
+checks. Cortana produced the short addendum; Jarvis verified every
+load-bearing citation against the code before synthesizing it.
+
+**Deliverable:** `~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-phase3-safety-addendum-v2.2-20261124.md`
+(778 lines, 49,130 B) — supersedes v2.2 §6.3 items 2–3 + invariant I-9,
+§7.2–§7.4 + I-10, §4.2 + I-6, §2.3 + §2.2, §3.2 + §3.4 ONLY. Everything
+else in v2.2 stands. Delivered to Dylan 2026-11-24 ~04:24 EST. **No
+feature build or new APK until this addendum AND the v0.4.29 phone
+verdict have been reviewed** (Dylan, 2026-11-24).
+
+**1. Stuck-worker recovery (I-9 amended).** A released reservation is
+not released physical memory. Verified: workers are detached threads —
+the JoinHandle is dropped at spawn (`texdecode.rs:199-206`, `Ok(_) =>
+spawned += 1`) — no cancellation, no timeout, no kill; a worker stuck
+inside `decode_one` never returns to `recv()`. A panic is NOT a stuck
+worker (`catch_unwind`, `texdecode.rs:549-560` — the worker survives
+and reports Missing). **Per-worker state does NOT exist yet** (grep for
+`current_key`/`WorkerState`/`per_worker` empty) — v2.1 §5.3's liveness
+signal is all design, so Step 0 gains new per-worker instrumentation
+(Idle/Busy + key + since). A stuck worker's held bytes are bounded by
+its reservation R (source + gradient + accumulator + output are exactly
+R's components). Quiescence is DEMONSTRATED only by a result arriving
+or the state reading Idle — a frozen heartbeat proves stuck, never
+quiescent. New rule: if ANY worker is stuck, NO replacement work in the
+same process (no re-queue, no autosave load, no submits) until
+quiescence is demonstrated; v2.2's "pool runs N−1" applies only AFTER
+quiescence. Diagnostic preserved in TWO places: the startup log
+(survives via the -prev rotation, `startup_log.rs:96-150`, VERIFIED)
+plus a `save-recovery.json` record. The loading screen shows a restart
+prompt; no in-app restart button (the process must actually exit). The
+restart reads the record, verifies the autosave, derives the target
+(`SceneTarget::Interior`/`Exterior`, `cell.rs:426-434`) and spawns via
+`SpawnPoint` (`cell.rs:409-412`) + `spawn_viewpoint` (`scene.rs:5213`,
+VERIFIED as the camera choke point). Tests T6d/T6e/T6f.
+
+**2. Memory instrumentation (I-10 amended).** The v2.2 T1a 5%
+allocator-HWM-vs-VmHWM agreement requirement is REMOVED — different
+measurements (allocator counts heap minus frees; VmHWM includes non-heap
+mappings + retained arenas). Five quantities kept distinct: tracked heap
+(not measured — design addition), stage-attributed bytes (not measured
+— design addition), RSS (`rss_mb`/`peak_rss_mb`, measured), swap
+(`swap_mb`, measured), GPU estimates (mirror `snapshot()`,
+`perf.rs:1441-1460` — estimates, not measured allocation). Stage
+attribution validated against SYNCHRONIZED tracked-heap measurements
+(both read in the same boundary sample, adjacent atomic reads; error
+bounded by one inter-read window); coverage restated against the tracked
+heap, not VmHWM; HWM-vs-VmHWM reported with the gap explained, sanity
+bound only (allocator ≤ RSS). T1a amended.
+
+**3. Structural object bounds (I-6 amended). MAJOR FINDING: there is no
+Havok TriMesh.** The collision is `CachedCollision`
+(`collision.rs:79-91`, VERIFIED): positions 12 B/vertex + floor/obstacle
+indices ≤ 24 B/triangle + footprints — a format-derived concatenation
+built by `collision_from_shapes` (`collision.rs:112-190`). "Havok"
+appears in `collision.rs` only in comments about the game's own `bhk`
+data; `TriMesh` greps empty across the app crate. v2.2 §4.2's empirical
+collision term was based on a wrong assumption about the implementation
+— the term is ELIMINATED (collision blocks join the Tier-2 geometry
+set). Tier 2 is now fully format-derived. BOUND + ISOLATE both: the
+Tier-2 cap extended to the conversion's LIVE peak (source 1× + output
+6× + format-derived collision + repair allowance ≈ 37× Σ geometry
+bytes for the no-stored-normals path — the repair temporaries
+`edge_map` HashMap-of-Vecs ~180–210 B/triangle, `convert.rs:170-196`,
+VERIFIED as the largest uncounted temporary; the repair runs only when
+`mesh.normals.is_empty()`, `convert.rs:509-512`, VERIFIED) AND a
+per-object live-bytes counter enforced at allocation checkpoints
+(parse, repair, each attribute Vec, collision build) — overrun halts
+the spawn and discards the partial. A Tier-2 violation is a FAILED
+MEMORY-SAFETY TEST (T5 fails; `tier2_violations N` on the spawn-stats
+line); at runtime the object still spawns via the oversized path with
+measured bytes. Tests T5a/T5b amended, T5d new.
+
+**4. B2 check (I-11 new).** The grep audit found TWO gaps in v2.2's
+producer tables: the sky dome mesh add (`scene.rs:5070`, build-time, in
+`spawn_sky_and_sun`, VERIFIED) and the render-diag images
+(`render_diag.rs:165, 179`, InGame-only — FlameRawTex is a real ~1 MB
+atlas image, VERIFIED), plus unlisted materials sites
+(`scene.rs:4917/4951/5034/3209`) and texdecode test adds. All other
+v2.2 sites re-verified present. The audit is specified as a grep-based
+review gate that FAILS on any unclassified producer. Starvation proof:
+backlog decreases monotonically under the priority rule (extraction
+unconditional at 16 MiB/frame, nothing added), so an oversized asset
+admits within backlog_size/drain_rate; two oversized assets queue FIFO.
+Drain-stalled vs starvation distinguished (the stall detector reads the
+backlog's decrease, never the asset's wait). Tests T3b amended, T3d new.
+
+**5. B3 check (I-12 new).** All live references enumerated: tex_cache
+map, by_quadrant lists (`vtxt.rs:236-248`, VERIFIED — Arc clones during
+a bake), base texture, bake output image (4 MiB, never counted by
+v2.2's measurement), transient decode sources — and **terrain layers
+NEVER pass through the decode pool** (synchronous decode in
+`texture_for`, `vtxt.rs:144-145`, VERIFIED; no workers/submit in
+`vtxt.rs`), so the B2 `held` list is not a holder. v2.2's map-based
+measurement has two gaps: the release-boundary undercount (map entry
+gone, by_quadrant Arc still alive) and the uncounted output image.
+Corrected measurement: a Drop-based central live-bytes counter (exact,
+holder-agnostic), with the map count as cross-check. T4a amended
+(forced misses, byte-identical output, all-references max-live).
+
+**Consolidated invariants I-6′/I-9′/I-10′ + new I-11/I-12 (§6);
+revised tests (§7); open questions (§8 — repair-allowance tightness,
+exterior autosave cell_form_id probe, recovery-record schema, no in-app
+restart, inter-read window).**
+
+**Decisions still owed:** this safety addendum itself; P2 native-BC
+go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open
+questions; §3.5 water pinning; the 21:42:50 SIGKILL question. No code
+changes authorized by this round.
