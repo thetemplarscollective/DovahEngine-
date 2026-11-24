@@ -6969,3 +6969,25 @@ defect (§89). Its exit record is owed (next launch). The gate
 decision, Step 0 authorization, the 05:17–05:22 launch context, and
 what Dylan pressed the second time (pause or USE) are still owed.
 No code changes authorized by this round.
+
+## §91. GPT report #3 delivered (2026-11-24 ~05:45 EST)
+
+Dylan asked for a report for GPT. Delivered
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261124.md`
+(23,256 B), superseding the 2026-11-22 report. Contents: the
+v0.4.29 phone verdict (route complete, Sven's exits 3/3 PASS, the
+drain finding — fire-frame check FAIL by the letter, during-build
+peak 292 vs ~490 proving the revision works, with the recommendation
+to move the A1 check to the during-build peak); the two new defects
+(pause crash — wgpu device loss + panic cascade, root cause unknown;
+Trader top-door targeting — cause confirmed, eye-gate admits the
+upper door); the death accounting (tally 19, full table, #17 LMKD at
+66.5 MB, the 05:17 SIGKILL-is-not-the-pause-crash correction); the
+accepted design chain (v2 + v2.1 + v2.2 + addendum + checklist,
+planning phase closed); the measurement separation; other state
+(face fix phone-verified, P2 probe YES, fire/lighting, interface,
+character, 120 Hz); what's owed (7 items); and 6 questions for GPT
+(the drain gate, the pause crash vs Step 0, the Trader-door
+targeting rule, the death accounting, the Step 0 scope, the 0.75×
+calibration). No build authorized by this round — the gate decision
+is still owed.
