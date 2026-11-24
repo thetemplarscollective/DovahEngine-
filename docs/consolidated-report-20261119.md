@@ -7769,3 +7769,91 @@ The pause-crash investigation (Church) was still running when the
 report was written — the report notes it as in progress, findings to
 follow. No fix is proposed for the pause crash before the cause is
 identified.
+
+## §102. Pause-crash investigation (Church, read-only) — the menu code is not the variable, the cause is not identified (2026-11-24 ~16:01 EST)
+
+Church (03) completed the read-only investigation under the existing
+authorization (owner decision point 3). Handoff:
+`docs/pause-crash-investigation-draft.md` (702 lines, 38.8 KB,
+commit `b6901c5`). No source file was edited, no build or test was
+run. Jarvis PERSONALLY re-verified the five load-bearing claims
+below (all confirmed).
+
+**The pause menu code is not the variable.** `git log
+8814dae..2490fe5` (v0.4.26 → v0.4.29) shows ZERO commits touching
+`pause.rs` or `ruffle.rs` — Jarvis-verified (0 lines). The pause
+menu code and the Ruffle code are byte-identical between v0.4.26
+(pause survives 2/2, in the inn) and v0.4.29/30 (pause crashes 3/3,
+in the exterior). The game state at open time is the variable.
+
+**The pattern (Jarvis-verified):** pause in the inn, early (fresh
+cache, 0 evictions) survives 2/2 — g9rs (menu +41.938s, run to
++83.635s, 0 device-loss lines) and hxwn (menu +51.409s, run to
++139.678s, 0 device-loss lines; hxwn later died LMKD #15 during a
+transition, a different cause). Pause in the exterior, late (1,483
+evictions, 1,704 decodes) crashes 3/3. No pause in the exterior,
+late does not crash 1/1 (m82k). Scene + session length + version
+are confounded in the existing logs — the tests below separate
+them.
+
+**The panic cascade is fully explained and is DOWNSTREAM of the
+device loss:**
+- Panic #1 is the cluster buffer re-creation on a dead device —
+  the amdt backtrace proves it (`prepare_clusters_for_cpu_clustering`
+  → `ViewClusterBindings::write_buffers` → `create_buffer_init`).
+  It hits the cluster buffer only because that buffer is re-created
+  on most frames (the `changed` flag). The cluster buffer was
+  8–13 KB in the surviving inn runs vs 0–1 KB in the crashing
+  exterior runs — size is RULED OUT (H4).
+- Panic #2 is the surface dropping with a live `SurfaceTexture` —
+  and the v0.4.9 teardown fix is DEFEATED by panic #1: Prepare
+  panics, Cleanup never runs, the fix never executes. Jarvis-verified:
+  0 "teardown fix" lines in all three crash logs. Fixing the cascade
+  would change the crash signature, not prevent the crash.
+- Panic #3 is the destructor panic during unwinding → SIGABRT.
+
+**The device loss is a driver-side event.** Reason `Unknown` in all
+three runs. ZERO `wgpu error:` (validation) lines before any loss —
+Jarvis-verified (0 in all three crash logs). The driver reported
+DEVICE_LOST, not OOM (which would have surfaced as a `wgpu error:`
+line via the uncaptured-error handler). On Adreno that points to a
+GPU hang + watchdog reset (H1) or a driver-side allocation failure
+surfacing as DEVICE_LOST (H2).
+
+**Ruled out:** the render stall (55× variance, H5), the cluster
+buffer size (H4), a wgpu validation error (H7), an autosave on
+pause (H8 — autosave fires only on door transitions), a new render
+target/surface/camera (H9 — the pause UI is pure Bevy UI on the
+existing view, "1 views" throughout), immersive mode (H11), and a
+pause-menu code change (H6).
+
+**Strongest suspect (SUSPECTED, not confirmed): H1 — a GPU hang →
+Adreno watchdog reset → VK_ERROR_DEVICE_LOST.** The 2.5–3.8 s delay
+matches a watchdog timescale, and the exterior's GPU is already
+heavily loaded. The honest gap: the expensive UI work (text layout,
+atlas upload for the 339 quest rows — Jarvis-verified: the amdt log
+line `[+61.879s] quest index built: 339 journal quests (44 ms)`)
+happens in frames 1–2 after open, while the loss happens 40–60
+frames later — so the hanging submission is unidentified. H2 (GPU
+memory exhaustion/fragmentation) is the second suspect, weakened by
+the driver reporting DEVICE_LOST rather than OOM. H3 (Ruffle HUD
+left in a bad state) and H10 (thermal throttling → false hang
+detection) are weak suspects.
+
+**The single most informative next step: T1 — open the INVENTORY
+in the exterior, late in a run.** Same 9-step route; after the
+final exterior build, open the inventory (BAG button) instead of
+pause, leave it 10 s, close it, then open pause (to confirm the
+crash still reproduces in the same run). If the inventory crashes
+too, the trigger is the STATE (any menu in the exterior); if it
+survives and pause then crashes, the trigger is pause-specific
+(the 339-row quest list). One phone run, no code change. The
+handoff also specifies T2 (fresh exterior spawn, isolating scene
+vs session), T3 (instrument the pause window), T4 (lower texture
+budget), T5 (HUD disabled), and T6 (the teardown-fix gap — a
+crash-signature fix, NOT a cause fix).
+
+**Bottom line: the cause of the device loss is NOT identified.**
+H1 is the strongest suspect, but it is SUSPECTED, not CONFIRMED.
+No fix will be implemented until T1–T3 (or equivalent) identify the
+trigger. The T1 run is the ask to the owner.
