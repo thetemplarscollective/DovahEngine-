@@ -8658,3 +8658,105 @@ session is not necessary. If T2 survives 30 s, that FAVORS
 accumulated-session effects (the trigger needs the transitions,
 the evictions, the churn) — but it does NOT conclusively prove
 them. A single run can also miss an intermittent failure.
+
+## §112. T2 result — the inventory SURVIVES in the exterior, minimal session; a ~6 s render stall during menu-less play, recovered (2026-11-24 ~17:54 EST)
+
+Dylan ran T2 and sent the log (509 lines, archived
+`gameplay/dovahengine-startup-v0430-t2-20261124.log`). v0.4.30,
+commit 577bcec, config budget 4096 / aniso 4 / persistent ON/8192
+/ no_shadows off. Disk cache WARM (511 entries / 4,135 MB).
+Dylan's report: "No crash." The log confirms it.
+
+### The run
+
+Fresh launch in the inn (419 real meshes, 256 textures, 0
+evictions, 0 re-decodes). One door transition to the Riverwood
+exterior (5,-11): 1,051 real meshes, 249 textures, P1 fired (256
+evictions, 1,872 MB — the inn's set), 60 re-decodes. Exterior
+build done +77.193s. Peak RSS 1,951 MB (inn Objects phase — the
+same peak-by-first-build pattern).
+
+- **+81.271s: inventory opened** (press +81.516s) — 4.1 s after
+  the exterior build finished, as the procedure required.
+- **+100.638s: inventory closed.** Open for **19.4 seconds**.
+  (The procedure asked for 30 s; Dylan closed it at 19.4 s. The
+  window covered is therefore shorter than T1's 23 s
+  time-to-crash — noted honestly. But T1's first fence timeout
+  came ~1 s after open and its stall was ~11 s; T2 shows no stall
+  at all in 19.4 s, so the evidence against a first-stall event in
+  T2 is strong.)
+- **+102.040s: pause #1 opened** (NOT in the procedure — Dylan
+  opened it again, as in T1b). Survived ~25 s (the Ruffle HUD
+  resumed stepping by ~+127s, which only happens with no menu
+  open).
+- **+141.781s: pause #2 opened.** Survived 5.4 s to the clean
+  exit.
+- **+147.176s: clean exit** (`app.run() returned`).
+
+**Zero crash signatures** (grep: 0 `device lost` / 0 `wgpu
+error` / 0 `panic` / 0 `Fence` lines in the run body — the only
+matches are the handler-installation line and the historical
+CRASH_NATIVE exit-info record for death #22 in the log head).
+
+### Render-phase maxes — no stall during either menu
+
+| Window | State | Render max |
+|---|---|---|
+| 3 | Inventory open (open frame) | 190.1 ms |
+| 4–6 | Inventory open, steady | 61.4 / 63.5 / 45.0 ms |
+| 7–11 | Pause #1 open | 109.1 / 79.9 / 49.3 / 44.9 / 51.5 ms |
+| 12 | Pause close → normal play | 366.7 ms |
+| **13** | **Normal play, NO menu open** | **6,035.2 ms** |
+| 14 | Normal play | 102.0 ms |
+
+(Window 0's 5,109.8 ms is the startup/loading phase — update max
+4,811.5 ms in the same window — not a GPU stall.)
+
+### The ~6 s stall during menu-less play (the most important new finding)
+
+Window 13's render-phase max is **6,035.2 ms** — a ~6 s render
+stall. It happened during MENU-LESS exterior play: the Ruffle HUD
+resumed stepping (perf ruffle windows 4–5, +132.782s and
++138.323s), which only happens with no menu open. **The app
+RECOVERED** — window 14 render max 102.0 ms, FPS normal, clean
+exit at +147.176s. No device loss, no crash.
+
+By the §11 mechanism (render stall = fence wait), a 6 s render
+max is consistent with a fence wait of ~6 s — but it is NOT
+confirmed: no bug report was taken for T2 (no crash, so none was
+collected), and the engine log cannot show framework fence waits.
+What IS established: (1) a long render stall can occur with NO
+menu open — the stall mechanism is not menu-specific; (2) a long
+render stall does NOT necessarily lead to a device loss — the app
+recovered. This is the first long render stall observed outside a
+menu window in the runs analysed so far.
+
+### The verdict
+
+**T2 SURVIVED.** The inventory in the exterior, minimal session,
+19.4 s, no crash, no stall. Pause in the exterior, minimal
+session, survived twice more. The contrast is now sharp:
+
+| Condition | Inventory | Pause |
+|---|---|---|
+| Inn, fresh session | 1/1 survive (T1b) | 3/3 survive |
+| Exterior, minimal session (1 transition) | 1/1 survive (T2) | 2/2 survive (T2) |
+| Exterior, full session (9 transitions) | 1/1 crash (T1) | 3/3 crash |
+
+**This FAVORS accumulated-session effects** — the trigger needs
+the transitions, the evictions, the churn, not just the exterior.
+Per §111, it does NOT conclusively prove them: a single run can
+miss an intermittent failure, and T2's inventory window (19.4 s)
+was shorter than the 30 s target and T1's 23 s time-to-crash.
+
+**The next smallest test (proposed): repeat T1** — the full
+baseline route + inventory at the end, using the existing T1
+procedure. If it crashes again, that's 2/2 for the full session
+against 0/2 for the minimal/fresh sessions. If it survives, the
+failure is intermittent and the session hypothesis weakens.
+
+### Exit-info head
+
+[0] USER_REQUESTED (pid 27994, ts 1795559766394) — the T1b run's
+clean exit, confirming T1b ended by Dylan closing the app. No new
+deaths. **Death tally unchanged: 22.**

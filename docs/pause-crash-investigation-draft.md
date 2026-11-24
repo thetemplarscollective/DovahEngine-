@@ -2135,3 +2135,45 @@ mechanism (a GPU stall tripped by menu-open rendering) is
 compatible with either the exterior's load or the accumulated
 session state being the missing ingredient. No hypothesis is
 ruled out or confirmed by T1b alone. Death tally unchanged: 22.
+
+## 14. T2 result — the inventory survives in the exterior, minimal session; a ~6 s stall with no menu open, recovered (2026-11-24 ~17:54 EST)
+
+**The run.** Fresh launch, v0.4.30, warm disk cache. One door
+transition to the Riverwood exterior (5,-11). Inventory opened
++81.271s (4.1 s after the exterior build finished), closed
++100.638s — **open 19.4 s, no crash, no stall** (render maxes
+190.1 / 61.4 / 63.5 / 45.0 ms). Pause opened twice afterwards
+(+102.040s, ~25 s; +141.781s, 5.4 s) and survived both times.
+Clean exit +147.176s. Zero crash signatures.
+
+**The ~6 s stall during menu-less play.** Window 13's render-phase
+max is 6,035.2 ms — a ~6 s render stall during MENU-LESS exterior
+play (the Ruffle HUD had resumed stepping, which only happens with
+no menu open). **The app recovered** (window 14 render max 102.0
+ms, clean exit). By the §11 mechanism this is consistent with a
+fence wait, but NOT confirmed — no bug report was taken for T2.
+What IS established: a long render stall can occur with no menu
+open (the stall mechanism is not menu-specific), and a long render
+stall does not necessarily lead to a device loss. First long stall
+observed outside a menu window in the runs analysed so far.
+
+**The verdict.** T2 SURVIVED — this FAVORS accumulated-session
+effects (the trigger needs the transitions, the evictions, the
+churn, not just the exterior) but does NOT conclusively prove
+them (a single run can miss an intermittent failure, and T2's
+19.4 s window was shorter than the 30 s target and T1's 23 s
+time-to-crash). The contrast is now sharp: exterior + minimal
+session (inventory 1/1, pause 2/2 survive) vs exterior + full
+session (inventory 1/1, pause 3/3 crash).
+
+**The next smallest test (proposed): repeat T1** — the full
+baseline route + inventory at the end, using the existing T1
+procedure. If it crashes again, that's 2/2 for the full session;
+if it survives, the failure is intermittent.
+
+**Hypothesis standing after T2:** H1 SUSPECTED (strongest),
+unchanged — but the 6 s menu-less stall refines it: the GPU stall
+mechanism is not menu-specific, and a stall alone does not cause a
+device loss. Something more (a longer stall, a second event, or
+specific session conditions) is needed for the loss. Death tally
+unchanged: 22.
