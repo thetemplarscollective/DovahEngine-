@@ -1443,3 +1443,579 @@ messages as INCONCLUSIVE.
 device-loss fix (it addresses a downstream cleanup panic); do NOT
 implement speculative GPU workarounds; do NOT begin another
 architecture cycle.
+
+---
+
+## 11. T1: the inventory reproduces the crash — the first fence timeout (2026-11-24)
+
+**Status: INVESTIGATION ONLY. No source file was edited, no build was run,
+no test was run. No fix is proposed here — the fix comes after the cause is
+identified.**
+
+This section extends §§1–10 with the T1 result: Dylan ran the T1
+procedure (v0.4.30, the original baseline route, inventory instead of
+pause) and the crash reproduced with the INVENTORY — no pause-menu press
+at any point. GPT analysed the Samsung Android bug report; the findings
+file is
+`~/workspace/user/files/dovahengine_T1_bugreport_findings_20261124_37_bmmd.md`.
+The bug-report ZIP itself is NOT available to this investigation (only
+GPT's findings), and the standalone T1 startup log has NOT been sent —
+the engine lines quoted below are from the bug report's dumpstate.txt
+(which captured the engine's stdout/stderr). All dumpstate.txt line
+numbers are GPT's, from the ZIP's 347-MB dumpstate.txt.
+
+---
+
+### 11.1 The T1 timeline (GPT's findings + engine-log correlation)
+
+| Time (EST) | Evidence | dumpstate line |
+|---|---|---:|
+| 16:54:18.918 | `inventory opened` (`[+210.989s]`) | 270794 |
+| 16:54:19.225 | `press: bag #1 -> inventory opened` | 270803 |
+| 16:54:22.951 | DovahEngine PID 6118 / render TID 6311: `Fence: waitForever: Throttling EGL Production: fence 281 didn't signal in 3000 ms` | 271443 |
+| 16:54:23.468 | Android window-manager-side fence 1084 didn't signal in 3000 ms | 271460 |
+| 16:54:23.470 | SurfaceFlinger `RE Completion` fence 110 didn't signal in 3000 ms | 271463 |
+| 16:54:23.970 | SystemUI acquire fence 686 didn't signal in 3000 ms | 271583 |
+| 16:54:30.977 | Engine reports render-phase maximum **10,990.7 ms** | 272719 |
+| 16:54:30.992 | Engine reports RSS **890 MB**, run peak **2246 MB**, swap **1594 MB** | 272725 |
+| 16:54:35.997 | Engine reports subsequent window running **30.9 fps** (rendering resumed) | 273645 |
+| 16:54:41.782 | Engine reports RSS **884 MB**, run peak **2246 MB**, swap **1599 MB** | 274360 |
+| 16:54:41.786 | `Adreno-GSL`: `panel.gpuSnapshotPath is not set. not generating user snapshot` | 274361 |
+| 16:54:41.787 | `wgpu device lost: Unknown — Device is lost` | 274362 |
+| 16:54:41.805 | `exiting on wgpu device error (AppExit::error)` | 274365 |
+| 16:54:41.809 | Same mapped-range panic as the previous crashes | 274368 |
+| 16:54:42.228 | `thread caused non-unwinding panic. aborting.` + Android `Fatal signal 6 (SIGABRT)` | 274872–73 |
+
+**Tombstone:** `FS/data/tombstones/tombstone_30`, timestamp 16:54:42.578
+EST, process uptime 236 s, PID 6118, TID 6311, `SIGABRT`. Frames are
+byte-identical at the same `libdovah_app.so` build offsets as tombstones
+28 and 29 (the prior v0.4.30 crashes) — CONFIRMED by GPT's comparison:
+the same downstream panic/abort path (§3, §8).
+
+**Engine-clock anchor (CONFIRMED):** "inventory opened" carries
+`[+210.989s]` at 16:54:18.918, so the engine clock's zero is
+≈16:50:47.9. The tombstone's process uptime (236 s at 16:54:42.578)
+puts the process start at ≈16:50:46.6 — the ~1.3 s difference is the
+app-init time before the engine clock starts. The two clocks agree;
+the correlation is sound.
+
+**No pause-menu press was recorded at any point** (GPT's targeted
+app-log review). **No inventory-close event was found** — the
+inventory stayed open from 16:54:18 until the crash
+(`close_inventory_ui`, inventory.rs:1670, logs "inventory closed";
+no such line appears). The T1 run's peak RSS (2,246 MB) is higher
+than the three baselines (1,667 / 2,089 / 1,852 MB); the RSS at the
+loss (884 MB) is in the same range as the pause crashes (541–904
+MB) — not memory pressure at the moment of the loss.
+
+---
+
+### 11.2 The fence-wait mechanism (what waits, on what, and what an unsignaled fence implies)
+
+**The message's source (CONFIRMED, AOSP source read directly).** The
+"Throttling EGL Production" wait is in
+`BufferQueueProducer::queueBuffer`
+(`platform/frameworks/native/libs/gui/BufferQueueProducer.cpp`):
+
+```cpp
+// Wait without lock held
+if (mCore->mConnectedApi == NATIVE_WINDOW_API_EGL) {
+    // Waiting here allows for two full buffers to be queued but not a
+    // third. In the event that frames take varying time, this makes a
+    // small trade-off in favor of latency rather than throughput.
+    mLastQueueBufferFence->waitForever("Throttling EGL Production");
+    mLastQueueBufferFence = fence;
+}
+```
+
+When the app queues a new frame buffer, the producer waits on the
+fence from the PREVIOUS `queueBuffer` call (`mLastQueueBufferFence`).
+The name is legacy: the Vulkan WSI connects the ANativeWindow with
+the EGL API value (the `NATIVE_WINDOW_API` enum predates Vulkan),
+so the throttle fires for Vulkan presents too. Our app uses Vulkan
+only — no EGL is involved. The wait is in the PRESENT path, not the
+acquire path (acquire uses `vkAcquireNextImageKHR` with a timeout
+that returns `SurfaceError::Timeout` — a different mechanism).
+
+**The full wait chain (CONFIRMED, source-verified at each step):**
+
+```
+Bevy render thread (TID 6311)
+  → render_system (bevy_render-0.20.1/src/renderer/mod.rs:122-123:
+    `window.present(&render_queue)` when a view needs present)
+  → Window::present → wgpu Queue::present
+  → wgpu-core Surface::present → wgpu-hal NativeSwapchain::present
+  → vkQueuePresentKHR (wgpu-hal-30.0.2/src/vulkan/swapchain/native.rs:615)
+  → Adreno driver WSI → ANativeWindow::queueBuffer
+  → BufferQueueProducer::queueBuffer (AOSP frameworks/native)
+  → mLastQueueBufferFence->waitForever("Throttling EGL Production")
+  → BLOCKED (the previous frame's GPU work hadn't finished)
+```
+
+The render thread is Bevy's render-world thread (pipelined
+rendering runs the render schedule, including present, on a
+dedicated thread). TID 6311 is confirmed as the render thread by
+the tombstone (the abort happened there — panic #1 is in the render
+world's Prepare, §3.2) and by the fence-wait line itself (same TID).
+
+**What the fence is (CONFIRMED).** The fence passed to `queueBuffer`
+is the previous frame's GPU-completion fence: it signals when the
+GPU has finished the work that rendered into that buffer. The AOSP
+sync framework guarantees: "When a fence becomes signaled, all
+commands issued before the fence are complete because the kernel
+driver or hardware block executes commands in order"
+(source.android.com, Synchronization framework). The fence gates
+ALL prior GPU commands on its timeline — not just one draw.
+
+**What "throttling" means (CONFIRMED).** The producer (the app's
+render thread) is held back from queuing a third buffer until the
+GPU finishes the previous frame. It caps the app at two buffers in
+flight — a latency/throughput trade-off, not an error path. Under
+normal operation the fence signals within milliseconds and the wait
+is invisible.
+
+**What an unsignaled fence after 3000 ms implies (CONFIRMED).** The
+GPU had not finished the previous frame's work 3 s after it was
+queued. Normal frame GPU time in the exterior is ~30–70 ms (13–30
+fps) — a 3 s+ wait is a ~50–100× overrun. This is a stall, not
+slowness.
+
+**What `waitForever` does (CONFIRMED, AOSP `libs/ui/Fence.cpp`
+read directly from googlesource, main branch):**
+
+```cpp
+status_t Fence::waitForever(const char* logname) {
+    ...
+    int warningTimeout = 3000;
+    int err = sync_wait(mFenceFd, warningTimeout);
+    if (err < 0 && errno == ETIME) {
+        ALOGE("waitForever: %s: fence %d didn't signal in %u ms", ...);
+        struct sync_file_info* finfo = sync_file_info(mFenceFd);
+        if (finfo) {
+            // status: active(0) signaled(1) error(<0)
+            ALOGI("waitForever: fence(%s) status(%d)", ...);
+            // ... one line per sync point:
+            // "waitForever: sync point: timeline(%s) drv(%s)
+            //  status(%d) timestamp(...)"
+        }
+        err = sync_wait(mFenceFd, TIMEOUT_NEVER);
+    }
+    return err < 0 ? -errno : status_t(NO_ERROR);
+}
+```
+
+Three consequences, all CONFIRMED from the source:
+1. The timeout line is logged ONCE, at 3 s — then the wait continues
+   silently and indefinitely (`TIMEOUT_NEVER`). The absence of
+   further DovahEngine fence lines after 22.951 does NOT mean the
+   wait ended; it means `waitForever` only logs once.
+2. The sync-point detail lines (fence name, status, and per-point
+   timeline / driver / status / timestamp) are printed IMMEDIATELY
+   after the timeout line. For our fence 281 they should be in the
+   raw logcat directly after dumpstate.txt line 271443. GPT's
+   findings do not quote them — they are the single most valuable
+   missing evidence (§11.8): the timeline name identifies which GPU
+   timeline the pending work is on (expected: a `kgsl-3d0` timeline
+   for Adreno 3D work), the status distinguishes pending (0) from
+   errored (<0), and the timestamp says when the pending work was
+   submitted.
+3. The wait STARTED 3000 ms before the log line: ~16:54:19.951,
+   ~1.03 s after the inventory opened (§11.3).
+
+**A published parallel (not proof).** PPSSPP issue #18806 (Vulkan
+app, device loss on ARM GPUs) shows the SAME signature: the
+`Throttling EGL Production` fence timeout, clean Vulkan validation,
+and — on one device — "after the bug hit it stumbles along at 1fps
+for a few frames, hangs, and dies after a delay." A different app
+on Mali, not Adreno — cited as a parallel mechanism signature only,
+not as evidence about our cause.
+
+---
+
+### 11.3 The submissions preceding the first fence timeout
+
+**Timing arithmetic (CONFIRMED).** The fence wait started
+~16:54:19.951 (3 s before the 22.951 log), ~1.03 s after the
+inventory opened (18.918). At 15–30 fps that is ~15–30 frames after
+the open. The fence gates the PREVIOUS frame's GPU work (submitted
+~1 frame before the wait started, ≈16:54:19.9). The stalled
+submission is therefore a STEADY-STATE frame ~1 s after the open —
+NOT the open-frame work (frames 1–2, ~0.1 s after open). If the
+open-frame uploads had stalled the GPU, the fence wait would have
+started ~0.1 s after the open, not ~1 s after it.
+
+**What the inventory open submits (frames 1–2, CONFIRMED from the
+code).** All of this runs in the open frame's `Update` tuple
+(inventory.rs:1445–1475 — the systems run in listed order):
+- `toggle_inventory` → `open_inventory_ui` (inventory.rs:1626):
+  sets `open.0 = true`, selects the first visible stack, loads the
+  interface icons on first open (`load_interface_icons`,
+  inventory.rs:2386 — THREE small DDS decodes, `e`/`r`/`tab`, via
+  `dds_to_bevy_image`, synchronous on the main thread, + 3 GPU
+  texture uploads), and spawns the inventory UI
+  (`spawn_inventory_ui`, inventory.rs:2443 — one row per visible
+  stack at a 35 px pitch; the player's inventory in a fresh run is
+  the starting outfit plus pickups, an order of magnitude smaller
+  than pause's 339 quest rows; the exact count is unmeasured — the
+  engine does not log it).
+- `spawn_item_model_on_open` (item_model.rs:325, same Update, after
+  the toggle): spawns the item-model rig (root + camera + light)
+  and the selected item's ground model — a NIF load + convert on
+  the main thread (`spawn_item_model_parts`, item_model.rs:263),
+  mesh uploads, and `doll_material` texture decodes
+  (player_model.rs:239 — a synchronous DDS decode per distinct
+  diffuse path, `dds_to_bevy_image`, + a GPU texture upload).
+- The Ruffle HUD suspension (ruffle.rs:1121 — `menu_open` includes
+  `inventory_open`) and the UI text layout + glyph atlas uploads
+  (frames 1–2, as for pause, §8.5.1).
+
+**What is submitted per frame while the inventory is open and
+steady (CONFIRMED from the code):**
+- The 3D scene, unchanged (898 objects / 1,884 sub-meshes in the
+  exterior, rendering at 13–30 fps behind the menu).
+- The UI pass: the UI buffers are created once and rewritten per
+  frame, NOT re-created (§8.5.1). `refresh_inventory_ui`
+  (inventory.rs:1831) rebuilds the UI ONLY when the inventory,
+  selection, tab, or focus changed — input-driven only, like pause
+  (§2.1.5). While the inventory is open and steady, no UI rebuild
+  happens. (The Bevy UI pass itself already runs during normal play
+  — the touch controls are Bevy `Node`/`ImageNode` entities,
+  touch.rs:676–769 — so the menu ADDS UI entities to an existing
+  pass; it does not start one.)
+- The second view (§11.3.1): the item model + 1 light, re-rendered
+  per frame into the 740×410 target. `apply_item_model_yaw`
+  (item_model.rs:439) rewrites the yaw root's rotation EVERY frame
+  (one assignment; the transform is re-extracted each frame).
+- The cluster buffers, re-created per frame for BOTH views
+  (§8.5.1's mechanism, now × 2 views — still ≤13 KB each).
+
+**11.3.1 The second view, explained (CONFIRMED).** The inventory
+spawns a second `Camera3d` — `ItemModelCamera`
+(item_model.rs:207–222) — rendering the selected item's 3D ground
+model into a 740×410 `Rgba8UnormSrgb` offscreen render-target
+texture (`RenderTarget::Image`), on render layer 2, with its own
+`PointLight` (item_model.rs:226–234). The rig (root + camera +
+light + model meshes) is spawned on open by
+`spawn_item_model_on_open` and despawned as a group on close
+(`ItemModelEntity` marker; close_inventory_ui, inventory.rs:1670).
+The render-target texture itself is created ONCE at Startup
+(`create_item_model_target`, item_model.rs:71 — `Image::new_target_texture(740, 410, Rgba8UnormSrgb)`),
+NOT on open — no texture allocation happens on the open frame.
+The cluster diag counts `ViewClusterBindings` — one per camera view
+(ruffle.rs:1326, 1355–1356) — so `cluster diag: 2 views` is the main
+camera + the item-model camera. The second view adds a full 3D PBR
+pass (clustering, opaque pass, its own cluster buffers) + a
+render-target texture the UI samples. It does NOT touch the
+swapchain (the target is an offscreen `Image`, not the window).
+
+**The timing conclusion (CONFIRMED as arithmetic, SUSPECTED as
+mechanism).** The stalled submission is a steady-state frame ~1 s
+after the open — the 3D scene + the menu UI + (for inventory) the
+second view. The open-frame uploads (icons, NIF, textures, atlases)
+had already completed. The trigger is therefore in the STEADY-STATE
+rendering with a menu open, not in the open-frame work. Which
+steady-state addition stalls the GPU is NOT identified (§11.4–11.5).
+
+
+---
+
+### 11.4 Inventory vs pause: shared and differing code paths
+
+**Shared (the trigger is in what they have in common):**
+
+| Shared path | Pause | Inventory |
+|---|---|---|
+| Menu-open state flip (`open.0 = true`) + UI rebuild | pause.rs:2143–2150 | inventory.rs:1626–1655 |
+| Text layout + glyph atlas uploads (one-time, frames 1–2) | 339 quest rows | A handful of item rows |
+| Ruffle HUD suspension (`menu_open` incl. the menu) | ruffle.rs:1121 | ruffle.rs:1121 (same line) |
+| 3D scene keeps rendering behind the menu | §2.1.6 | Same (world shows through — the inventory root has NO background) |
+| UI pass on top of the 3D passes | §2.1 | Same |
+| UI rebuilds input-driven only, never per-frame | §2.1.5 | inventory.rs:1831 (change-gated) |
+| No surface reconfigure / resize / new camera for the menu itself | §8.5.3 | The menu UI itself: same (the second view is separate, below) |
+| Fifo present, no present-mode change | §2.1.6 | Same |
+
+**Differing:**
+
+| Difference | Pause | Inventory |
+|---|---|---|
+| Second view (item-model camera + render target + light) | NO (1 view) | YES (2 views, §11.3.1) |
+| Quest list (339 rows of text) | YES | NO |
+| Item list | NO | YES (handful of rows) |
+| Interface icons (3 DDS, first open) | NO (loads via `ensure_interface_icons` only if dialogue/pause opened first) | YES (synchronous on first open) |
+| Item-model NIF + material/texture uploads on open | NO | YES |
+| Fullscreen fader (55% black) | YES (`FADER_BG`, pause.rs:220) | NO (world shows through) |
+
+**Logical consequences (CONFIRMED by the two crash sets):**
+- The second view is NOT necessary for the crash — pause crashes
+  with 1 view. Whatever the second view adds, the trigger does not
+  need it.
+- The quest list is NOT necessary for the crash — the inventory
+  crashes without it. (Per the owner's §106 rule, this weakens the
+  quest list as a NECESSARY cause; it does NOT conclusively
+  exonerate it as a contributing factor — §11.7.)
+- The trigger is in the SHARED paths: the menu-open state, the UI
+  rebuild, the Ruffle suspension, and the steady-state rendering of
+  the 3D scene + the enlarged UI pass. Which shared element stalls
+  the GPU is NOT identified.
+
+**The timing difference, reinterpreted (SUSPECTED).** Pause reached
+device loss 2.5–3.8 s after open (v0.4.30) or 14.8 s (v0.4.29);
+inventory reached it 23 s after open. But the FIRST GPU event
+happens at a similar time in both: the inventory's fence wait
+started ~1 s after open; the pause losses at 2.5–3.8 s are
+consistent with a fence wait that started ~1 s after open and was
+cut short by the device loss BEFORE the 3 s log threshold (a wait
+of 1.5–2.8 s never logs — `waitForever` only logs at 3 s). The
+timing difference may therefore be about RECOVERY, not the trigger:
+in T1 the GPU recovered from the first stall and the loss came
+~19 s later; in the v0.4.30 pause crashes the loss came during (or
+just after) the first stall. **Prediction (untested):** a bug report
+from a pause crash would show either a fence timeout (if the wait
+exceeded 3 s before the loss) or none (if the loss came first) —
+either outcome is consistent with the same mechanism. The engine
+log cannot show this either way — only the bug report can.
+
+**A quantitative parallel (correlation, not proof).** The v0.4.29
+pause crash's render-phase max was 11,338.3 ms; T1's is 10,990.7
+ms — both ~11 s. In T1 the ~11 s is CONFIRMED as the fence wait
+(§11.5). The v0.4.29 run has no bug report, so its 11.3 s stall
+cannot be confirmed as a fence wait — but the match is consistent
+with the same mechanism. The v0.4.30 pause crashes' shorter render
+maxes (204.7 / 1,995.5 ms) are consistent with the loss cutting the
+wait short (above), or with the perf window being cut off by the
+loss before the stall completed.
+
+---
+
+### 11.5 Upstream GPU failure vs application CPU waiting
+
+**Two questions, two answers:**
+
+**(a) Is the app's render thread BLOCKED waiting on a fence?
+CONFIRMED — yes.** The fence-wait line is on the render thread
+(TID 6311), inside the present path (§11.2). The render thread was
+in `queueBuffer`'s `waitForever` from ~16:54:19.951 until the fence
+signaled (~16:54:30.95). The engine's render-phase max of
+10,990.7 ms IS this wait: the render span measures CPU wall time
+in the render systems (§8.5.1/H5), and the blocked present is
+inside it. The arithmetic matches to within ~36 ms (wait start
+19.951 → window report 30.977 = 11.026 s, vs the 10,990.7 ms max —
+the difference is the window-reporting granularity). The ~11 s
+"render stall" is a CPU thread blocked on unsignaled GPU work, not
+11 s of CPU computation.
+
+**(b) Is the GPU itself stalled (not executing work)? SUSPECTED —
+strong evidence, not proof.** The evidence for a GPU-side stall:
+- FOUR fence timeouts within ~1 s (wait starts ≈19.951 / 20.468 /
+  20.470 / 20.970): DovahEngine, the window manager, SurfaceFlinger
+  (`RE Completion`), and SystemUI (acquire). Four independent
+  clients, four different fences, the same ~1 s window. A stall in
+  ONE app's submission would not stop the other three clients'
+  fences from signaling — unless the GPU itself stopped completing
+  work.
+- The SurfaceFlinger `RE Completion` fence is the strongest piece:
+  it signals when SurfaceFlinger's OWN RenderEngine GPU work
+  (compositing) completes. It does not depend on our app's buffers.
+  If the GPU were executing normally, SF's compositing work would
+  complete and the fence would signal — even if our app were slow.
+  It did not signal within 3 s.
+- The GPU executes submissions in order (AOSP sync framework). A
+  single stalled submission blocks everything behind it — which is
+  why one GPU stall produces four fence timeouts across four
+  clients.
+
+**The alternative that keeps (b) SUSPECTED, not CONFIRMED.** A
+single pathological submission FROM OUR APP — one very long-running
+draw, compute dispatch, or upload that takes seconds on the GPU —
+would block the GPU for all clients (in-order execution) and
+produce exactly the four fence timeouts observed. The fence
+evidence proves the GPU did not complete work; it does NOT identify
+the blocking submission. The candidates for the blocking work are:
+(i) a driver/GPU fault (a hang in the GPU or driver — H1's
+mechanism); (ii) a pathological app submission (a draw or upload
+that runs for seconds); (iii) a synchronization deadlock (a
+submission waiting on a fence/semaphore that never signals). The
+raw logcat distinguishes them: the KGSL sync-point lines name the
+timeline and the pending work's submitting context, and a KGSL
+reset record would show a driver recovery (§11.8). No candidate is
+CONFIRMED or RULED OUT from the available evidence.
+
+**The resumption (CONFIRMED).** Rendering resumed at 30.9 fps
+(16:54:35.997) — the fence signaled at ~30.95 and frames flowed
+again for ~6 s before the loss. The GPU was NOT hung continuously:
+it completed the stalled work (or the driver recovered it) and
+rendered normally. Whether the fence signaled because the work
+finally COMPLETED or because the driver RECOVERED the GPU (a KGSL
+recovery signals pending fences, possibly with an error status) is
+UNKNOWN — the raw logcat's KGSL lines would answer it. A full GPU
+reset at ~30.95 is UNLIKELY (it would have surfaced as a device
+loss immediately, not 11 s later), but a soft recovery without
+device loss is possible and unconfirmed either way.
+
+---
+
+### 11.6 The 19-second gap
+
+**What happened in the gap (CONFIRMED).** First fence timeout
+16:54:22.951 → device loss 16:54:41.787 = 18.8 s. In between:
+- ~16:54:30.95 — the fence signaled (the wait ended; the frame
+  completed).
+- 16:54:30.977 — the perf window reported the 10,990.7 ms render max.
+- 16:54:30.992 — mem: RSS 890 MB, peak 2,246 MB, swap 1,594 MB.
+- 16:54:35.997 — the subsequent window ran at 30.9 fps.
+- 16:54:41.782 — mem: RSS 884 MB, peak 2,246 MB, swap 1,599 MB.
+- 16:54:41.786 — `Adreno-GSL`: no user GPU snapshot generated.
+- 16:54:41.787 — device loss.
+
+**Early warning or separate event? (SUSPECTED: early warning of the
+same underlying GPU instability, with a recovery in between.)** The
+fence timeout and the device loss are TWO distinct GPU events — the
+recovery (30.9 fps for ~6 s) proves the first stall ended. They are
+not one continuous hang. But they share the same session, the same
+GPU, and the same menu-open trigger, 19 s apart — the most
+economical reading is one underlying instability (a GPU/driver
+condition the menu-open rendering trips) that first stalled and
+recovered, then failed fatally. A coincidence (two independent GPU
+faults 19 s apart in the same run) is possible but less economical.
+Neither reading is CONFIRMED.
+
+**What the engine log shows in each case (CONFIRMED as a
+distinction).** If the GPU were hung throughout, no frames would
+render after the stall (fps 0, no new perf windows with frames).
+The log shows 30.9 fps — so the GPU recovered. If the GPU recovered
+and then failed again (the observed case), the log shows exactly
+what T1 shows: a stall window, then normal windows, then the loss.
+The 19 s gap is therefore CONFIRMED as containing a recovery — the
+30.9 fps window proves it.
+
+**What is unknown about the gap (needs the raw logcat):** whether
+there were additional fence timeouts between 16:54:36 and 16:54:42
+(a second stall before the loss — GPT's findings mention none, but
+the review was targeted and absence in the findings is not absence
+in the log); whether the driver reset or recovered the GPU after
+the first stall (a KGSL reset record would show it); whether the
+device loss was preceded by any driver warning (Adreno fault/hang
+lines in the 41.7 s window).
+
+---
+
+### 11.7 Updated hypothesis ranking
+
+| Hypothesis | Before (§8.6/§10) | Now | Change |
+|---|---|---|---|
+| H1 — GPU hang → watchdog reset | SUSPECTED (strongest) | SUSPECTED (strongest) | STRENGTHENED: the fence timeouts are the first DIRECT GPU-side evidence of a stall, and the system-wide pattern (4 clients) points at the GPU, not the app. Still NOT confirmed: no GPU snapshot was generated (Adreno-GSL, 41.786), no KGSL reset record was quoted. A watchdog reset is NOT confirmed — do not claim it. |
+| H2 — GPU memory exhaustion / fragmentation | SUSPECTED | SUSPECTED | UNCHANGED. The fence evidence is about completion/synchronization, not allocation. RSS at the loss (884 MB) is in the same range as before. |
+| H3 — Ruffle HUD left in a bad state | SUSPECTED (weak, §10) | SUSPECTED (weak) | UNCHANGED. Both crashing menus suspend the HUD, so the suspension is in the shared paths — but the mechanism (a clean stop path, §8.5.4) is still the problem for H3, and T1 adds no evidence FOR the mechanism. Low priority. |
+| H4 — Cluster buffer size | RULED OUT | RULED OUT | UNCHANGED. (The inventory has 2 views, so 2 cluster buffers per frame — still small, still not the trigger; pause crashes with 1 view.) |
+| H5 — Render stall | RULED OUT as a fixed CPU-stall cause (§10) | REFINED | The render stall is now CONFIRMED as the CPU-side SIGNATURE of the GPU stall (the 10,990.7 ms render max IS the fence wait, §11.5). GPT's caution is accepted: the blanket inference that CPU stalls are unrelated was too strong. A fixed CPU stall as the CAUSE remains ruled out; the render stall is diagnostic evidence, not a cause. |
+| H6 — Pause-menu code change | Softened (§10) | Softened | UNCHANGED. Applies to inventory too: the menu code is unchanged; an interaction with changed engine/scene state is not ruled out. |
+| H7 — wgpu validation error | Softened (§10) | Softened | UNCHANGED. No validation error in T1 either; absence does not prove no misuse. |
+| H8 — Autosave on pause | RULED OUT | RULED OUT | UNCHANGED. (No autosave on inventory open either — autosave fires only on door transitions.) |
+| H9 — New render target / surface / camera | RULED OUT | NARROWED | For PAUSE it remains ruled out (no new render target/camera). For INVENTORY there IS a new render target + camera (the second view, §11.3.1) — but the second view is NOT the trigger (pause crashes without it). H9's scope is now: the second view is a difference, not the trigger. |
+| H10 — Thermal throttling → false hang | SUSPECTED (weak) | SUSPECTED (weak) | UNCHANGED. No thermal data in GPT's findings for T1. |
+| H11 — Immersive mode | RULED OUT | RULED OUT | UNCHANGED. |
+
+**The quest-list hypothesis (pause-specific): WEAKENED
+substantially.** The inventory has no quest list and crashes the
+same way (same downstream path, tombstone-identical). The quest
+list is no longer a NECESSARY cause of the device loss. Per the
+owner's §106 rule, one T1 outcome does NOT conclusively exonerate
+it: the quest list may still be a CONTRIBUTING factor for pause
+(the timing differs — pause 2.5–3.8 s vs inventory 23 s to loss —
+and the quest list's 339 rows could accelerate the failure without
+being necessary). As a necessary cause: weakened. As a contributing
+factor: neither confirmed nor ruled out.
+
+**The shared GPU-sync hypothesis (the trigger is in the shared
+menu-open GPU work): STRENGTHENED.** Two different menus, the same
+failure, the same downstream path, and now GPU-side fence evidence
+of a system-wide stall. The trigger is in what the menus share
+(§11.4) — most plausibly in the steady-state rendering with a menu
+open (~1 s after open, §11.3), not in the open-frame uploads.
+
+**The cause of the device loss is STILL NOT identified.** H1
+remains the strongest suspect, but it is SUSPECTED, not CONFIRMED.
+The fence timeouts prove the GPU stalled; they do not identify the
+blocking submission or confirm a watchdog reset.
+
+---
+
+### 11.8 The smallest next discriminating test / diagnostic
+
+**1. The raw-logcat diagnostic — NO new phone run (the bug report
+already exists). This is the smallest next step.** Extract from the
+existing bug report's dumpstate.txt (the 347-MB ZIP entry):
+- (a) The Fence sync-point lines IMMEDIATELY after line 271443
+  (the fence-281 timeout). Per the AOSP source (§11.2) they name
+  the fence, its status, and each sync point's timeline / driver /
+  status / timestamp. What they would mean: a `kgsl-3d0` timeline
+  with status 0 (active) confirms the pending work is Adreno 3D
+  work that never completed; a negative status (error) means the
+  fence errored (e.g. the GPU context was destroyed); the
+  timestamp says when the pending work was submitted (which
+  submission was stuck).
+- (b) Any KGSL reset / recovery records between 16:54:19 and
+  16:54:42 (search: `kgsl`, `reset`, `recovery`, `hang`, `fault`).
+  A reset record after the first stall confirms the driver
+  recovered the GPU (H1 gains — a driver-side recovery is
+  documented); a reset record just before the device loss confirms
+  the loss followed a reset. Absence is INCONCLUSIVE (the driver
+  may not log it).
+- (c) Any Adreno fault / hang lines in the same window (search:
+  `Adreno`, `a6xx`, `GMU`, `fault`, `hang`, `timeout`). A fault
+  address or a hang-detection line would identify the failing
+  submission's context.
+- (d) Any additional fence timeouts between 16:54:36 and 16:54:42
+  (search: `didn't signal in 3000 ms`). A second stall before the
+  loss would show the GPU stalled again (the loss was preceded by
+  another GPU stall, not a sudden failure from a healthy state).
+  Absence is INCONCLUSIVE (the waits may not have exceeded 3 s
+  before the loss cut them short — §11.4's prediction).
+
+**2. The smallest next PHONE test: inventory in the INN, early
+(T1b).** Fresh launch, open the inventory in the inn within the
+first minute — no route, no transitions, no Trader, no Sven's.
+Leave it open 10 s, close it, note the result. What it isolates:
+the exterior's GPU load vs the menu. **If it crashes:** the trigger
+is the menu (any scene) — the exterior's GPU load is NOT necessary,
+and H1 narrows to the menu's GPU work (the shared paths, §11.4).
+**If it survives 10 s+:** the trigger needs the exterior's GPU
+load — the menu alone is not sufficient (and it matches pause
+surviving 2/2 in the inn, §1.5). Cost: one short phone run, no code
+change, no route. (The complementary test — T2, fresh-exterior
+inventory, §5 — separates scene from session length; T1b is smaller
+because it needs no route at all.)
+
+---
+
+### 11.9 What I did NOT investigate, and why
+
+1. **The raw bug report (dumpstate.txt).** Not available to this
+   investigation — only GPT's findings file. The sync-point lines
+   (§11.2), KGSL reset records, Adreno fault lines, and any
+   additional fence timeouts (§11.8.1) need the raw logcat. Named
+   explicitly above so the parent can retrieve them.
+2. **The standalone T1 startup log.** Not sent yet. The engine
+   lines quoted here are from dumpstate.txt. The standalone log
+   would give the full m1–m7 lines for the T1 run (the fence wait's
+   effect on the measurement lines, the `cluster diag: 2 views`
+   line, the exact inventory-open frame timings, the cache state at
+   startup).
+3. **Whether the v0.4.30 pause crashes also had fence waits.** No
+   bug report was taken for them, and the engine log cannot show
+   framework fence waits. The prediction (§11.4 — a pause-crash bug
+   report would show a fence timeout or none, depending on whether
+   the wait exceeded 3 s before the loss) is untested.
+4. **The exact inventory row count in T1.** The engine does not log
+   it. Bounded by the player's inventory (starting outfit +
+   pickups) — an order of magnitude smaller than pause's 339 rows.
+   The exact count does not change the conclusion (the inventory
+   crashes with a small list).
+5. **Which specific submission blocked the GPU.** The fence
+   evidence proves the GPU did not complete work; it does not
+   identify the blocking submission (§11.5). The KGSL sync-point
+   lines (§11.8.1a) are the evidence that would identify it.
+6. **A fix.** Deliberately not proposed — same rule as §6 item 8
+   and §8.7 item 7. The cause of the device loss is not identified,
+   and the owner's rule is to identify the cause before
+   implementing a fix. No speculative GPU workaround is proposed.
