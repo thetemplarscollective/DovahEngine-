@@ -25,7 +25,7 @@
 
 #[cfg(test)]
 use std::time::Duration;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use bevy::diagnostic::{DiagnosticPath, DiagnosticsStore};
@@ -694,15 +694,83 @@ pub fn phase_mark_render_schedule_start(mut start: ResMut<RenderScheduleStart>) 
     start.0 = Some(Instant::now());
 }
 
+/// M-7b (Step 0): the render-world release observer's memory —
+/// the previous frame's `RenderAssets<GpuImage>` key set + a
+/// render-frame counter (one per `RenderSystems::Cleanup` run).
+/// Kept as `Local` state in [`phase_mark_render_end`] so no
+/// resource registration is needed. `pub(crate)`: the type
+/// appears in that `pub` system's signature, and the system is
+/// registered from another module (`ruffle.rs`), so a private
+/// type would not compile there.
+#[derive(Default)]
+pub(crate) struct M7bRenderState {
+    prev: HashSet<AssetId<Image>>,
+    frame: u64,
+}
+
+/// M-7b (Step 0): the identities released between two frames'
+/// render-world key sets — present in `prev`, absent in
+/// `current`. Sorted by their formatted id for a stable log
+/// order (HashSet iteration is arbitrary). Pure — unit-tested.
+fn m7b_removed(
+    prev: &HashSet<AssetId<Image>>,
+    current: &HashSet<AssetId<Image>>,
+) -> Vec<AssetId<Image>> {
+    let mut removed: Vec<(String, AssetId<Image>)> = prev
+        .difference(current)
+        .map(|id| (format!("{id}"), *id))
+        .collect();
+    removed.sort_by(|a, b| a.0.cmp(&b.0));
+    removed.into_iter().map(|(_, id)| id).collect()
+}
+
+/// M-7b (Step 0): format one render-world release line. The
+/// elapsed time comes from the startup log's `[+...s]` prefix
+/// (there is no elapsed accessor — the logger owns the clock);
+/// the frame is the render-frame counter. This is level (b)
+/// render-world resource release ONLY: the `RenderAssets`
+/// entry disappearing means the render world dropped the GPU
+/// resource. It does NOT claim actual GPU memory reclamation
+/// (level (c), unmeasured on this phone), and it does NOT
+/// observe main-world asset removal (level (a), Cortana's
+/// m7a: line). The correlation with the old scene's identities
+/// happens post-hoc from the log (Cortana's `m7:` line records
+/// the old-scene set).
+fn format_m7b_line(frame: u64, removed: &[AssetId<Image>]) -> String {
+    let ids = removed
+        .iter()
+        .map(|id| format!("{id}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "m7b: render frame {frame}: {} image(s) released from render world: {ids}",
+        removed.len()
+    )
+}
+
 /// Mark the render schedule's end for this frame and record
 /// the render-world CPU duration into the mailbox (+ the
 /// render split when the frame had a Render-schedule start).
 /// Runs in the render world's `RenderSystems::Cleanup` (the
 /// last render set — after the graph has executed).
+///
+/// M-7b (Step 0): this system also observes render-world image
+/// releases. `RenderAssets` removals are processed during the
+/// Render schedule (before Cleanup), so by the time this runs
+/// the current key set is the post-removal state — the
+/// difference from the previous frame's set is exactly the
+/// images the render world released this frame. One `m7b:`
+/// line per frame in which removals occurred (silent frames
+/// log nothing). Observation only: nothing here touches the
+/// render assets.
 pub fn phase_mark_render_end(
     start: Res<RenderPhaseStart>,
     schedule_start: Res<RenderScheduleStart>,
     mailbox: Res<RenderPhaseMailbox>,
+    render_images: Option<
+        Res<bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>>,
+    >,
+    mut m7b: Local<M7bRenderState>,
 ) {
     if let Some(t0) = start.0 {
         let end = Instant::now();
@@ -714,6 +782,25 @@ pub fn phase_mark_render_end(
                 let rest_ms = end.duration_since(t1).as_secs_f64() * 1000.0;
                 accum.record_split(extract_ms, rest_ms);
             }
+        }
+    }
+    // M-7b: one render frame counted per Cleanup run.
+    m7b.frame += 1;
+    match render_images.as_deref() {
+        Some(render_images) => {
+            let current: HashSet<AssetId<Image>> =
+                render_images.iter().map(|(id, _)| id).collect();
+            let removed = m7b_removed(&m7b.prev, &current);
+            if !removed.is_empty() {
+                crate::startup_log::log(&format_m7b_line(m7b.frame, &removed));
+            }
+            m7b.prev = current;
+        }
+        // No render-image assets in this render app (a minimal
+        // or headless setup): clear the memory so no stale set
+        // can produce a spurious removal line later.
+        None => {
+            m7b.prev.clear();
         }
     }
 }
@@ -1280,9 +1367,14 @@ impl MirrorEntry {
 /// `gpu` figures are ESTIMATES (see the module docs on
 /// `AssetUploadMirror`); `extracted` figures are exact
 /// cumulative counts of payload the main world handed off.
+/// `cpu` figures are the CURRENT upload backlog: asset data
+/// still resident in the main world, awaiting extraction
+/// (M-3, Step 0 — the mesh side was missing before: the old
+/// snapshot never summed un-extracted mesh bytes).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UploadSnapshot {
     pub img_cpu_bytes: u64,
+    pub mesh_cpu_bytes: u64,
     pub img_gpu_est_bytes: u64,
     pub img_extracted_cum_bytes: u64,
     pub mesh_gpu_vtx_bytes: u64,
@@ -1456,6 +1548,13 @@ impl AssetUploadMirror {
                 snap.mesh_gpu_vtx_bytes += entry.vtx_bytes;
                 snap.mesh_gpu_idx_bytes += entry.idx_bytes;
                 snap.mesh_gpu_other_bytes += entry.other_bytes;
+            } else {
+                // M-3 (Step 0): the mirror gap — an
+                // un-extracted mesh still holds its CPU-side
+                // vertex/index data, and the old snapshot never
+                // summed it. This is the mesh side of the
+                // upload backlog, symmetric with img_cpu_bytes.
+                snap.mesh_cpu_bytes += entry.total();
             }
         }
         snap
@@ -1465,31 +1564,232 @@ impl AssetUploadMirror {
 /// The mirror system: runs in `Last` so it sees every asset
 /// added during the frame before extraction moves the data
 /// out. Cheap (~1300 HashMap ops/frame at Riverwood scale).
+///
+/// M-3/M-5 (Step 0): this system also watches the scene-build
+/// phase (`SpawnProgress.phase`, flipped inside `spawn_chunk`
+/// in `Update`) and logs one m3:/m5: pair per stage boundary
+/// crossed — the snapshot is fresh for the frame because the
+/// mirror update above ran first. The phase flips are the
+/// boundaries: "spawn start" when a new build's progress
+/// appears, then one pair per phase left behind ("objects
+/// done", "dressing done", "map bake done", "build done").
+/// The progress disappearing (the next door's fire frame
+/// dropping it) logs nothing — the fire frame is covered by
+/// the m7: line. Observation only: nothing here gates,
+/// throttles, or changes any load.
 pub fn mirror_asset_uploads(
     mut mirror: ResMut<AssetUploadMirror>,
     images: Option<Res<Assets<Image>>>,
     meshes: Option<Res<Assets<Mesh>>>,
+    progress: Option<Res<crate::scene::SpawnProgress>>,
+    hud: Option<Res<crate::ruffle::RuffleHudAssets>>,
+    mut phase_state: Local<M3M5PhaseState>,
 ) {
     mirror.update(images.as_deref(), meshes.as_deref());
+    // M-3/M-5: the HUD reservation, when the HUD assets are
+    // prepared (absent = reported as unavailable, never 0).
+    let hud_bytes = hud
+        .as_deref()
+        .map(|a| hud_texture_bytes(a.width, a.height));
+    let current = progress.as_deref().map(|p| p.phase);
+    match (phase_state.last, current) {
+        // A new build appeared. The progress is ALWAYS
+        // constructed at Objects (scene.rs), so every boundary
+        // up to the current phase was crossed — log "spawn
+        // start" plus each of them (a fast build can flip
+        // past Objects inside the same frame the progress
+        // first becomes visible).
+        (None, Some(to)) => {
+            let snapshot = mirror.snapshot();
+            log_m3_m5_stage(&snapshot, hud_bytes, "spawn start");
+            for label in
+                boundaries_crossed(crate::scene::SpawnPhase::Objects, to)
+            {
+                log_m3_m5_stage(&snapshot, hud_bytes, label);
+            }
+            phase_state.last = Some(to);
+        }
+        // The build's progress was dropped (the next door's
+        // fire frame): nothing to log. Reset so the next
+        // build logs "spawn start" again.
+        (Some(_), None) => {
+            phase_state.last = None;
+        }
+        // The build advanced: one m3:/m5: pair per boundary
+        // crossed, from one snapshot.
+        (Some(from), Some(to)) => {
+            let crossed = boundaries_crossed(from, to);
+            if !crossed.is_empty() {
+                let snapshot = mirror.snapshot();
+                for label in crossed {
+                    log_m3_m5_stage(&snapshot, hud_bytes, label);
+                }
+            }
+            phase_state.last = Some(to);
+        }
+        (None, None) => {}
+    }
 }
 
 /// The mirror's mem: line segments, in bytes→MB. Always
-/// emits all five segments when called: a 0 is a measured
+/// emits all six segments when called: a 0 is a measured
 /// 0 (notably `img cpu 0 MB` at steady state — the proof
 /// that no image data sits in the main world).
 pub fn format_mirror_segments(snapshot: &UploadSnapshot) -> String {
     let mb = |b: u64| b / (1024 * 1024);
     format!(
         "img cpu {} MB, img gpu est {} MB, img extracted {} MB, \
-         mesh gpu vtx {} MB idx {} MB other {} MB, mesh extracted {} MB",
+         mesh cpu {} MB, mesh gpu vtx {} MB idx {} MB other {} MB, mesh extracted {} MB",
         mb(snapshot.img_cpu_bytes),
         mb(snapshot.img_gpu_est_bytes),
         mb(snapshot.img_extracted_cum_bytes),
+        mb(snapshot.mesh_cpu_bytes),
         mb(snapshot.mesh_gpu_vtx_bytes),
         mb(snapshot.mesh_gpu_idx_bytes),
         mb(snapshot.mesh_gpu_other_bytes),
         mb(snapshot.mesh_extracted_cum_bytes),
     )
+}
+
+/// M-5 (Step 0): the Ruffle HUD texture's GPU bytes from its
+/// render size. The texture is `Rgba8Unorm` (4 bytes/px),
+/// single mip, single sample — see the `hud_texture` doc in
+/// `ruffle-harness/src/runner.rs` ("The texture is `Rgba8Unorm`
+/// holding sRGB-encoded values") and the target texture
+/// creation in `vendor/ruffle/render/wgpu/src/backend.rs`
+/// (`mip_level_count: 1, sample_count: 1, format:
+/// Rgba8Unorm`). The size is the HUD's render size
+/// (`RuffleHudAssets` width × height, capped at 1280×720 by
+/// `hud_size_for`). At the phone's 1280×720 render target this
+/// is 3,686,400 bytes.
+pub fn hud_texture_bytes(width: u32, height: u32) -> u64 {
+    width as u64 * height as u64 * 4
+}
+
+/// M-3 (Step 0): the upload-backlog line for one stage
+/// boundary. Both figures are MEASURED (the mirror's
+/// current CPU-resident bytes) — the backlog is the asset
+/// data still in the main world, awaiting extraction. The
+/// line is pure formatting; [`log_m3_m5_stage`] writes it.
+pub fn format_m3_line(snapshot: &UploadSnapshot, label: &str) -> String {
+    let mb = |b: u64| b / (1024 * 1024);
+    format!(
+        "m3: {label}: img cpu {} MB, mesh cpu {} MB, backlog total {} MB",
+        mb(snapshot.img_cpu_bytes),
+        mb(snapshot.mesh_cpu_bytes),
+        mb(snapshot.img_cpu_bytes + snapshot.mesh_cpu_bytes),
+    )
+}
+
+/// M-5 (Step 0): the GPU-retention ESTIMATES line for one
+/// stage boundary. The figures are ESTIMATES (texture counts
+/// × decoded sizes, mesh GPU estimates) — labeled as such,
+/// never presented as measured GPU memory. No GPU-memory
+/// instrument exists on this phone (the JNI read is silent).
+/// `hud_bytes` is the Ruffle HUD texture's standing
+/// reservation (see [`hud_texture_bytes`]); `None` when the
+/// HUD assets are not prepared yet — reported as unavailable,
+/// never as 0.
+pub fn format_m5_line(
+    snapshot: &UploadSnapshot,
+    hud_bytes: Option<u64>,
+    label: &str,
+) -> String {
+    let mb = |b: u64| b / (1024 * 1024);
+    let mesh_gpu_est = snapshot.mesh_gpu_vtx_bytes
+        + snapshot.mesh_gpu_idx_bytes
+        + snapshot.mesh_gpu_other_bytes;
+    match hud_bytes {
+        Some(hud) => format!(
+            "m5: {label}: img gpu est {} MB, mesh gpu est {} MB, hud reservation {} MB, total est {} MB (ESTIMATES — not measured GPU memory)",
+            mb(snapshot.img_gpu_est_bytes),
+            mb(mesh_gpu_est),
+            mb(hud),
+            mb(snapshot.img_gpu_est_bytes + mesh_gpu_est + hud),
+        ),
+        None => format!(
+            "m5: {label}: img gpu est {} MB, mesh gpu est {} MB, hud reservation n/a (HUD assets not prepared), total est {} MB excluding HUD (ESTIMATES — not measured GPU memory)",
+            mb(snapshot.img_gpu_est_bytes),
+            mb(mesh_gpu_est),
+            mb(snapshot.img_gpu_est_bytes + mesh_gpu_est),
+        ),
+    }
+}
+
+/// M-3 + M-5 (Step 0): log both stage-boundary lines for one
+/// boundary, from a fresh snapshot. The phase observer in
+/// [`mirror_asset_uploads`] calls this on every phase
+/// transition; a call site outside the phase observer (e.g.
+/// the transition fire frame in `door_transition`) can call it
+/// directly with a snapshot + the HUD size.
+pub fn log_m3_m5_stage(snapshot: &UploadSnapshot, hud_bytes: Option<u64>, label: &str) {
+    crate::startup_log::log(&format_m3_line(snapshot, label));
+    crate::startup_log::log(&format_m5_line(snapshot, hud_bytes, label));
+}
+
+/// M-3/M-5 (Step 0): the build phases in order. The phases
+/// run in order and never go back (scene.rs `SpawnPhase`
+/// docs), so a jump from phase A to a later phase C crosses
+/// every boundary between them — each gets its own m3:/m5:
+/// pair. Multiple flips in one frame are real (Dressing can
+/// complete, MapBake can no-op, and Finish can run inside one
+/// `spawn_chunk` call when the budget allows).
+const SPAWN_PHASE_ORDER: [crate::scene::SpawnPhase; 5] = [
+    crate::scene::SpawnPhase::Objects,
+    crate::scene::SpawnPhase::Dressing,
+    crate::scene::SpawnPhase::MapBake,
+    crate::scene::SpawnPhase::Finish,
+    crate::scene::SpawnPhase::Done,
+];
+
+/// M-3/M-5 (Step 0): the boundary name for LEAVING a phase
+/// (the phase's work is done). `None` for Done (terminal — no
+/// boundary after it). The names match the `transition phase:`
+/// lines so the m3:/m5: lines correlate with them post-hoc.
+fn boundary_label(phase_left: crate::scene::SpawnPhase) -> Option<&'static str> {
+    use crate::scene::SpawnPhase::*;
+    match phase_left {
+        Objects => Some("objects done"),
+        Dressing => Some("dressing done"),
+        MapBake => Some("map bake done"),
+        Finish => Some("build done"),
+        Done => None,
+    }
+}
+
+/// M-3/M-5 (Step 0): the boundaries crossed when the observed
+/// phase moves from `from` to `to`, in order — one label per
+/// phase left behind. Empty when the phase did not advance
+/// (same phase, or a backwards move, which the builder never
+/// does).
+fn boundaries_crossed(
+    from: crate::scene::SpawnPhase,
+    to: crate::scene::SpawnPhase,
+) -> Vec<&'static str> {
+    let from_idx = SPAWN_PHASE_ORDER
+        .iter()
+        .position(|p| *p == from)
+        .unwrap_or(0);
+    let to_idx = SPAWN_PHASE_ORDER.iter().position(|p| *p == to).unwrap_or(0);
+    if to_idx <= from_idx {
+        return Vec::new();
+    }
+    SPAWN_PHASE_ORDER[from_idx..to_idx]
+        .iter()
+        .filter_map(|p| boundary_label(*p))
+        .collect()
+}
+
+/// M-3/M-5 (Step 0): the phase observer's memory — the last
+/// `SpawnPhase` seen (`None` = no build in progress). Kept as
+/// `Local` state in [`mirror_asset_uploads`] so no resource
+/// registration is needed. `pub(crate)`: the type appears in
+/// that `pub` system's signature, and the system is registered
+/// from another module (`ruffle.rs`), so a private type would
+/// not compile there.
+#[derive(Default)]
+pub(crate) struct M3M5PhaseState {
+    last: Option<crate::scene::SpawnPhase>,
 }
 
 /// The full mem: line: the base format plus the mirror
@@ -2146,12 +2446,14 @@ mod tests {
         let mesh = meshes.add(triangle_mesh());
 
         // Data present: the image is CPU-resident, nothing
-        // extracted yet.
+        // extracted yet. The mesh is CPU-resident too (M-3:
+        // mesh_cpu_bytes = 96 vtx + 6 idx + 0 other).
         mirror.update(Some(&images), Some(&meshes));
         let snap = mirror.snapshot();
         assert_eq!(snap.img_cpu_bytes, 1024 * 1024);
         assert_eq!(snap.img_gpu_est_bytes, 0);
         assert_eq!(snap.img_extracted_cum_bytes, 0);
+        assert_eq!(snap.mesh_cpu_bytes, 102);
         assert_eq!(snap.mesh_gpu_vtx_bytes, 0);
         assert_eq!(snap.mesh_extracted_cum_bytes, 0);
 
@@ -2168,6 +2470,7 @@ mod tests {
         assert_eq!(snap.img_cpu_bytes, 0);
         assert_eq!(snap.img_gpu_est_bytes, 1024 * 1024);
         assert_eq!(snap.img_extracted_cum_bytes, 1024 * 1024);
+        assert_eq!(snap.mesh_cpu_bytes, 0);
         assert_eq!(snap.mesh_gpu_vtx_bytes, 96);
         assert_eq!(snap.mesh_gpu_idx_bytes, 6);
         assert_eq!(snap.mesh_gpu_other_bytes, 0);
@@ -2182,6 +2485,7 @@ mod tests {
         let snap = mirror.snapshot();
         assert_eq!(snap.img_gpu_est_bytes, 0);
         assert_eq!(snap.img_extracted_cum_bytes, 1024 * 1024);
+        assert_eq!(snap.mesh_cpu_bytes, 0);
         assert_eq!(snap.mesh_gpu_vtx_bytes, 0);
         assert_eq!(snap.mesh_extracted_cum_bytes, 102);
     }
@@ -2197,6 +2501,7 @@ mod tests {
     fn mirror_segments_format_in_mb() {
         let snap = UploadSnapshot {
             img_cpu_bytes: 3 * 1024 * 1024,
+            mesh_cpu_bytes: 5 * 1024 * 1024,
             img_gpu_est_bytes: 2048 * 1024 * 1024,
             img_extracted_cum_bytes: 3072 * 1024 * 1024,
             mesh_gpu_vtx_bytes: 40 * 1024 * 1024,
@@ -2207,8 +2512,126 @@ mod tests {
         assert_eq!(
             format_mirror_segments(&snap),
             "img cpu 3 MB, img gpu est 2048 MB, img extracted 3072 MB, \
-             mesh gpu vtx 40 MB idx 7 MB other 0 MB, mesh extracted 51 MB"
+             mesh cpu 5 MB, mesh gpu vtx 40 MB idx 7 MB other 0 MB, mesh extracted 51 MB"
         );
+    }
+
+    #[test]
+    fn m3_line_formats_backlog() {
+        let snap = UploadSnapshot {
+            img_cpu_bytes: 100 * 1024 * 1024,
+            mesh_cpu_bytes: 25 * 1024 * 1024,
+            ..UploadSnapshot::default()
+        };
+        assert_eq!(
+            format_m3_line(&snap, "objects done"),
+            "m3: objects done: img cpu 100 MB, mesh cpu 25 MB, backlog total 125 MB"
+        );
+        // Drained backlog: zeros, not omitted.
+        let drained = UploadSnapshot::default();
+        assert_eq!(
+            format_m3_line(&drained, "build done"),
+            "m3: build done: img cpu 0 MB, mesh cpu 0 MB, backlog total 0 MB"
+        );
+    }
+
+    #[test]
+    fn m5_line_formats_estimates_and_hud() {
+        let snap = UploadSnapshot {
+            img_gpu_est_bytes: 2000 * 1024 * 1024,
+            mesh_gpu_vtx_bytes: 40 * 1024 * 1024,
+            mesh_gpu_idx_bytes: 7 * 1024 * 1024,
+            mesh_gpu_other_bytes: 1 * 1024 * 1024,
+            ..UploadSnapshot::default()
+        };
+        // HUD present: the reservation joins the total, and the
+        // line says ESTIMATES.
+        let line = format_m5_line(&snap, Some(4 * 1024 * 1024), "objects done");
+        assert_eq!(
+            line,
+            "m5: objects done: img gpu est 2000 MB, mesh gpu est 48 MB, hud reservation 4 MB, total est 2052 MB (ESTIMATES — not measured GPU memory)"
+        );
+        // HUD absent: unavailable, never 0, and the total
+        // excludes it.
+        let line = format_m5_line(&snap, None, "objects done");
+        assert_eq!(
+            line,
+            "m5: objects done: img gpu est 2000 MB, mesh gpu est 48 MB, hud reservation n/a (HUD assets not prepared), total est 2048 MB excluding HUD (ESTIMATES — not measured GPU memory)"
+        );
+    }
+
+    #[test]
+    fn hud_texture_bytes_is_width_times_height_times_four() {
+        // The phone's 1280×720 render target, Rgba8Unorm.
+        assert_eq!(hud_texture_bytes(1280, 720), 3_686_400);
+        assert_eq!(hud_texture_bytes(1, 1), 4);
+        assert_eq!(hud_texture_bytes(800, 600), 800 * 600 * 4);
+    }
+
+    #[test]
+    fn boundaries_crossed_logs_each_phase_left_behind() {
+        use crate::scene::SpawnPhase::*;
+        // One step: only the phase left behind.
+        assert_eq!(boundaries_crossed(Objects, Dressing), vec!["objects done"]);
+        assert_eq!(boundaries_crossed(Finish, Done), vec!["build done"]);
+        // A multi-phase jump in one frame: every boundary
+        // crossed, in order.
+        assert_eq!(
+            boundaries_crossed(Dressing, Done),
+            vec!["dressing done", "map bake done", "build done"]
+        );
+        assert_eq!(
+            boundaries_crossed(Objects, Done),
+            vec![
+                "objects done",
+                "dressing done",
+                "map bake done",
+                "build done"
+            ]
+        );
+        // No advance: nothing (same phase, or backwards —
+        // the builder never goes back).
+        assert!(boundaries_crossed(Dressing, Dressing).is_empty());
+        assert!(boundaries_crossed(Done, Objects).is_empty());
+    }
+
+    #[test]
+    fn m7b_removed_is_sorted_set_difference() {
+        let mut images = Assets::<Image>::default();
+        let a = images.add(Image::default());
+        let b = images.add(Image::default());
+        let c = images.add(Image::default());
+        let prev: HashSet<AssetId<Image>> =
+            [a.id(), b.id(), c.id()].into_iter().collect();
+        let current: HashSet<AssetId<Image>> = [b.id()].into_iter().collect();
+        let removed = m7b_removed(&prev, &current);
+        // a and c, sorted by formatted id (stable order).
+        assert_eq!(removed.len(), 2);
+        assert!(removed.contains(&a.id()));
+        assert!(removed.contains(&c.id()));
+        let formatted: Vec<String> = removed.iter().map(|id| format!("{id}")).collect();
+        let mut sorted = formatted.clone();
+        sorted.sort();
+        assert_eq!(formatted, sorted);
+        // No removals: empty (additions never appear).
+        let grown: HashSet<AssetId<Image>> =
+            [a.id(), b.id(), c.id()].into_iter().collect();
+        assert!(m7b_removed(&prev, &grown).is_empty());
+        assert!(m7b_removed(&prev, &prev).is_empty());
+    }
+
+    #[test]
+    fn format_m7b_line_lists_ids() {
+        let mut images = Assets::<Image>::default();
+        let a = images.add(Image::default());
+        let b = images.add(Image::default());
+        let line = format_m7b_line(1234, &[a.id(), b.id()]);
+        assert!(
+            line.starts_with("m7b: render frame 1234: 2 image(s) released from render world: "),
+            "line was: {line}"
+        );
+        assert!(line.contains(&format!("{}", a.id())), "line was: {line}");
+        assert!(line.contains(&format!("{}", b.id())), "line was: {line}");
     }
 
     #[test]
