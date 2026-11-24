@@ -8089,3 +8089,91 @@ informative next evidence: (1) the bug-report logcat (driver
 messages), and (2) the T1 run (inventory in the exterior). T3
 (instrument the pause window) would identify WHAT hangs, if
 anything spikes in CPU timing before the loss.
+
+## §105. Owner's confidence corrections + the T1 plan (2026-11-24 ~16:30 EST)
+
+Dylan reviewed Church's full pause-crash investigation (§§102, 104).
+The downstream panic-chain analysis is accepted as source-supported.
+The PR #10230 fix is confirmed absent from our pinned wgpu-hal
+30.0.2 source, based on Church's line-by-line comparison. The
+initial Vulkan device-loss cause remains unknown.
+
+### Four confidence corrections (owner, 2026-11-24)
+
+Church's "RULED OUT" labels were too strong in four cases. The
+corrections narrow what the evidence actually proves:
+
+1. **H7 (wgpu validation error):** no prior wgpu validation error
+   does NOT prove the application is free of GPU/API misuse. The
+   confirmed fact is narrower: zero `wgpu error:` lines were
+   reported before any of the three losses. The validation layer
+   may not catch every misuse. H7 is softened from RULED OUT to:
+   no validation error reported; API misuse NOT excluded.
+2. **H5 (render stall):** varying CPU render stalls (55×) weaken
+   a FIXED CPU-stall explanation but do NOT rule out GPU hangs or
+   a related synchronization problem. A GPU hang or sync issue
+   could produce varying CPU stalls. H5 is softened from RULED OUT
+   to: a fixed CPU stall is ruled out; a GPU hang or sync problem
+   is NOT ruled out by the variance.
+3. **H3 (Ruffle HUD):** the clean stop path weakens H3 but does
+   NOT independently exclude in-flight GPU work. The stop path is
+   clean at the API level (stepper and blit return before any GPU
+   work), but already-submitted commands may still be executing on
+   the GPU when the stop happens — reading the stop path cannot
+   exclude that. H3 is REVERTED from RULED OUT (§8.6) to SUSPECTED
+   (weak), low priority — not conclusively ruled out. T5 (pause
+   with the HUD disabled) remains a valid empirical test of it.
+4. **H6 (pause-menu code change):** byte-identical pause-menu code
+   does NOT eliminate interactions with changed engine or scene
+   state. The confirmed fact is narrower: `pause.rs` + `ruffle.rs`
+   are unchanged between v0.4.26 and v0.4.29/30. But the menu
+   interacts with engine and scene state that HAS changed (the P1
+   eviction, the texture-cache state, the scene contents), so an
+   interaction between unchanged menu code and changed state is
+   still possible. H6 is softened from RULED OUT to: the menu code
+   is unchanged; an interaction with changed state is NOT ruled
+   out.
+
+H4 (cluster buffer size), H8 (autosave), H9 (new render target /
+surface / camera), and H11 (immersive mode) remain RULED OUT —
+the corrections do not touch them. H1 (GPU hang → watchdog reset)
+remains the strongest SUSPECT; correction #2 keeps it open (varying
+CPU stalls do not rule out a GPU hang). H2 (GPU memory /
+fragmentation) and H10 (thermal) remain SUSPECTED (weak). The
+handoff document records these corrections in §10.
+
+### Next action: T1 on v0.4.30, then a bug report if the crash reproduces
+
+**T1 procedure** (`dovahengine-v0430-t1-procedure-20261124.md`):
+the same 9-step route on v0.4.30. After the final exterior build,
+open the INVENTORY (BAG button) instead of pause; leave it open
+10 s; CLOSE it; then open pause (to confirm the crash still
+reproduces in the same run). **The inventory result is recorded
+SEPARATELY before any comparison against pause** — the inventory
+outcome (crashed / survived 10 s, with the exact time and any
+behavior) is its own data point; the comparison comes after.
+Preserve the startup log BEFORE relaunching (the standing log
+rule).
+
+**Bug report (only if the crash reproduces):** an on-device Android
+bug report (Settings → Developer options → Bug report), taken
+after the crash. Search it for: Adreno, KGSL, Vulkan device
+faults, GPU reset or hang messages, and process-specific native
+crash information. **Treat missing driver messages as
+INCONCLUSIVE** — the driver may not log a hang, or the log may
+have rotated; absence of driver messages does not rule out a GPU
+hang.
+
+### Standing prohibitions (owner, 2026-11-24)
+
+- Do NOT implement PR #10230 as a supposed device-loss fix. It
+  addresses a downstream cleanup panic, not the device loss.
+- Do NOT implement speculative GPU workarounds.
+- Do NOT begin another architecture cycle. The planning phase
+  stays CLOSED.
+
+### After T1 and the diagnostics
+
+Jarvis reports which hypotheses gained or lost support, and
+identifies the next smallest discriminating test or source-backed
+fix. No fix is proposed before then.

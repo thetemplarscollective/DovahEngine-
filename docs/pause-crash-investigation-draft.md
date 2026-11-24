@@ -1388,3 +1388,58 @@ spikes in CPU timing before the loss.
   SUSPECTED, not CONFIRMED.** The cause of the device loss is still not
   identified. The most informative next evidence is the bug-report logcat
   (driver messages) and the T1 run (inventory in the exterior).
+
+## 10. Owner's confidence corrections (2026-11-24 ~16:30 EST)
+
+Dylan reviewed the full investigation (§§1–9) and issued four
+confidence corrections. They narrow what the evidence actually
+proves. The underlying facts are unchanged; the CONFIDENCE labels
+are corrected.
+
+1. **H7 (wgpu validation error) — softened.** No prior wgpu
+   validation error does NOT prove the application is free of
+   GPU/API misuse. The confirmed fact is: zero `wgpu error:` lines
+   were reported before any of the three losses. The validation
+   layer may not catch every misuse. H7 is now: no validation
+   error reported; API misuse NOT excluded.
+2. **H5 (render stall) — softened.** Varying CPU render stalls
+   (55×) weaken a FIXED CPU-stall explanation but do NOT rule out
+   GPU hangs or a related synchronization problem. A GPU hang or
+   sync issue could produce varying CPU stalls. H5 is now: a fixed
+   CPU stall is ruled out; a GPU hang or sync problem is NOT ruled
+   out by the variance.
+3. **H3 (Ruffle HUD) — REVERTED to SUSPECTED (weak).** The clean
+   stop path (§8.5.4) weakens H3 but does NOT independently exclude
+   in-flight GPU work. The stop path is clean at the API level,
+   but already-submitted commands may still be executing on the
+   GPU when the stop happens — reading the stop path cannot
+   exclude that. H3 is low priority, NOT conclusively ruled out.
+   T5 (pause with the HUD disabled) remains a valid empirical test.
+4. **H6 (pause-menu code change) — softened.** Byte-identical
+   pause-menu code does NOT eliminate interactions with changed
+   engine or scene state. The confirmed fact is: `pause.rs` +
+   `ruffle.rs` are unchanged between v0.4.26 and v0.4.29/30. But
+   the menu interacts with engine and scene state that HAS changed
+   (the P1 eviction, the texture-cache state, the scene contents),
+   so an interaction between unchanged menu code and changed state
+   is still possible. H6 is now: the menu code is unchanged; an
+   interaction with changed state is NOT ruled out.
+
+**Unchanged:** H4 (cluster buffer size), H8 (autosave), H9 (new
+render target / surface / camera), and H11 (immersive mode) remain
+RULED OUT. H1 (GPU hang → watchdog reset) remains the strongest
+SUSPECT — correction #2 keeps it open. H2 and H10 remain SUSPECTED
+(weak).
+
+**Next action (owner):** T1 on v0.4.30 (inventory in the exterior,
+late; the inventory result recorded separately before any
+comparison against pause), followed by an on-device Android bug
+report IF the crash reproduces. Search the bug report for Adreno,
+KGSL, Vulkan device faults, GPU reset or hang messages, and
+process-specific native crash information. Treat missing driver
+messages as INCONCLUSIVE.
+
+**Prohibitions (owner):** do NOT implement PR #10230 as a supposed
+device-loss fix (it addresses a downstream cleanup panic); do NOT
+implement speculative GPU workarounds; do NOT begin another
+architecture cycle.
