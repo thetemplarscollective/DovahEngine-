@@ -2470,6 +2470,12 @@ fn add_scene_state_systems(app: &mut App) {
             Update,
             expiry_sweep_probe.run_if(in_state(AppState::InGame)),
         )
+        // Step 0 M-7a: the delayed image-release observer
+        // (no run_if — it returns immediately when no watch
+        // exists, which is every frame except the window
+        // between a door transition's fire frame and the old
+        // scene's images leaving Assets<Image>).
+        .add_systems(Update, scene::m7a_observe)
         // M17: the catalog builds once per app run from the
         // parsed plugin (re-entry is a no-op — the starting
         // outfit is seeded once), the interactables re-index
@@ -2820,6 +2826,21 @@ fn door_transition(
             tex_cache.as_deref(),
         ),
     ));
+    // Step 0 M-7a: record the old scene's image identities
+    // NOW — the old scene is fully present, the cache is
+    // untouched, and the despawn commands + fire-frame
+    // eviction below haven't run yet. The `m7:` line is the
+    // old-scene set the `m7a:`/`m7b:` lines correlate against
+    // post-hoc. Observation only: nothing here touches the
+    // assets or the cache. `None` (no image store) inserts
+    // nothing — no watch, no `m7a:` lines.
+    if let Some(watch) = crate::scene::record_m7_fire_frame(
+        images.as_deref(),
+        tex_cache.as_deref(),
+        cell.form_id,
+    ) {
+        commands.insert_resource(watch);
+    }
     // Despawn the old scene and the player/camera; OnEnter(InGame)
     // spawns them fresh for the new scene.
     let mut despawned = 0usize;

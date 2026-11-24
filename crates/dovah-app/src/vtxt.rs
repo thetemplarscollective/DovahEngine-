@@ -177,6 +177,37 @@ fn texture_for(
 pub struct BakeTiming {
     pub load_us: u64,
     pub blend_us: u64,
+    /// Step 0 M-6: decoded bytes of terrain textures resolved
+    /// FRESH during this bake's load phase (cache-growth delta —
+    /// textures already in the caller-owned cache cost 0). The
+    /// per-bake allocation count for the terrain-bake site.
+    pub new_source_bytes: u64,
+}
+
+/// Step 0 M-6: total decoded bytes held in the bake's texture
+/// cache (each entry decoded once per build — the cache starts
+/// empty per build, so the entry count is the allocation count).
+fn cache_bytes(cache: &HashMap<String, Option<Arc<DecodedTexture>>>) -> u64 {
+    cache
+        .values()
+        .filter_map(|t| t.as_ref().map(|d| d.data.len() as u64))
+        .sum()
+}
+
+/// Step 0 M-6: the load-phase timing for the early-return paths
+/// (no blend ran — no base, base failed, or a disk-cache hit).
+/// `before` is the cache's decoded-byte total at bake entry; the
+/// delta is the fresh source bytes this bake decoded.
+fn load_timing(
+    start: Instant,
+    cache: &HashMap<String, Option<Arc<DecodedTexture>>>,
+    before: u64,
+) -> BakeTiming {
+    BakeTiming {
+        load_us: start.elapsed().as_micros() as u64,
+        blend_us: 0,
+        new_source_bytes: cache_bytes(cache).saturating_sub(before),
+    }
 }
 
 /// Bake one cell's terrain texture. Returns `None` when the cell
@@ -216,18 +247,20 @@ pub fn bake_terrain_texture_with_cache(
     disk_cache: Option<&diskcache::DiskCache>,
 ) -> (Option<Image>, BakeTiming) {
     let start = Instant::now();
+    // Step 0 M-6: the cache's decoded-byte total at bake entry —
+    // the fresh-source delta is measured against this at every
+    // return point. (A closure can't hold this: `texture_for`
+    // needs `cache` mutably below, so each return calls
+    // `load_timing` directly.)
+    let cache_bytes_before = cache_bytes(cache);
     // The load timer covers the resolution even on the
     // early-None paths (the load phase ran — and failed — so
     // load + blend still sums to the whole call).
-    let load_so_far = |start: Instant| BakeTiming {
-        load_us: start.elapsed().as_micros() as u64,
-        blend_us: 0,
-    };
     let Some(base_path) = land.base_diffuse.as_ref() else {
-        return (None, load_so_far(start));
+        return (None, load_timing(start, cache, cache_bytes_before));
     };
     let Some(base) = texture_for(base_path, assets, cache, misses) else {
-        return (None, load_so_far(start));
+        return (None, load_timing(start, cache, cache_bytes_before));
     };
     // Resolve the layers' textures up front, grouped by quadrant
     // and sorted ascending by layer (the blend order).
@@ -256,7 +289,10 @@ pub fn bake_terrain_texture_with_cache(
     if let (Some(disk), Some((key_hash, combined))) = (disk_cache, lookup) {
         if let Some(image) = bake_cache_read(disk, key_hash, combined) {
             // Hit: the blend is skipped — blend == 0.
-            return (Some(image), load_so_far(start));
+            return (
+                Some(image),
+                load_timing(start, cache, cache_bytes_before),
+            );
         }
     }
     let blend_start = Instant::now();
@@ -270,6 +306,10 @@ pub fn bake_terrain_texture_with_cache(
         BakeTiming {
             load_us,
             blend_us: blend_start.elapsed().as_micros() as u64,
+            // Step 0 M-6: fresh source bytes this bake decoded
+            // (the cache-growth delta — the resolution ran
+            // before the blend, so the delta is final here).
+            new_source_bytes: cache_bytes(cache).saturating_sub(cache_bytes_before),
         },
     )
 }
@@ -707,5 +747,34 @@ mod tests {
         );
         assert_eq!(cache.stats().hits, 1);
         assert_eq!(timing.blend_us, 0, "second bake skips the blend");
+    }
+
+    /// Step 0 M-6: `cache_bytes` sums the decoded bytes of the
+    /// entries present (`None` entries — failed decodes — cost
+    /// 0), and the fresh-source delta is the growth between two
+    /// snapshots.
+    #[test]
+    fn cache_bytes_sums_present_entries_only() {
+        let mut cache: HashMap<String, Option<Arc<DecodedTexture>>> = HashMap::new();
+        assert_eq!(cache_bytes(&cache), 0);
+        cache.insert(
+            "a.dds".to_string(),
+            Some(Arc::new(DecodedTexture {
+                width: 2,
+                height: 2,
+                data: vec![0u8; 16],
+            })),
+        );
+        cache.insert("missing.dds".to_string(), None);
+        assert_eq!(cache_bytes(&cache), 16);
+        cache.insert(
+            "b.dds".to_string(),
+            Some(Arc::new(DecodedTexture {
+                width: 4,
+                height: 4,
+                data: vec![0u8; 64],
+            })),
+        );
+        assert_eq!(cache_bytes(&cache), 80);
     }
 }

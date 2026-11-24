@@ -26,7 +26,7 @@ use crate::mill;
 use crate::sawmill;
 use crate::uvanim;
 use crate::texdecode::{TextureCache, TextureKey, TextureState, TextureWorkers};
-use bevy::asset::{Assets, Handle};
+use bevy::asset::{AssetId, Assets, Handle};
 use bevy::color::{Color, LinearRgba};
 use bevy::ecs::prelude::*;
 use bevy::image::Image;
@@ -1326,6 +1326,39 @@ pub struct SpawnProgress {
     /// directly — the pass then evicts nothing (every
     /// `last_used` is >= 1).
     cache_seq_at_build_start: u64,
+    /// Step 0 M-1: build-start wall time (set in `new()` — the
+    /// progress is constructed in `begin_spawning`, so this is
+    /// the build start). The `m1:` line's elapsed time is
+    /// measured from here.
+    m1_build_start: Instant,
+    /// Step 0 M-1: peak RSS (MB) at the previous stage boundary
+    /// (`None` before the first boundary — the fire-frame line).
+    /// The delta between boundaries attributes the peak to the
+    /// phase that just ended.
+    m1_prev_peak_rss_mb: Option<u64>,
+    /// Step 0 M-6: cumulative terrain-bake bytes this build
+    /// (fresh source decodes + output images, counted per bake
+    /// in `spawn_terrain_cell`). A re-bake counts again — this
+    /// is bytes allocated, not bytes live.
+    m6_bake_cum_bytes: u64,
+    /// Step 0 M-6: baked output images live right now (4 MiB
+    /// each, counted per successful bake in
+    /// `spawn_terrain_cell`). They live in `Assets<Image>`
+    /// until the next transition's despawn.
+    m6_baked_output_live_bytes: u64,
+    /// Step 0 M-6: cumulative mesh vertex+index bytes this
+    /// build, counted at the add sites (`mesh_bytes` — the NIF
+    /// meshes in Objects, terrain/water/dome in Dressing).
+    /// Placeholder + debug shapes are NOT counted (negligible,
+    /// and not part of the scene-build allocation story).
+    m6_mesh_cum_bytes: u64,
+    /// Step 0 M-6: the per-site cumulative values at the
+    /// previous stage boundary, for the per-phase deltas in
+    /// the `m6:` line. Decode reuses `worker_decode_bytes`
+    /// (already tracked in the drain closure).
+    m6_prev_decode_cum_bytes: u64,
+    m6_prev_bake_cum_bytes: u64,
+    m6_prev_mesh_cum_bytes: u64,
 }
 
 /// The per-NIF pre-flight memo (material round, see
@@ -1425,6 +1458,15 @@ impl SpawnProgress {
             bake_blend_us: 0,
             disk_cache_start: None,
             cache_seq_at_build_start: 0,
+            // Step 0 M-1/M-6: measurement fields, zeroed per build.
+            m1_build_start: Instant::now(),
+            m1_prev_peak_rss_mb: None,
+            m6_bake_cum_bytes: 0,
+            m6_baked_output_live_bytes: 0,
+            m6_mesh_cum_bytes: 0,
+            m6_prev_decode_cum_bytes: 0,
+            m6_prev_bake_cum_bytes: 0,
+            m6_prev_mesh_cum_bytes: 0,
         }
     }
 
@@ -2889,6 +2931,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             animated,
                         );
                         let t_upload = Instant::now();
+                        // Step 0 M-6: the mesh's vertex+index
+                        // bytes (counted before the add — the
+                        // add moves the mesh).
+                        self.progress.m6_mesh_cum_bytes += mesh_bytes(&mesh);
                         let handle = self.meshes.add(mesh);
                         self.progress.upload_ms += t_upload.elapsed().as_secs_f64() * 1000.0;
                         let (spawn_transform, panel) = door_panel_spawn(
@@ -3830,6 +3876,282 @@ fn retained_line(progress: &SpawnProgress, sample: &crate::perf::MemorySample) -
     )
 }
 
+// ---------------------------------------------------------------------------
+// Step 0 measurement (v0.4.30) — M-1/M-2/M-4/M-6/M-7a.
+// Passive instrumentation ONLY: these helpers read counters and
+// log lines. They change no admission, eviction, bake, or
+// recovery behavior. The `m1:`/`m2:`/`m4:`/`m6:` lines are
+// logged together at each stage boundary by
+// `log_step0_boundary`; the `m7:`/`m7a:` lines are the
+// fire-frame identity recording (lib.rs `door_transition`) and
+// the delayed-release observation (`m7a_observe`).
+// ---------------------------------------------------------------------------
+
+/// Step 0 M-1: the peak-RSS delta between two boundaries, in
+/// MB. `None` when either reading is unavailable (no /proc on
+/// the platform, or no previous boundary — the fire-frame
+/// line). The peak never decreases, so the delta is never
+/// negative; `saturating_sub` guards a stale reading anyway.
+/// Pure — unit-tested.
+fn m1_delta_mb(prev: Option<u64>, peak: Option<u64>) -> Option<u64> {
+    match (prev, peak) {
+        (Some(prev), Some(peak)) => Some(peak.saturating_sub(prev)),
+        _ => None,
+    }
+}
+
+/// Step 0 M-6: a fresh mesh's vertex+index+morph bytes, via
+/// perf's `mesh_byte_split` (which mirrors `GpuMesh::byte_len`
+/// exactly — attribute format sizes × vertex count + index
+/// bytes + morph-target payload). 0 when the mesh carries no
+/// data (already extracted — impossible at the M-6 sites,
+/// which count before `meshes.add`). Pure — unit-tested via
+/// a constructed mesh.
+fn mesh_bytes(mesh: &Mesh) -> u64 {
+    crate::perf::mesh_byte_split(mesh)
+        .map(|(vtx, idx, other)| vtx + idx + other)
+        .unwrap_or(0)
+}
+
+/// Step 0 M-1: log one boundary line and advance the previous
+/// peak. The peak comes from perf's capture (all-None =
+/// /proc-only — the same call the load worker thread already
+/// makes), so no /proc parsing is duplicated here. The
+/// delta is the peak's growth since the PREVIOUS boundary —
+/// it attributes the growth to the phase that just ended.
+fn log_m1_boundary(progress: &mut SpawnProgress, phase: &str) {
+    let peak = {
+        let sample = crate::perf::capture_memory_sample(None, None, None, None);
+        sample.peak_rss_mb
+    };
+    let delta = m1_delta_mb(progress.m1_prev_peak_rss_mb, peak);
+    crate::startup_log::log(&format!(
+        "m1: phase={phase} elapsed={:.1}s peak_rss={} delta={}",
+        progress.m1_build_start.elapsed().as_secs_f64(),
+        peak.map_or("unavailable".to_string(), |p| format!("{p}MB")),
+        delta.map_or("n/a".to_string(), |d| format!("+{d}MB")),
+    ));
+    if peak.is_some() {
+        progress.m1_prev_peak_rss_mb = peak;
+    }
+}
+
+/// Step 0 M-1/M-2/M-4/M-6: log the four boundary lines for a
+/// stage transition (`phase` is the phase that just ENDED —
+/// the counts are that phase's contribution). The m6: line's
+/// per-phase deltas are computed against the snapshots taken
+/// at the previous boundary, then the snapshots advance.
+/// `workers`/`tex_cache` are `None` when the resources are
+/// absent (tests / the fire frame) — the m2:/m4: lines then
+/// report unavailable instead of crashing.
+fn log_step0_boundary(
+    progress: &mut SpawnProgress,
+    phase: &str,
+    workers: Option<&TextureWorkers>,
+    tex_cache: Option<&TextureCache>,
+) {
+    log_m1_boundary(progress, phase);
+    match workers {
+        Some(workers) => crate::startup_log::log(&workers.m2_line()),
+        None => {
+            crate::startup_log::log("m2: workers unavailable (no TextureWorkers resource)")
+        }
+    }
+    match tex_cache {
+        Some(cache) => crate::startup_log::log(&cache.m4_line(phase)),
+        None => crate::startup_log::log(&format!(
+            "m4: phase={phase} cache unavailable (no TextureCache resource)"
+        )),
+    }
+    // M-6: cumulative per-site totals + the deltas since the
+    // previous boundary. Decode reuses `worker_decode_bytes`
+    // (tracked in the drain closure); bake and mesh have their
+    // own cumulative counters.
+    let decode_cum = progress.worker_decode_bytes;
+    let bake_cum = progress.m6_bake_cum_bytes;
+    let mesh_cum = progress.m6_mesh_cum_bytes;
+    let decode_delta = decode_cum.saturating_sub(progress.m6_prev_decode_cum_bytes);
+    let bake_delta = bake_cum.saturating_sub(progress.m6_prev_bake_cum_bytes);
+    let mesh_delta = mesh_cum.saturating_sub(progress.m6_prev_mesh_cum_bytes);
+    // Live totals: decode = the runtime cache's Ready bytes
+    // (unavailable without the cache); bake = the bake
+    // texture-cache bytes still held + the baked outputs live
+    // in Assets<Image>; mesh = the cumulative total (an UPPER
+    // BOUND at Finish — the merge pass frees sub-meshes, and
+    // those frees are uncounted).
+    let live_decode = tex_cache.map(|c| c.stats().bytes);
+    let live_bake_source: u64 = progress
+        .tex_cache
+        .values()
+        .filter_map(|t| t.as_ref().map(|d| d.data.len() as u64))
+        .sum();
+    let live_bake = live_bake_source + progress.m6_baked_output_live_bytes;
+    let live_mesh = mesh_cum;
+    let tracked_live = live_decode.unwrap_or(0) + live_bake + live_mesh;
+    let tracked_label = if live_decode.is_none() {
+        " partial (decode unavailable)"
+    } else {
+        ""
+    };
+    crate::startup_log::log(&format!(
+        "m6: phase={phase} decode_cum={}MB (+{}MB) bake_cum={}MB (+{}MB) mesh_cum={}MB (+{}MB) | live decode={} bake={}MB mesh={}MB tracked_live={}MB{} | allocator_peak=unavailable (no global instrument)",
+        decode_cum / (1024 * 1024),
+        decode_delta / (1024 * 1024),
+        bake_cum / (1024 * 1024),
+        bake_delta / (1024 * 1024),
+        mesh_cum / (1024 * 1024),
+        mesh_delta / (1024 * 1024),
+        live_decode.map_or("unavailable".to_string(), |b| format!("{}MB", b / (1024 * 1024))),
+        live_bake / (1024 * 1024),
+        live_mesh / (1024 * 1024),
+        tracked_live / (1024 * 1024),
+        tracked_label,
+    ));
+    progress.m6_prev_decode_cum_bytes = decode_cum;
+    progress.m6_prev_bake_cum_bytes = bake_cum;
+    progress.m6_prev_mesh_cum_bytes = mesh_cum;
+}
+
+/// Step 0 M-7a: the delayed image-release watch — the old
+/// scene's image identities recorded at the fire frame,
+/// observed as they leave the main-world `Assets<Image>`
+/// store. Level (a) Bevy asset removal ONLY (§96
+/// clarification 2): a removal here proves the asset left
+/// the main-world store, NOT that the render world released
+/// it (level (b), Ultron's `m7b:` line) or that GPU memory
+/// was reclaimed (level (c), unmeasured on this phone).
+/// Inserted by `door_transition` at the fire frame; removed
+/// by `m7a_observe` when the last recorded id leaves.
+#[derive(Resource)]
+pub(crate) struct M7ReleaseWatch {
+    /// AssetIds of the old scene's images still in the store.
+    remaining: HashSet<AssetId<Image>>,
+    /// Total recorded at the fire frame (for the completion line).
+    total_recorded: usize,
+    /// When the watch started (the fire frame).
+    recorded_at: Instant,
+    /// Observation ticks since the fire frame (one per Update
+    /// run of `m7a_observe`).
+    ticks: u64,
+}
+
+impl M7ReleaseWatch {
+    pub(crate) fn new(ids: HashSet<AssetId<Image>>) -> Self {
+        let total_recorded = ids.len();
+        Self {
+            remaining: ids,
+            total_recorded,
+            recorded_at: Instant::now(),
+            ticks: 0,
+        }
+    }
+
+    /// One observation tick: the recorded ids no longer in
+    /// the store (sorted by their Display form for a stable
+    /// log order — HashSet iteration is arbitrary). The
+    /// removed ids leave `remaining`. Mirrors Ultron's
+    /// `m7b_removed` in perf.rs (same id strings, so the
+    /// `m7a:`/`m7b:` lines correlate post-hoc).
+    fn observe(&mut self, images: &Assets<Image>) -> Vec<AssetId<Image>> {
+        self.ticks += 1;
+        let mut removed: Vec<(String, AssetId<Image>)> = self
+            .remaining
+            .iter()
+            .filter(|id| images.get(**id).is_none())
+            .map(|id| (format!("{id}"), *id))
+            .collect();
+        removed.sort_by(|a, b| a.0.cmp(&b.0));
+        let ids: Vec<AssetId<Image>> = removed.into_iter().map(|(_, id)| id).collect();
+        for id in &ids {
+            self.remaining.remove(id);
+        }
+        ids
+    }
+
+    fn is_complete(&self) -> bool {
+        self.remaining.is_empty()
+    }
+}
+
+/// Step 0 M-7a: the fire-frame recording, called from
+/// `door_transition` AFTER the "despawn start" sample and
+/// BEFORE the despawn commands and the fire-frame eviction —
+/// the old scene is fully present and the cache is untouched.
+/// Logs the `m7:` line (the old scene's identities: the
+/// AssetId<Image> set currently in `Assets<Image>` + the
+/// texture-key set + bytes from the cache's scene set) and
+/// returns the watch for the caller to insert as a resource.
+/// Returns `None` when the asset store is absent (no images
+/// to watch) — the caller then inserts nothing.
+pub(crate) fn record_m7_fire_frame(
+    images: Option<&Assets<Image>>,
+    tex_cache: Option<&TextureCache>,
+    current_form_id: u32,
+) -> Option<M7ReleaseWatch> {
+    let images = images?;
+    let ids: HashSet<AssetId<Image>> = images.iter().map(|(id, _)| id).collect();
+    let (tex_keys, tex_bytes) = tex_cache
+        .map(|c| c.scene_set_bytes(current_form_id))
+        .unwrap_or((0, 0));
+    let (cache_ready, cache_bytes) = tex_cache
+        .map(|c| {
+            let s = c.stats();
+            (s.ready, s.bytes)
+        })
+        .unwrap_or((0, 0));
+    let mut id_list: Vec<String> = ids.iter().map(|id| format!("{id}")).collect();
+    id_list.sort();
+    crate::startup_log::log(&format!(
+        "m7: fire-frame old-scene images={} asset_ids=[{}] tex_keys={} tex_bytes={}MB cache_ready={} cache_bytes={}MB",
+        ids.len(),
+        id_list.join(", "),
+        tex_keys,
+        tex_bytes / (1024 * 1024),
+        cache_ready,
+        cache_bytes / (1024 * 1024),
+    ));
+    Some(M7ReleaseWatch::new(ids))
+}
+
+/// Step 0 M-7a: per-frame observation of the fire-frame watch.
+/// Registered in `Update` (no run_if — it returns immediately
+/// when no watch exists, which is the common case: a watch
+/// lives only between a door transition's fire frame and the
+/// old scene's images leaving the store). Logs one `m7a:`
+/// line per frame in which >=1 recorded id leaves
+/// `Assets<Image>`, plus a completion line when the last one
+/// leaves (then removes the watch).
+pub(crate) fn m7a_observe(
+    mut commands: Commands,
+    images: Option<Res<Assets<Image>>>,
+    mut watch: Option<ResMut<M7ReleaseWatch>>,
+) {
+    let (Some(images), Some(watch)) = (images, watch.as_deref_mut()) else {
+        return;
+    };
+    let removed = watch.observe(&images);
+    if !removed.is_empty() {
+        let ids: Vec<String> = removed.iter().map(|id| format!("{id}")).collect();
+        crate::startup_log::log(&format!(
+            "m7a: tick={} elapsed={:.2}s removed={} ids=[{}] remaining={}",
+            watch.ticks,
+            watch.recorded_at.elapsed().as_secs_f64(),
+            removed.len(),
+            ids.join(", "),
+            watch.remaining.len(),
+        ));
+    }
+    if watch.is_complete() {
+        crate::startup_log::log(&format!(
+            "m7a: complete tick={} elapsed={:.2}s all {} old-scene images removed from Assets<Image> (Bevy asset removal only — NOT render-world release or GPU reclamation)",
+            watch.ticks,
+            watch.recorded_at.elapsed().as_secs_f64(),
+            watch.total_recorded,
+        ));
+        commands.remove_resource::<M7ReleaseWatch>();
+    }
+}
+
 /// OnEnter(Spawning): set the scene's ambient + clear color,
 /// the point-light shadow budget, and build the `SpawnProgress`
 /// the chunk system drains. Instant — the work happens in
@@ -4098,6 +4420,13 @@ pub fn begin_spawning(
         )),
         None => crate::startup_log::log("shadow light: none (no shadow-flagged light in cell)"),
     }
+    // Step 0 M-1: the fire-frame boundary line — the build's
+    // baseline peak (delta n/a: no previous boundary). Logged
+    // before the insert because the progress is still a local
+    // here; m2/m4/m6 have no baseline to report yet (no
+    // workers/cache snapshot at the fire frame — their first
+    // lines come at the Objects boundary).
+    log_m1_boundary(&mut progress, "fire-frame");
     commands.insert_resource(progress);
     // P1 lifetime checkpoint (EDI P3): the old SpawnProgress
     // still owns its NIF-path handles at the boundary-eviction
@@ -4279,6 +4608,14 @@ pub(crate) fn spawn_chunk(
                 current_item,
                 waiting,
             ));
+            // Step 0 M-2: the decode pool's state at the same
+            // 5 s cadence as the heartbeat — in-flight jobs +
+            // per-worker state + the latency histogram, so a
+            // mid-build stall shows which worker is stuck on
+            // which key.
+            if let Some(workers) = workers.as_deref() {
+                crate::startup_log::log(&workers.m2_line());
+            }
         }
     }
     // Objects: the bulk of the build. Same order as the sync
@@ -4504,6 +4841,15 @@ pub(crate) fn spawn_chunk(
         // P1 A5: what the Objects phase retains (read at the
         // boundary, before Dressing adds the terrain).
         crate::startup_log::log(&retained_line(&progress, &objects_done_sample));
+        // Step 0 M-1/M-2/M-4/M-6: the Objects boundary — the
+        // four lines together attribute the phase's decode,
+        // retention, and allocation to Objects.
+        log_step0_boundary(
+            &mut progress,
+            "Objects",
+            workers.as_deref(),
+            tex_cache.as_deref(),
+        );
         progress.phase = SpawnPhase::Dressing;
         if started.elapsed() >= budget {
             return;
@@ -4613,6 +4959,14 @@ pub(crate) fn spawn_chunk(
             tex_cache.as_deref(),
         );
         crate::startup_log::log(&retained_line(&progress, &dressing_done_sample));
+        // Step 0 M-1/M-2/M-4/M-6: the Dressing boundary — the
+        // terrain bakes' allocation is Dressing's contribution.
+        log_step0_boundary(
+            &mut progress,
+            "Dressing",
+            workers.as_deref(),
+            tex_cache.as_deref(),
+        );
         progress.phase = SpawnPhase::MapBake;
         if started.elapsed() >= budget {
             return;
@@ -4681,6 +5035,17 @@ pub(crate) fn spawn_chunk(
             }
         }
         if bake_done {
+            // Step 0 M-1/M-2/M-4/M-6: the MapBake boundary —
+            // the map bake allocates nothing on the spawn
+            // pipeline (its image lands in the map index), so
+            // its deltas should read ~0; a non-zero delta
+            // would mean a leak between phases.
+            log_step0_boundary(
+                &mut progress,
+                "MapBake",
+                workers.as_deref(),
+                tex_cache.as_deref(),
+            );
             progress.phase = SpawnPhase::Finish;
         }
         if started.elapsed() >= budget {
@@ -4895,6 +5260,16 @@ pub(crate) fn spawn_chunk(
         // eviction — the steady-state working set).
         crate::startup_log::log(&retained_line(&progress, &completion_sample));
         summary.print(&cell);
+        // Step 0 M-1/M-2/M-4/M-6: the Finish boundary — the
+        // steady-state working set (post second eviction).
+        // The mesh live total here is an upper bound (the
+        // merge pass's sub-mesh frees are uncounted).
+        log_step0_boundary(
+            &mut progress,
+            "Finish",
+            workers.as_deref(),
+            tex_cache.as_deref(),
+        );
         progress.phase = SpawnPhase::Done;
         next_state.set(crate::AppState::InGame);
     }
@@ -4909,6 +5284,8 @@ pub(crate) fn spawn_chunk(
 /// material (VCLR only, the pre-M11 look).
 fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
     let mesh = land.terrain_mesh();
+    // Step 0 M-6: the terrain mesh's vertex+index bytes.
+    builder.progress.m6_mesh_cum_bytes += mesh_bytes(&mesh);
     let handle = builder.meshes.add(mesh);
     // The fallback material is created once, on the first
     // dressing frame, and shared by every failed bake — the
@@ -4938,12 +5315,31 @@ fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
     );
     builder.progress.bake_load_us += timing.load_us;
     builder.progress.bake_blend_us += timing.blend_us;
+    // Step 0 M-6: the bake's allocation — the fresh source
+    // bytes this bake decoded (new_source_bytes) plus the
+    // output image's bytes (counted when the bake succeeded;
+    // the output lives in Assets<Image> until the next
+    // transition's despawn, so it joins the live total too).
+    let out_bytes = baked
+        .as_ref()
+        .and_then(|image| image.data.as_ref())
+        .map(|d| d.len() as u64)
+        .unwrap_or(0);
+    builder.progress.m6_bake_cum_bytes += timing.new_source_bytes + out_bytes;
+    builder.progress.m6_baked_output_live_bytes += out_bytes;
     // P1 A3: one line per bake, logged IMMEDIATELY — a death
     // mid-Dressing (like death #14) would lose all accumulated
     // per-bake data if this waited for "terrain done".
+    // Step 0 M-6: the per-bake bytes ride the same line (KB —
+    // a bake's sources are ~1–8 MB, the output is 4 MiB).
     crate::startup_log::log(&format!(
-        "terrain bake: cell ({},{}) load {} us blend {} us",
-        land.grid.0, land.grid.1, timing.load_us, timing.blend_us
+        "terrain bake: cell ({},{}) load {} us blend {} us new_source {} KB output {} KB",
+        land.grid.0,
+        land.grid.1,
+        timing.load_us,
+        timing.blend_us,
+        timing.new_source_bytes / 1024,
+        out_bytes / 1024,
     ));
     let material = match baked {
         Some(baked) => {
@@ -5036,6 +5432,8 @@ fn spawn_water(builder: &mut Builder<'_, '_, '_>, cell: &CellData) {
             .clone();
         let (mesh, base_uvs) = crate::water::water_plane_mesh(surface.grid, surface.level);
         let flow = crate::water::WaterFlow::from_watr_flow(surface.watr.flow, base_uvs);
+        // Step 0 M-6: the water plane's vertex+index bytes.
+        builder.progress.m6_mesh_cum_bytes += mesh_bytes(&mesh);
         builder.commands.spawn((
             Mesh3d(builder.meshes.add(mesh)),
             MeshMaterial3d(material),
@@ -5067,6 +5465,8 @@ fn spawn_sky_and_sun(
     mobile_sun_shadows: bool,
 ) {
     let dome = sky_dome_mesh();
+    // Step 0 M-6: the sky dome's vertex+index bytes.
+    builder.progress.m6_mesh_cum_bytes += mesh_bytes(&dome);
     let dome_handle = builder.meshes.add(dome);
     let dome_material = builder.materials.add(StandardMaterial {
         base_color: Color::WHITE,
@@ -6484,5 +6884,67 @@ mod tests {
         assert_eq!(tris[0].2, Vec3::new(10.0, 2.0, 1.0));
         // Empty geometry rasterizes to nothing.
         assert!(world_triangles(&[], &[], &transform).is_empty());
+    }
+
+    /// Step 0 M-1: the peak delta needs both readings; the
+    /// peak never decreases, so a stale lower reading clamps
+    /// to 0 instead of going negative.
+    #[test]
+    fn m1_delta_mb_needs_both_readings() {
+        assert_eq!(m1_delta_mb(None, Some(100)), None);
+        assert_eq!(m1_delta_mb(Some(100), None), None);
+        assert_eq!(m1_delta_mb(None, None), None);
+        assert_eq!(m1_delta_mb(Some(100), Some(150)), Some(50));
+        assert_eq!(m1_delta_mb(Some(150), Some(150)), Some(0));
+        assert_eq!(m1_delta_mb(Some(150), Some(100)), Some(0));
+    }
+
+    /// Step 0 M-6: `mesh_bytes` sums the attribute bytes +
+    /// index bytes (mirroring `GpuMesh::byte_len` via
+    /// `mesh_byte_split`).
+    #[test]
+    fn mesh_bytes_counts_vertices_and_indices() {
+        let mut mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::RENDER_WORLD,
+        );
+        assert_eq!(mesh_bytes(&mesh), 0, "empty mesh: 0 bytes");
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        );
+        mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
+        // 3 verts x 12 B (POSITION) + 3 indices x 4 B = 48 B.
+        assert_eq!(mesh_bytes(&mesh), 48);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3]);
+        assert_eq!(mesh_bytes(&mesh), 48 + 36, "+ NORMAL");
+    }
+
+    /// Step 0 M-7a: the watch records the store's ids at the
+    /// fire frame and reports exactly the ids that leave.
+    #[test]
+    fn m7_release_watch_reports_removals() {
+        let mut images = Assets::<Image>::default();
+        let a = images.add(Image::default());
+        let b = images.add(Image::default());
+        let mut watch = record_m7_fire_frame(Some(&images), None, 0x1234)
+            .expect("store present, watch recorded");
+        assert_eq!(watch.total_recorded, 2);
+        assert_eq!(watch.remaining.len(), 2);
+        // No removal yet: the first tick reports nothing.
+        assert!(watch.observe(&images).is_empty());
+        // Remove one image: the next tick reports exactly it.
+        images.remove(a.id());
+        let removed = watch.observe(&images);
+        assert_eq!(removed, vec![a.id()]);
+        assert_eq!(watch.remaining.len(), 1);
+        assert!(!watch.is_complete());
+        // Remove the last one: the watch completes.
+        images.remove(b.id());
+        let removed = watch.observe(&images);
+        assert_eq!(removed, vec![b.id()]);
+        assert!(watch.is_complete());
+        // No store: nothing recorded.
+        assert!(record_m7_fire_frame(None, None, 0x1234).is_none());
     }
 }

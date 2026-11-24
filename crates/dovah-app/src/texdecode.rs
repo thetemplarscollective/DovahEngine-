@@ -161,6 +161,100 @@ pub struct DecodeResult {
     pub submitted_at: std::time::Instant,
 }
 
+/// Step 0 M-2: one decode worker's observable state (safety
+/// addendum §1.3). Instrumentation ONLY — read by the `m2:` line,
+/// never used to steer the pool (no cancellation, no re-queue, no
+/// admission decision reads it). One slot per worker, behind the
+/// pool's shared telemetry Arc (the workers are detached threads
+/// — `JoinHandle` dropped at spawn — so the Arc is the only
+/// wiring that reaches both the worker and the main thread).
+#[derive(Debug, Clone)]
+pub enum WorkerState {
+    /// Waiting for a job (or the pool is idle).
+    Idle,
+    /// Decoding this key since `since` (the decode start, not
+    /// the submit time — the queue wait is the submit-to-start
+    /// gap, which the m2: line does not report).
+    Busy {
+        key: TextureKey,
+        since: std::time::Instant,
+    },
+}
+
+/// Step 0 M-2: the decode pool's shared telemetry state — one
+/// `Arc` shared by the pool (main thread) and every worker
+/// thread. Pure counters + per-worker state; NOTHING in the
+/// build's behaviour depends on any of it. `Relaxed` ordering:
+/// these are sampled telemetry values, never used to synchronize
+/// anything (the same discipline as `DECODE_TIMERS`).
+struct PoolTelemetry {
+    /// Per-worker state, one slot per worker, indexed by worker
+    /// id. Each worker writes only its own slot; the main thread
+    /// reads all slots for the `m2:` line.
+    worker_states: Vec<Mutex<WorkerState>>,
+    /// Jobs submitted (`submit` success) / drained (`drain`
+    /// receipt). In-flight = submitted − drained (job channel +
+    /// decoding + result channel).
+    submitted: AtomicU64,
+    drained: AtomicU64,
+    /// Results sitting in the result channel: incremented by the
+    /// worker BEFORE sending (so `drain` can never decrement
+    /// before the increment lands), decremented by `drain` on
+    /// receipt. Each result is a full RGBA8 image (up to ~85 MB)
+    /// — this is the unbounded-queue finding's measurement.
+    results_queued_count: AtomicU64,
+    results_queued_bytes: AtomicU64,
+    /// Submit-to-drain latency histogram (ms buckets, see
+    /// `latency_bucket_index`) + total (µs, for the mean).
+    latency_buckets: [AtomicU64; 7],
+    latency_total_us: AtomicU64,
+}
+
+impl PoolTelemetry {
+    fn new(workers: usize) -> Self {
+        PoolTelemetry {
+            worker_states: (0..workers)
+                .map(|_| Mutex::new(WorkerState::Idle))
+                .collect(),
+            submitted: AtomicU64::new(0),
+            drained: AtomicU64::new(0),
+            results_queued_count: AtomicU64::new(0),
+            results_queued_bytes: AtomicU64::new(0),
+            latency_buckets: [
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+                AtomicU64::new(0),
+            ],
+            latency_total_us: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Step 0 M-2: latency histogram buckets (ms): <10, 10–50,
+/// 50–100, 100–250, 250–500, 500–1000, >1000. Pure function —
+/// unit-tested below.
+fn latency_bucket_index(latency_ms: f64) -> usize {
+    if latency_ms < 10.0 {
+        0
+    } else if latency_ms < 50.0 {
+        1
+    } else if latency_ms < 100.0 {
+        2
+    } else if latency_ms < 250.0 {
+        3
+    } else if latency_ms < 500.0 {
+        4
+    } else if latency_ms < 1000.0 {
+        5
+    } else {
+        6
+    }
+}
+
 /// The worker pool: N decode threads + the job/result channels.
 /// A Bevy Resource (app lifetime). `Send` + `Sync`: the job
 /// sender is `Sync` on its own; the result receiver sits behind
@@ -175,6 +269,9 @@ pub struct DecodeResult {
 pub struct TextureWorkers {
     job_tx: mpsc::Sender<DecodeJob>,
     result_rx: Mutex<mpsc::Receiver<DecodeResult>>,
+    /// Step 0 M-2: shared telemetry (per-worker state + counters).
+    /// Read by the `m2:` line only; no behaviour depends on it.
+    telemetry: Arc<PoolTelemetry>,
 }
 
 impl TextureWorkers {
@@ -191,14 +288,20 @@ impl TextureWorkers {
         let (job_tx, job_rx) = mpsc::channel::<DecodeJob>();
         let (result_tx, result_rx) = mpsc::channel::<DecodeResult>();
         let job_rx = Arc::new(Mutex::new(job_rx));
+        // Step 0 M-2: one telemetry slot per worker (a worker
+        // whose thread fails to spawn keeps its slot Idle
+        // forever — the m2: line shows it as idle, which is
+        // true: it never decoded anything).
+        let telemetry = Arc::new(PoolTelemetry::new(workers));
         let mut spawned = 0;
         for i in 0..workers {
             let job_rx = Arc::clone(&job_rx);
             let result_tx = result_tx.clone();
             let dir = data_dir.to_path_buf();
+            let telemetry = Arc::clone(&telemetry);
             let built = std::thread::Builder::new()
                 .name(format!("texdecode-{i}"))
-                .spawn(move || worker_loop(dir, job_rx, result_tx));
+                .spawn(move || worker_loop(dir, job_rx, result_tx, telemetry, i));
             match built {
                 Ok(_) => spawned += 1,
                 Err(e) => {
@@ -220,6 +323,7 @@ impl TextureWorkers {
         Some(TextureWorkers {
             job_tx,
             result_rx: Mutex::new(result_rx),
+            telemetry,
         })
     }
 
@@ -227,12 +331,19 @@ impl TextureWorkers {
     /// (the caller treats the texture as missing — the material
     /// proceeds without it rather than stalling).
     pub fn submit(&self, key: TextureKey) -> bool {
-        self.job_tx
+        let ok = self
+            .job_tx
             .send(DecodeJob {
                 key,
                 submitted_at: std::time::Instant::now(),
             })
-            .is_ok()
+            .is_ok();
+        // Step 0 M-2: count successful submits only (a failed
+        // send means no job exists to drain).
+        if ok {
+            self.telemetry.submitted.fetch_add(1, Ordering::Relaxed);
+        }
+        ok
     }
 
     /// Drain all finished results (non-blocking), applying
@@ -252,8 +363,108 @@ impl TextureWorkers {
     pub fn drain(&self, mut apply: impl FnMut(DecodeResult)) {
         let rx = self.result_rx.lock().unwrap_or_else(|e| e.into_inner());
         while let Ok(result) = rx.try_recv() {
+            // Step 0 M-2: per-result telemetry, before `apply`
+            // (the latency is submit-to-drain — the receipt
+            // time, not the apply time). The queued counters
+            // were incremented by the worker before sending, so
+            // the decrement below can never run first; the
+            // saturating form is belt-and-braces against a
+            // torn read, not a live race.
+            let latency_ms = result.submitted_at.elapsed().as_secs_f64() * 1000.0;
+            let bytes = result
+                .image
+                .as_ref()
+                .and_then(|img| img.data.as_ref().map(Vec::len))
+                .unwrap_or(0) as u64;
+            self.telemetry.drained.fetch_add(1, Ordering::Relaxed);
+            let _ = self.telemetry.results_queued_count.try_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |v| Some(v.saturating_sub(1)),
+            );
+            let _ = self.telemetry.results_queued_bytes.try_update(
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+                |v| Some(v.saturating_sub(bytes)),
+            );
+            self.telemetry.latency_buckets[latency_bucket_index(latency_ms)]
+                .fetch_add(1, Ordering::Relaxed);
+            self.telemetry
+                .latency_total_us
+                .fetch_add((latency_ms * 1000.0) as u64, Ordering::Relaxed);
             apply(result);
         }
+    }
+
+    /// Step 0 M-2: one decode in-flight line (per stage boundary
+    /// + heartbeat, logged by `spawn_chunk`). OBSERVATION-ONLY
+    /// (§96 clarification 1): the reservation and fallback
+    /// fields are B1 concepts and B1 is NOT implemented, so
+    /// they are reported as UNAVAILABLE — this method never
+    /// implements B1 behaviour to generate telemetry. The
+    /// latency mean is derived from the histogram total, so it
+    /// is an exact mean of the drained jobs, not an estimate.
+    pub fn m2_line(&self) -> String {
+        let t = &self.telemetry;
+        let submitted = t.submitted.load(Ordering::Relaxed);
+        let drained = t.drained.load(Ordering::Relaxed);
+        let in_flight = submitted.saturating_sub(drained);
+        let queued_count = t.results_queued_count.load(Ordering::Relaxed);
+        let queued_bytes = t.results_queued_bytes.load(Ordering::Relaxed);
+        let total_us = t.latency_total_us.load(Ordering::Relaxed);
+        let mean_ms = if drained > 0 {
+            total_us as f64 / drained as f64 / 1000.0
+        } else {
+            0.0
+        };
+        let buckets: Vec<u64> = t
+            .latency_buckets
+            .iter()
+            .map(|b| b.load(Ordering::Relaxed))
+            .collect();
+        let mut busy: Vec<String> = Vec::new();
+        for (i, slot) in t.worker_states.iter().enumerate() {
+            let state = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let WorkerState::Busy { key, since } = &*state {
+                busy.push(format!(
+                    "w{i}:{key:?} ({}ms)",
+                    since.elapsed().as_millis()
+                ));
+            }
+        }
+        format!(
+            "m2: in_flight={in_flight} (submitted={submitted} drained={drained}) workers_busy={}/{} busy=[{}] results_queued={queued_count} ({} bytes) latency_ms mean={mean_ms:.1} buckets=[<10:{} 10-50:{} 50-100:{} 100-250:{} 250-500:{} 500-1000:{} >1000:{}] reservation=unavailable (B1 not implemented) fallback=unavailable (B1 not implemented)",
+            busy.len(),
+            t.worker_states.len(),
+            busy.join(", "),
+            queued_bytes,
+            buckets[0],
+            buckets[1],
+            buckets[2],
+            buckets[3],
+            buckets[4],
+            buckets[5],
+            buckets[6],
+        )
+    }
+
+    /// Test-only snapshot of the M-2 counters: (submitted,
+    /// drained, results queued, queued bytes, latency buckets).
+    /// The shipped binary has no reader for this.
+    #[cfg(test)]
+    pub fn m2_snapshot(&self) -> (u64, u64, u64, u64, [u64; 7]) {
+        let t = &self.telemetry;
+        let mut buckets = [0u64; 7];
+        for (i, b) in t.latency_buckets.iter().enumerate() {
+            buckets[i] = b.load(Ordering::Relaxed);
+        }
+        (
+            t.submitted.load(Ordering::Relaxed),
+            t.drained.load(Ordering::Relaxed),
+            t.results_queued_count.load(Ordering::Relaxed),
+            t.results_queued_bytes.load(Ordering::Relaxed),
+            buckets,
+        )
     }
 }
 
@@ -519,10 +730,16 @@ fn cache_store_texture(
 /// One worker thread: open its own provider, then read + decode
 /// jobs until the job channel closes. A panicking decode is
 /// caught (see below) — a dead worker must not lose its job.
+/// Step 0 M-2: the worker reports its state (Busy + key + since,
+/// Idle after the send) into its telemetry slot and counts each
+/// result into the channel-backlog counters before sending.
+/// Telemetry only — no behaviour reads it.
 fn worker_loop(
     data_dir: PathBuf,
     job_rx: Arc<Mutex<mpsc::Receiver<DecodeJob>>>,
     result_tx: mpsc::Sender<DecodeResult>,
+    telemetry: Arc<PoolTelemetry>,
+    worker_id: usize,
 ) {
     let mut provider = AssetProvider::new(&data_dir);
     loop {
@@ -536,6 +753,11 @@ fn worker_loop(
         let Ok(job) = job else {
             break; // job channel closed — the pool is gone.
         };
+        // Step 0 M-2: this worker is now decoding `job.key`.
+        set_worker_state(&telemetry, worker_id, WorkerState::Busy {
+            key: job.key.clone(),
+            since: std::time::Instant::now(),
+        });
         // A panicking decode must not lose the job: without a
         // result the key stays `InFlight` forever and the build
         // hangs on the pending object (the 2026-11-19 flaky
@@ -556,6 +778,21 @@ fn worker_loop(
             ));
             None
         });
+        // Step 0 M-2: count the result into the channel backlog
+        // BEFORE sending (so `drain` can never decrement before
+        // the increment lands). A failed send means the main
+        // thread is gone and the pool is dying — the stale +1
+        // dies with it.
+        let result_bytes = image
+            .as_ref()
+            .and_then(|img| img.data.as_ref().map(Vec::len))
+            .unwrap_or(0) as u64;
+        telemetry
+            .results_queued_count
+            .fetch_add(1, Ordering::Relaxed);
+        telemetry
+            .results_queued_bytes
+            .fetch_add(result_bytes, Ordering::Relaxed);
         if result_tx
             .send(DecodeResult {
                 key: job.key,
@@ -566,6 +803,17 @@ fn worker_loop(
         {
             break; // main thread gone.
         }
+        // Step 0 M-2: result sent — idle until the next job.
+        set_worker_state(&telemetry, worker_id, WorkerState::Idle);
+    }
+}
+
+/// Step 0 M-2: write one worker's state slot (poison-tolerant —
+/// a panicking worker must not kill the pool's telemetry).
+fn set_worker_state(telemetry: &PoolTelemetry, worker_id: usize, state: WorkerState) {
+    if let Some(slot) = telemetry.worker_states.get(worker_id) {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = state;
     }
 }
 
@@ -1029,6 +1277,67 @@ impl TextureCache {
     /// has been built before this run.
     pub fn scene_set(&self, form_id: u32) -> Option<&std::collections::HashSet<TextureKey>> {
         self.scene_sets.get(&form_id)
+    }
+
+    /// Step 0 M-7a: the recorded set for a cell form ID, as
+    /// (key count, Ready bytes). Keys in the set that are no
+    /// longer Ready (evicted since the set was recorded) count
+    /// toward the key count but contribute 0 bytes. Returns
+    /// (0, 0) when the scene has no recorded set (first visit).
+    pub fn scene_set_bytes(&self, form_id: u32) -> (usize, u64) {
+        let Some(set) = self.scene_sets.get(&form_id) else {
+            return (0, 0);
+        };
+        let bytes: u64 = set
+            .iter()
+            .filter_map(|k| match self.map.get(k) {
+                Some(TextureState::Ready(_, b)) => Some(*b),
+                _ => None,
+            })
+            .sum();
+        (set.len(), bytes)
+    }
+
+    /// Step 0 M-4: retained byte accounting — one line per stage
+    /// boundary (logged by `spawn_chunk`): Ready count + live
+    /// bytes (the maintained `bytes` field — decoded bytes held
+    /// by Ready entries) + the current build's touches + every
+    /// recorded per-scene set (form ID → key count / Ready keys
+    /// / Ready bytes). Retained = held AFTER the phase, not
+    /// allocated during it.
+    pub fn m4_line(&self, phase: &str) -> String {
+        let ready = self
+            .map
+            .values()
+            .filter(|s| matches!(s, TextureState::Ready(..)))
+            .count();
+        let mut scenes: Vec<String> = Vec::new();
+        for (form_id, set) in &self.scene_sets {
+            let ready_keys = set
+                .iter()
+                .filter(|k| matches!(self.map.get(*k), Some(TextureState::Ready(..))))
+                .count();
+            let bytes: u64 = set
+                .iter()
+                .filter_map(|k| match self.map.get(k) {
+                    Some(TextureState::Ready(_, b)) => Some(*b),
+                    _ => None,
+                })
+                .sum();
+            scenes.push(format!(
+                "0x{form_id:08x}={}/{}/{}MB",
+                set.len(),
+                ready_keys,
+                bytes / (1024 * 1024)
+            ));
+        }
+        scenes.sort();
+        format!(
+            "m4: phase={phase} ready={ready} bytes={}MB build_touched={} scenes=[{}]",
+            self.bytes / (1024 * 1024),
+            self.build_touched.len(),
+            scenes.join(", ")
+        )
     }
 
     /// P1 B4: evict Ready entries NOT in `keep` — the
@@ -1999,5 +2308,121 @@ mod tests {
             "reset clears cache read ({cache_read})"
         );
         assert!(bcn < 1_000_000, "reset clears BCn decode ({bcn})");
+    }
+
+    /// Step 0 M-2: latency histogram bucket boundaries.
+    #[test]
+    fn latency_bucket_index_boundaries() {
+        assert_eq!(latency_bucket_index(0.0), 0);
+        assert_eq!(latency_bucket_index(9.99), 0);
+        assert_eq!(latency_bucket_index(10.0), 1);
+        assert_eq!(latency_bucket_index(49.99), 1);
+        assert_eq!(latency_bucket_index(50.0), 2);
+        assert_eq!(latency_bucket_index(100.0), 3);
+        assert_eq!(latency_bucket_index(250.0), 4);
+        assert_eq!(latency_bucket_index(500.0), 5);
+        assert_eq!(latency_bucket_index(1000.0), 6);
+        assert_eq!(latency_bucket_index(60_000.0), 6);
+    }
+
+    /// Step 0 M-2: the counters track submit → drain end to end
+    /// (bogus paths, like `drain_delivers_every_submitted_result`
+    /// — the workers return `None`, which still exercises the
+    /// counters). After all results drain: submitted == drained,
+    /// in-flight == 0, the result channel is empty, and the
+    /// histogram holds every job. The `m2:` line reports the
+    /// B1 fields as unavailable (§96 clarification 1).
+    #[test]
+    fn m2_counters_track_submit_and_drain() {
+        let pool = TextureWorkers::new(std::path::Path::new(
+            "/nonexistent/dovah-texdecode-test",
+        ))
+        .expect("pool spawns");
+        let keys: Vec<TextureKey> = (0..3)
+            .map(|i| TextureKey::Color {
+                diffuse: format!("textures\\\\bogus\\\\m2-{i}.dds"),
+                gradient: None,
+                palette_color: false,
+                palette_alpha: false,
+            })
+            .collect();
+        for key in &keys {
+            assert!(pool.submit(key.clone()));
+        }
+        let mut delivered = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while delivered < keys.len() && Instant::now() < deadline {
+            pool.drain(|_| delivered += 1);
+            if delivered < keys.len() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert_eq!(delivered, keys.len(), "every job delivered");
+        let (submitted, drained, queued, queued_bytes, buckets) = pool.m2_snapshot();
+        assert_eq!(submitted, 3, "3 submits counted");
+        assert_eq!(drained, 3, "3 drains counted");
+        assert_eq!(queued, 0, "result channel empty after the drain");
+        assert_eq!(queued_bytes, 0, "bogus paths decode to 0 bytes");
+        assert_eq!(
+            buckets.iter().sum::<u64>(),
+            3,
+            "histogram holds every job: {buckets:?}"
+        );
+        let line = pool.m2_line();
+        assert!(line.contains("in_flight=0"), "line: {line}");
+        assert!(line.contains("submitted=3"), "line: {line}");
+        assert!(line.contains("drained=3"), "line: {line}");
+        assert!(
+            line.contains("reservation=unavailable (B1 not implemented)"),
+            "line: {line}"
+        );
+        assert!(
+            line.contains("fallback=unavailable (B1 not implemented)"),
+            "line: {line}"
+        );
+    }
+
+    /// Step 0 M-4: the retained line reports Ready entries +
+    /// live bytes + the recorded per-scene sets.
+    #[test]
+    fn m4_line_reports_ready_and_scene_sets() {
+        let mut cache = TextureCache::default();
+        let mib = 1024 * 1024;
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        cache.mark_ready(a, Handle::default(), mib);
+        cache.mark_ready(b, Handle::default(), 2 * mib);
+        cache.snapshot_scene(0x1234);
+        let line = cache.m4_line("Objects");
+        assert!(line.contains("m4: phase=Objects"), "line: {line}");
+        assert!(line.contains("ready=2"), "line: {line}");
+        assert!(line.contains("bytes=3MB"), "line: {line}");
+        assert!(line.contains("build_touched=0"), "line: {line}");
+        assert!(line.contains("0x00001234=2/2/3MB"), "line: {line}");
+    }
+
+    /// Step 0 M-7a: `scene_set_bytes` counts the recorded keys
+    /// but only Ready bytes — a key evicted (or missing) since
+    /// the set was recorded contributes 0 bytes.
+    #[test]
+    fn scene_set_bytes_counts_ready_only() {
+        let mut cache = TextureCache::default();
+        let mib = 1024 * 1024;
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        cache.mark_ready(a, Handle::default(), mib);
+        cache.mark_ready(b.clone(), Handle::default(), 2 * mib);
+        cache.snapshot_scene(0x1);
+        cache.mark_missing(b);
+        assert_eq!(cache.scene_set_bytes(0x1), (2, mib));
+        assert_eq!(cache.scene_set_bytes(0x9999), (0, 0));
     }
 }
