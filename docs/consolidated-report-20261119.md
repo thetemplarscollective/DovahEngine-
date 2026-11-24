@@ -6722,3 +6722,74 @@ native-BC go-ahead (still unanswered); M5/M4 open questions; §3.5 water
 pinning; the 21:42:50 SIGKILL question; the field behavior for a
 Tier-2 violation in a shipped build (open for the implementation
 review). No code changes authorized by this round.
+
+## §88. Implementation checklist accepted — planning phase closed;
+v0.4.29 phone-test procedure delivered (2026-11-24 ~04:39–04:45 EST)
+
+GPT reviewed and ACCEPTED the November 24 Phase 3 Implementation
+Checklist. The foundation planning phase is OFFICIALLY CLOSED. No more
+architectural rewrites or repeated research cycles unless new evidence
+proves something is wrong (Dylan, 2026-11-24 ~04:39 EST).
+
+**The six-point execution order (Dylan, 2026-11-24):**
+1. Complete the v0.4.29 phone verification FIRST — image drain on
+   first-visit transitions + repeated Sven's exits stable.
+2. Once the verdict is reviewed and Dylan authorizes it, begin Step 0:
+   the M-1 through M-6 measurement-only build. Instrumentation exactly
+   as specified in the checklist, WITHOUT changing resource behavior,
+   asset fidelity, loading priorities, or scene construction.
+3. Measure the actual bottlenecks: decoded texture memory, upload
+   backlog, terrain-bake allocations, scene-construction allocations,
+   peak live heap, RSS, swap, and separately labeled GPU estimates.
+4. Run THREE controlled baseline tests (same route, same settings,
+   same cache conditions). Identify which allocations genuinely cause
+   the memory peaks.
+5. Prioritize fixes using measured evidence. ONE memory correction at
+   a time, independently testing its effects on peak memory, loading
+   performance, and Skyrim asset fidelity.
+6. Preserve ALL standing restrictions: no dropped meshes, textures,
+   lights, or other Skyrim assets; no reduced visual fidelity; no
+   combat or forge development; no unapproved native BC experiment.
+
+**After the memory fixes are validated**, development attention returns
+to the missing Skyrim systems, in Dylan's order: animated NPCs,
+first-person hands, original menus, fireplace particles, authentic
+lighting.
+
+**No design round was started. Nothing was built.** The only work this
+round: the phone-test procedure (below).
+
+**Deliverable:** `~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0429-phone-test-procedure-20261124.md`
+(~6.0 KB). The exact v0.4.29 phone-test procedure + the evidence list.
+Route (9 steps, reusing the ktr4 route for comparability): inn →
+exterior (5,-11) [first visit, drain #1] → Sven's entry [first visit,
+drain #2] → Sven's exit #1 → re-enter + exit #2 → re-enter + exit #3 →
+Trader entry [first visit, drain #3] → Trader ground-floor exit to
+(5,-12) [first visit, drain #4] → stop, copy the log BEFORE relaunching.
+Setup: install over v0.4.28; cfg aniso 4 / budget 4096 / persistent ON /
+8192 / no_shadows OFF; do NOT clear the disk cache (report its state);
+fresh launch (no recorded texture sets, so every new cell is a first
+visit); power saving OFF + Motion Adaptive optional (separate 120 Hz
+question). During the run: transitions only — no dialogue, no pickups,
+no inventory. Evidence from the log: the "gpu drained:" line at each
+of the 4 first-visit transitions (must read DRAINED for images;
+v0.4.28 baseline NOT DRAINED 290/30, 294/30, 212/30), the fire-frame
+eviction line (~0 ready remaining), every build completing, all 3
+Sven's exits completing, no PANIC/errors, the config confirmation
+line, the startup cache state, the mem: lines (peak RSS, swap).
+PASS/FAIL: PASS = DRAINED at all 4 + 3 exits complete + no unexpected
+death + no PANIC (gate clears; Step 0 authorized on Dylan's go-ahead).
+PARTIAL = NOT DRAINED with a small image count (40–60) = SLOW drain,
+not absent drain (still send the log). FAIL = NOT DRAINED with a large
+count, or an incomplete Sven's exit, or an unexpected death (the one
+thing that reopens the planning phase: a measurement contradicting a
+design assumption). The three controlled baselines are part of Step 0,
+NOT this run. Faces do NOT need re-verification.
+
+**Decisions still owed:** the v0.4.29 phone run (the gate — procedure
+now delivered); Step 0 authorization (after the verdict); P2
+native-BC go-ahead (still unanswered — the experiment stays unapproved
+per point 6); M5/M4 open questions; §3.5 water pinning; the 21:42:50
+SIGKILL question; the field behavior for a Tier-2 violation in a
+shipped build (open for the implementation review). No code changes
+authorized by this round.
