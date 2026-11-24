@@ -1066,6 +1066,51 @@ impl TextureCache {
         (evicted, freed)
     }
 
+    /// P1 revision (v0.4.28 ktr4 — the A1 gate failed: images
+    /// NOT DRAINED at all three transitions because the cache
+    /// held the old scene's images through every build): evict
+    /// Ready entries IN `victims` — the CURRENT scene's
+    /// recorded set, at the transition fire frame on a first
+    /// visit (the destination has no recorded set, so B4's
+    /// selective path cannot run). The old scene's handles are
+    /// gone by then (B2 + the entity despawn), so dropping the
+    /// cache's handle frees the GPU texture ~1 frame later —
+    /// the images drain DURING the worker load, like the
+    /// meshes/materials do. Ready-only, like the other
+    /// eviction passes; `InFlight` / `Missing` entries are
+    /// never victims. Entries NOT in the set are left alone
+    /// (they belong to no scene this run has recorded — the
+    /// Finish second eviction normally leaves none, but the
+    /// fire frame does not assume that). Returns (entries
+    /// evicted, bytes freed). A miscounted entry costs a
+    /// re-decode, never a use-after-free (the same floor as
+    /// the boundary eviction).
+    pub fn evict_in_set(
+        &mut self,
+        victims: &std::collections::HashSet<TextureKey>,
+    ) -> (u64, u64) {
+        let doomed: Vec<TextureKey> = self
+            .map
+            .iter()
+            .filter(|(k, s)| matches!(s, TextureState::Ready(..)) && victims.contains(*k))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut evicted = 0u64;
+        let mut freed = 0u64;
+        for victim in doomed {
+            if let Some(TextureState::Ready(_, bytes)) = self.map.remove(&victim) {
+                self.bytes -= bytes;
+                self.evictions += 1;
+                self.evicted_bytes += bytes;
+                evicted += 1;
+                freed += bytes;
+            }
+            self.last_used.remove(&victim);
+            self.last_touch_time.remove(&victim);
+        }
+        (evicted, freed)
+    }
+
     /// P1 B5: count Ready entries untouched for longer than
     /// `older_than` — (entries, bytes). A measurement, not an
     /// eviction: the log-only sweep probe reads this. An entry
@@ -1309,6 +1354,57 @@ mod tests {
         assert!(
             matches!(cache.get(&b), Some(TextureState::Ready(..))),
             "b kept (in B's set)"
+        );
+        assert!(
+            matches!(cache.get(&d), Some(TextureState::InFlight)),
+            "in-flight d is never a victim"
+        );
+        // The recorded set for A survived the eviction.
+        assert_eq!(cache.scene_set(0x1000).map(|s| s.len()), Some(2));
+    }
+
+    /// P1 revision: fire-frame eviction frees exactly the
+    /// current scene's recorded set (Ready only), keeps
+    /// entries outside the set, and never touches in-flight
+    /// entries.
+    #[test]
+    fn fire_frame_eviction_frees_only_the_current_scene_set() {
+        let mib = 1024 * 1024;
+        let mut cache = TextureCache::new(4096 * mib);
+        let a = TextureKey::Normal {
+            path: "a.dds".to_string(),
+        };
+        let b = TextureKey::Normal {
+            path: "b.dds".to_string(),
+        };
+        let c = TextureKey::Normal {
+            path: "c.dds".to_string(),
+        };
+        let d = TextureKey::Normal {
+            path: "d.dds".to_string(),
+        };
+        // Scene A (form 0x1000) binds a + b; the Finish
+        // snapshot records exactly those two.
+        cache.mark_ready(a.clone(), Handle::default(), 100 * mib);
+        cache.mark_ready(b.clone(), Handle::default(), 100 * mib);
+        cache.snapshot_scene(0x1000);
+        assert_eq!(cache.scene_set(0x1000).map(|s| s.len()), Some(2));
+        // c is Ready but NOT in A's set (a leftover from an
+        // earlier scene that survived the second eviction —
+        // the fire frame leaves it alone by design); d is in
+        // flight. Both are marked AFTER the snapshot so they
+        // are not recorded in A's set.
+        cache.mark_ready(c.clone(), Handle::default(), 100 * mib);
+        cache.mark_in_flight(d.clone());
+        let set_a = cache.scene_set(0x1000).unwrap().clone();
+        let (evicted, freed) = cache.evict_in_set(&set_a);
+        assert_eq!(evicted, 2, "exactly A's two entries are evicted");
+        assert_eq!(freed, 200 * mib);
+        assert!(cache.get(&a).is_none(), "a evicted");
+        assert!(cache.get(&b).is_none(), "b evicted");
+        assert!(
+            matches!(cache.get(&c), Some(TextureState::Ready(..))),
+            "c kept (not in A's set)"
         );
         assert!(
             matches!(cache.get(&d), Some(TextureState::InFlight)),
