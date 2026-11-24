@@ -7743,3 +7743,29 @@ The prioritization is presented to the owner for his call
 (which fix to BUILD first). The pause-crash investigation
 (Church, read-only) starts now under the existing authorization
 — it does not depend on the memory-fix prioritization.
+
+## §101. GPT report #4 delivered (2026-11-24 ~16:00 EST)
+
+Dylan asked for the next GPT report ("Report for gpt"). Delivered:
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261124-v4.md`
+(23,359 B). Report #4, evening of 2026-11-24 — supersedes report #3
+v3 for the areas it covers (Step 0 delivery, three baselines, P1
+confirmation, pause-crash reproductions, death tally 21); #3 v3
+remains the reference for the v0.4.29 verdict, the design-basis
+chain, and the Trader-door defect.
+
+Contents: §1 what DovahEngine is (v0.4.30 current); §2 Step 0
+delivered (M-1…M-7, verification, desktop proof); §3 the three
+baselines (comparison table, seven agreed findings); §4 P1 confirmed
+(M-7 levels (a)/(b), re-decode cost quantified); §5 the pause crash
+(three reproductions, stall ruled out, exit records confirmed);
+§6 death accounting (tally 21); §7 fix prioritization (pause crash /
+re-decode cost / decode latency); §8 other state; §9 what is owed;
+§10 five questions for GPT (pause-crash mechanism, targeted
+eviction design, warm-cache peak, exit-info RSS divergence,
+prioritization check).
+
+The pause-crash investigation (Church) was still running when the
+report was written — the report notes it as in progress, findings to
+follow. No fix is proposed for the pause crash before the cause is
+identified.
