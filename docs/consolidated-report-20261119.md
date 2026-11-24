@@ -6991,3 +6991,21 @@ character, 120 Hz); what's owed (7 items); and 6 questions for GPT
 targeting rule, the death accounting, the Step 0 scope, the 0.75×
 calibration). No build authorized by this round — the gate decision
 is still owed.
+
+## §92. Dylan confirms he did NOT close the app (05:17:53 SIGKILL)
+— user-close eliminated (2026-11-24 ~05:44 EST)
+
+Dylan: "I didnt close it." In context (the 05:17–05:22 launches,
+asked in §89/§90), this answers the open question on the 05:17:53
+SIGKILL (status 9, rss 0). The user-close hypothesis for the second
+SIGKILL is ELIMINATED — the process was killed by something else
+(system, watchdog, Samsung app management, or an external kill).
+The mechanism is still unknown, so the record stays in the
+SIGKILL-unknown category. The tally is unchanged (19 — the SIGKILL
+was already counted as a death). The 21:42:50 SIGKILL (2026-11-20)
+question is still open — asked whether his answer covers that one
+too, since it was asked about both. Note: GPT report #3 (§91) was
+delivered minutes before this answer; its SIGKILL row is now one
+fact behind (it lists the 05:17:53 SIGKILL without the user-close
+elimination). A corrected copy is offered if he wants one before
+sending it to GPT.
