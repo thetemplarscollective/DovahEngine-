@@ -3887,6 +3887,46 @@ mod tests {
         );
     }
 
+    /// Step 0 M-7a: the fire-frame recording + the removal
+    /// observation EMIT their lines into the startup log
+    /// through the real `door_transition` path (the logger is
+    /// initialized here — the test binary has no `main()` to
+    /// do it). The desktop screenshot run proves m1–m6; this
+    /// test proves m7:/m7a: (m7b: needs a render world with
+    /// removals, which no desktop run produces — its first
+    /// live emission is the phone baselines). The baseline
+    /// handles stay alive, so the watch never completes —
+    /// the test asserts on the removal lines, not the
+    /// completion line.
+    #[test]
+    fn step0_m7_and_m7a_lines_emit_in_the_startup_log() {
+        let log_path =
+            crate::startup_log::init().expect("startup log initializes in the test");
+        let (mut app, baseline, _baseline_handles) = fire_frame_test_app(false);
+        // Two updates fire the transition (proximity edge +
+        // the Loading flip); ten more drain the scene images
+        // out of the asset store (the m7a: observation window).
+        app.update();
+        app.update();
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().len(),
+            baseline,
+            "scene images must drain to the baseline (the m7a: window)"
+        );
+        let log = std::fs::read_to_string(&log_path).expect("startup log readable");
+        assert!(
+            log.contains("m7:"),
+            "the fire-frame m7: line must be in the log"
+        );
+        assert!(
+            log.contains("m7a:"),
+            "the m7a: removal lines must be in the log"
+        );
+    }
+
     /// P1 revision acceptance (re-visit): the fire frame
     /// evicts NOTHING when the destination has a recorded
     /// set — the overlap stays in the cache for B4's
