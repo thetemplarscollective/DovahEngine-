@@ -8456,3 +8456,100 @@ H6, H7: softened (§10), unchanged. H9: NARROWED (second view is a
 difference, not the trigger). H10: SUSPECTED (weak), unchanged.
 The quest list as a necessary cause: WEAKENED substantially. The
 cause of the device loss is STILL NOT identified.
+
+## §109. Recovered sync-point evidence — the pending work is OUR app's Adreno 3D work; two corrections; T1b approved (2026-11-24 ~17:32 EST)
+
+Dylan reopened the original 347-MB dumpstate inside his Samsung
+bug-report ZIP and recovered the raw fence evidence Church
+identified as the single most valuable missing evidence (§11.8.1a).
+No new research cycle — this section updates the findings with the
+recovered details and records two owner corrections.
+
+### The sync-point evidence (dumpstate.txt, recovered by the owner)
+
+**DovahEngine's fence (lines 271443–271445):** the render thread,
+PID 6118 / TID 6311, unsignaled fence after 3 seconds. The sync
+point identifies:
+- **Timeline:** `kgsl-3d0_37-hengine.inntest(611)` — a KGSL 3D
+  timeline for OUR process (the name is the tail of
+  `com.dovahengine.inntest`, truncated to fit the timeline name).
+- **Driver:** `kgsl-timeline`.
+- **Status:** 0 (active/unsignaled — the work is still pending,
+  not errored).
+- **Timestamp:** 0.000000 (no usable submission timestamp).
+
+**The other waiters:**
+- Lines 271460–271465: two SurfaceFlinger-related waits on the
+  SAME KGSL timeline (the window-manager fence 1084 + the
+  SurfaceFlinger `RE Completion` fence 110).
+- Lines 271583–271585: SystemUI waiting on ANOTHER active KGSL
+  timeline (acquire fence 686).
+
+**Four waiters across three distinct GPU timelines.**
+
+**No explicit KGSL reset/fault record or second three-second
+fence timeout was found in the 16:54:18–16:54:43 logcat window.**
+That absence is INCONCLUSIVE (the driver may not log a reset, and
+a second wait may not have reached 3 s before the loss cut it
+short — consistent with Church's §11.4 prediction).
+
+### What the sync-point evidence establishes
+
+**CONFIRMED (new): the pending work is OUR app's Adreno 3D work.**
+The fence our render thread waited on gates our process's KGSL 3D
+timeline. The work that had not completed is work submitted on
+our timeline — our app's GPU work. This narrows the blocking
+submission to OUR submissions, even though WHICH submission is
+still unidentified (the 0.000000 timestamp gives no submission
+time).
+
+**H1 (GPU hang → watchdog reset) is STRENGTHENED, still SUSPECTED,
+not CONFIRMED.** Four waiters across three distinct timelines
+point at a GPU-wide stall rather than a single timeline's work.
+But the alternative survives: one pathological submission from our
+app would block the in-order GPU for everyone, stalling all three
+timelines. The sync point does not distinguish "our submission
+hung the GPU" from "the driver/GPU faulted while executing our
+(normal) submission". No KGSL reset record, no GPU snapshot — a
+watchdog reset is NOT confirmed.
+
+**The responsible GPU command/submission and the cause of the
+device loss remain UNIDENTIFIED.**
+
+### Two owner corrections (2026-11-24 ~17:32 EST)
+
+1. **The fence timing does not conclusively exclude earlier
+   menu-open GPU submissions or their dependencies.** Church's
+   §11.3 argued the stalled submission is a steady-state frame
+   ~1 s after open (because the fence wait started ~1.03 s after
+   open, and open-frame uploads would have stalled the GPU at
+   ~0.1 s). The correction: the fence gates ALL prior GPU commands
+   on its timeline (in-order execution) — so the wait starting at
+   ~1 s does not prove the blocking work was submitted at ~1 s.
+   The open-frame uploads (or their dependencies) could still be
+   the blocking submission if they never completed; the wait only
+   starts when a present tries to queue a third buffer (~1 s after
+   open, when the buffer queue fills up). The "steady-state frame"
+   conclusion is SOFTENED from CONFIRMED-as-arithmetic to
+   SUSPECTED-as-mechanism. The open-frame uploads are back in play
+   as candidates. The 0.000000 sync-point timestamp cannot
+   distinguish them.
+2. **If inventory survives in the inn, that does not alone prove
+   exterior GPU load is necessary; accumulated session state
+   remains an alternative.** T1b (inn, early, no transitions)
+   confounds TWO variables: the scene (inn vs exterior) AND the
+   session state (fresh vs accumulated — no transitions, no
+   evictions, no churn). A survive outcome could be explained by
+   either. Church's §11.8.2 interpretation ("if it survives 10 s+,
+   the trigger needs the exterior's GPU load") is NARROWED: a
+   survive outcome means the trigger needs something T1b doesn't
+   have — either the exterior's load OR the accumulated session
+   state. A follow-up (T2, fresh-exterior inventory) would separate
+   them.
+
+### T1b approved (owner, 2026-11-24)
+
+Fresh launch, inventory in the Sleeping Giant Inn, no transitions,
+existing v0.4.30 APK. Procedure:
+`dovahengine-v0430-t1b-procedure-20261124.md`. No code changes, no
+speculative graphics patches, no architectural replanning.

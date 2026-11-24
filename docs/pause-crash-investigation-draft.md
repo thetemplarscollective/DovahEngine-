@@ -2019,3 +2019,75 @@ because it needs no route at all.)
    and §8.7 item 7. The cause of the device loss is not identified,
    and the owner's rule is to identify the cause before
    implementing a fix. No speculative GPU workaround is proposed.
+
+## 12. Recovered sync-point evidence + two owner corrections (2026-11-24 ~17:32 EST)
+
+Dylan reopened the original 347-MB dumpstate inside the Samsung
+bug-report ZIP and recovered the raw fence evidence §11.8.1a
+identified as the single most valuable missing evidence. This
+section updates the findings — it is not a new research cycle.
+
+### The sync-point evidence
+
+**DovahEngine's fence (dumpstate.txt lines 271443–271445):**
+render thread PID 6118 / TID 6311, unsignaled fence after 3 s.
+- Timeline: `kgsl-3d0_37-hengine.inntest(611)` — a KGSL 3D
+  timeline for OUR process (the tail of
+  `com.dovahengine.inntest`).
+- Driver: `kgsl-timeline`.
+- Status: 0 (active/unsignaled).
+- Timestamp: 0.000000 (no usable submission timestamp).
+
+**The other waiters:** lines 271460–271465 — two
+SurfaceFlinger-related waits on the SAME KGSL timeline (the
+window-manager fence 1084 + the SurfaceFlinger `RE Completion`
+fence 110). Lines 271583–271585 — SystemUI waiting on ANOTHER
+active KGSL timeline (acquire fence 686). **Four waiters across
+three distinct GPU timelines.**
+
+**No explicit KGSL reset/fault record or second three-second
+fence timeout was found in the 16:54:18–16:54:43 logcat window.**
+That absence is INCONCLUSIVE.
+
+### What it establishes
+
+**CONFIRMED (new): the pending work is OUR app's Adreno 3D work.**
+The fence gates our process's KGSL 3D timeline. The blocking
+submission is one of OUR submissions — but WHICH one is still
+unidentified (the 0.000000 timestamp gives no submission time).
+
+**H1 STRENGTHENED, still SUSPECTED, not CONFIRMED.** Four waiters
+across three timelines point at a GPU-wide stall. But one
+pathological submission from our app would block the in-order GPU
+for everyone, stalling all three timelines — the sync point does
+not distinguish "our submission hung the GPU" from "the
+driver/GPU faulted while executing our (normal) submission". No
+KGSL reset record, no GPU snapshot — a watchdog reset is NOT
+confirmed. The responsible GPU command/submission and the cause of
+the device loss remain UNIDENTIFIED.
+
+### Two owner corrections
+
+1. **The fence timing does not conclusively exclude earlier
+   menu-open GPU submissions or their dependencies.** §11.3's
+   "steady-state frame ~1 s after open" conclusion is SOFTENED
+   from CONFIRMED-as-arithmetic to SUSPECTED-as-mechanism: the
+   fence gates ALL prior GPU commands on its timeline, so the wait
+   starting at ~1 s does not prove the blocking work was submitted
+   at ~1 s. The open-frame uploads (or their dependencies) could
+   still be the blocking submission if they never completed. The
+   0.000000 timestamp cannot distinguish them.
+2. **If inventory survives in the inn, that does not alone prove
+   exterior GPU load is necessary; accumulated session state
+   remains an alternative.** T1b confounds the scene (inn vs
+   exterior) AND the session state (fresh vs accumulated). §11.8.2's
+   interpretation is NARROWED: a survive outcome means the trigger
+   needs something T1b doesn't have — either the exterior's load
+   OR the accumulated session state. A follow-up (T2,
+   fresh-exterior inventory) would separate them.
+
+### T1b approved (owner, 2026-11-24)
+
+Fresh launch, inventory in the Sleeping Giant Inn, no transitions,
+existing v0.4.30 APK. No code changes, no speculative graphics
+patches, no architectural replanning.
