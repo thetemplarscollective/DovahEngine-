@@ -7980,3 +7980,112 @@ Still CLOSED. No new research documents or design revisions unless
 testing reveals a genuine contradiction. Church's concrete
 source-backed root-cause findings come back before any crash fix is
 proposed. No speculative fixes.
+
+## §104. Pause-crash follow-up — PR #10230 is ABSENT from our pinned wgpu, and it only fixes the cleanup panic (2026-11-24 ~16:13 EST)
+
+Church (03) completed the follow-up investigation (read-only, no
+fix proposed). Handoff: `docs/pause-crash-investigation-draft.md`
+§§8–9 (688 lines added, commit `4970d67`). Jarvis PERSONALLY
+re-verified the eight load-bearing claims below (all confirmed
+against the pinned registry source and the crash logs).
+
+### The verdict on PR #10230: the fix is ABSENT from pinned wgpu-hal-30.0.2
+
+- The pre-fix `.expect(...)` code is present VERBATIM at pinned
+  `wgpu-hal-30.0.2/src/vulkan/swapchain/native.rs:400` — the exact
+  line our logs cite (`native.rs:400:58`). Jarvis-verified by
+  reading the pinned source.
+- `destroy_swapchain_semaphores` (the PR's new helper) does NOT
+  exist anywhere in pinned wgpu-hal-30.0.2 (grep: 0 hits).
+- `Drop for Surface` in pinned wgpu-core-30.0.2 is the unfixed
+  version (identical to issue #9277's description).
+- The fix IS on wgpu trunk under `## Unreleased` — it has NOT
+  been released in any version. v30.0.2 was published 2026-11-12,
+  two months AFTER the PR merged (2026-09-12) — a version-number
+  check would have been WRONG. The fix went to trunk for the next
+  release and was not backported to the 30.0.x line. The source is
+  the authority, and the source says absent.
+- The merged PR diff is hal-only (CHANGELOG + native.rs). The
+  wgpu-core change described in the PR body (releasing the
+  acquired texture before unconfigure) was dropped during review.
+
+**The PR fixes ONLY panic #2 (the cleanup panic).** It does not
+address the device loss, panic #1 (cluster buffer on a dead
+device), or — with certainty — panic #3 / the SIGABRT. With the
+PR applied, our crash would change signature but not disappear.
+Adopting it would mean upgrading Bevy (0.20.1 pins wgpu 30.0.2) or
+patching the dependency — an upgrade decision for later, NOT the
+priority, since it does not address the device loss.
+
+### The full panic #2 mechanism (source-verified, including a new wrinkle)
+
+`Queue::present` sets `presented = true` BEFORE the inner present
+(pinned `wgpu-30.0.2/src/api/queue.rs:377-380` — Jarvis-verified).
+On a failed present (device lost), the API texture's `Drop` does
+nothing (it checks `!self.presented`), so `texture_release()` is
+never called, `acquired_texture` stays `Some`, and the semaphore
+Arc stays at refcount 2. That is why the #8243 fix — which IS
+present in our pinned source (surface_texture.rs:29-41, with the
+comment "This fixes #8243" — Jarvis-verified) — does not save us:
+it only helps when the texture is dropped WITHOUT having been
+presented. The `check_is_valid()?` guards in pinned
+wgpu-core-30.0.2 `present.rs:169, 291, 392` (Jarvis-verified) make
+`present()`/`discard()` return early on a lost device without
+taking `acquired_texture`. Two sub-cases (present called-and-
+failed, or present skipped) both lead to panic #2; the logs do
+not distinguish them, and the PR fixes both.
+
+### The first-event investigation: no per-frame resource-creation storm
+
+- While pause is open and steady, the render world's per-frame
+  work is the 3D scene (unchanged) + the UI pass (buffers created
+  once, rewritten per frame — NOT re-created) + the cluster buffer
+  re-creation (≤13 KB). There is NO per-frame resource-creation
+  storm. The only one-time work is the UI build + glyph atlas
+  uploads in frames 1–2.
+- The cluster buffer IS re-created every frame (fresh
+  `ViewClusterBindings` per frame) — which is why panic #1 names
+  it. It runs identically in the surviving inn runs, so it cannot
+  be the trigger (RULED OUT as the cause; CONFIRMED as the reason
+  panic #1 names it).
+- The surface is NOT reconfigured, resized, or re-acquired while
+  pause is open. Immersive mode makes only Android Window/View
+  API calls (never touches the surface or GPU) — H11 is now ruled
+  out on mechanism as well as timing.
+- **H3 (Ruffle HUD left in a bad state) is now RULED OUT.** The
+  stop path is clean: the stepper returns before any GPU work
+  (ruffle.rs:1487 — Jarvis-verified), the blit returns before the
+  bind-group lookup (ruffle.rs:1702 — Jarvis-verified), the HUD
+  texture stays alive. No unsubmitted command buffer, no dangling
+  bind group, no destroyed texture. T5 is now lower priority.
+- **The device loss arrives with NO prior warning in the engine
+  log.** Jarvis-verified: zero present/acquire/submit/fence lines
+  in all three crash logs (grep for `SurfaceError|present.*fail|
+  acquire.*fail|Outdated|Suboptimal|waitidle|submit.*fail|
+  fence.*timeout` — 0 hits in each). Bevy's `Window::present`
+  ignores failures and logs nothing, so the absence of present-
+  error lines is expected, not evidence.
+
+### The distinguishing evidence is GPU-side
+
+The engine log cannot distinguish H1 (GPU hang → watchdog reset)
+from H2 (driver-side allocation failure surfacing as DEVICE_LOST).
+The Adreno driver messages in logcat (tags `Adreno`, `vulkan`,
+`KGSL`) would — a GPU hang typically produces driver lines. The
+only route for Dylan without a PC: an on-phone bug report
+(Settings → Developer options → Bug report), which includes the
+full logcat + tombstones. The tombstone is a CPU stack trace (it
+will NOT show why the GPU was lost); the logcat driver messages
+are the valuable part. Also documented (as code changes, none
+implemented): the app does not read `getImportance()` or
+`getProcessStateSummary()` (never written), and the engine does
+not log its own PID (the §103 gap).
+
+### Updated standing
+
+H1 remains the strongest suspect, still SUSPECTED, not CONFIRMED.
+The cause of the device loss is STILL NOT identified. The most
+informative next evidence: (1) the bug-report logcat (driver
+messages), and (2) the T1 run (inventory in the exterior). T3
+(instrument the pause window) would identify WHAT hangs, if
+anything spikes in CPU timing before the loss.
