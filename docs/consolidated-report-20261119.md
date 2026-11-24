@@ -8335,3 +8335,124 @@ cumulative session). If it survives early but crashes late, the
 trigger is the cumulative session. One phone run, no code change.
 Church's findings may refine or replace this — his smallest-step
 recommendation (§11) is the one to follow.
+
+## §108. Church §11 — the fence-wait mechanism mapped; the ~11 s stall IS the fence wait (2026-11-24 ~17:21 EST)
+
+Church (03) completed the T1 follow-up investigation (read-only,
+no fix proposed). Handoff: `docs/pause-crash-investigation-draft.md`
+§11 (576 lines, commit `c090c6f`). Jarvis PERSONALLY re-verified
+the six load-bearing claims below (all confirmed against the pinned
+source, the app code, and the AOSP source on googlesource).
+
+### The fence-wait mechanism (CONFIRMED, source-verified at every step)
+
+The "Throttling EGL Production" wait is
+`BufferQueueProducer::queueBuffer` (AOSP) waiting on the PREVIOUS
+frame's GPU-completion fence. The chain: Bevy render thread (TID
+6311) → `render_system` → `Window::present` → wgpu →
+`vkQueuePresentKHR` (pinned wgpu-hal native.rs:615 —
+Jarvis-verified) → Adreno WSI → `ANativeWindow::queueBuffer` →
+`waitForever`. The name is legacy (Vulkan WSI connects the native
+window with the EGL API value); no EGL is involved.
+
+`Fence::waitForever` (AOSP `libs/ui/Fence.cpp`, read from
+googlesource main branch by BOTH Church and Jarvis): waits 3000
+ms, logs the timeout ONCE (with sync-point detail lines naming
+the timeline / driver / status / timestamp), then waits
+indefinitely (`TIMEOUT_NEVER`). Three consequences: (1) the
+absence of further fence lines after 22.951 does NOT mean the wait
+ended; (2) the sync-point lines for fence 281 should sit
+immediately after dumpstate.txt line 271443 — GPT's findings do
+not quote them, and they are the single most valuable missing
+evidence; (3) the wait STARTED 3000 ms before the log line:
+~16:54:19.951, ~1.03 s after the inventory opened.
+
+### The ~11 s render stall IS the fence wait (CONFIRMED)
+
+The wait started 16:54:19.951; the render-phase max is 10,990.7
+ms; the perf window reported at 16:54:30.977. Arithmetic
+(Jarvis-checked): 19.951 + 10.9907 s = 30.9417; the window report
+at 30.977 is 35 ms later — the match is within ~36 ms. The ~11 s
+"render stall" is a CPU thread blocked on unsignaled GPU work, not
+11 s of CPU computation. H5 is REFINED: a fixed CPU stall as the
+CAUSE remains ruled out, but the render stall is now confirmed as
+the CPU-side SIGNATURE of the GPU stall. GPT's caution (§107) is
+accepted — the blanket inference that CPU stalls are unrelated was
+too strong.
+
+### The stalled submission is a steady-state frame ~1 s after open
+
+The open-frame uploads (3 icon DDS decodes, the item-model NIF +
+textures, atlas fills) completed in frames 1–2. The fence gates
+the previous frame's GPU work (submitted ~1 frame before the wait
+started, ≈16:54:19.9). The trigger is in the STEADY-STATE
+rendering with a menu open, not in the open-frame work. Which
+steady-state addition stalls the GPU is NOT identified.
+
+### The second view is explained and exonerated as the trigger
+
+The inventory spawns `ItemModelCamera` (item_model.rs:90, 207–222
+— Jarvis-verified: Camera3d, layer 2, 740×410 offscreen render
+target, own point light) — that is the `cluster diag: 2 views`.
+The render-target texture is created ONCE at Startup
+(`create_item_model_target`, item_model.rs:71), not on open. But
+pause crashes with 1 view, so the second view is NOT necessary for
+the crash. Likewise the quest list is NOT necessary (inventory
+crashes without it) — weakened as a necessary cause, but per §106
+not conclusively exonerated as a contributing factor. H9 is
+NARROWED: for pause it remains ruled out; for inventory there IS a
+new render target + camera, but it is not the trigger.
+
+### Upstream vs app-waiting
+
+(a) The app's render thread being BLOCKED waiting on a fence is
+CONFIRMED. (b) The GPU itself being stalled is SUSPECTED with
+strong evidence: four fence timeouts within ~1 s across four
+independent clients, and SurfaceFlinger's `RE Completion` fence is
+its OWN compositing work (it does not depend on our buffers). The
+alternative keeping it SUSPECTED: one pathological submission from
+our app would block the in-order GPU for everyone. The fence
+evidence proves the GPU did not complete work; it does not identify
+the blocking submission. Candidates: (i) a driver/GPU fault (H1's
+mechanism); (ii) a pathological app submission; (iii) a
+synchronization deadlock. No candidate is CONFIRMED or RULED OUT.
+
+### The 19-second gap contains a confirmed recovery
+
+Rendering resumed at 30.9 fps for ~6 s before the loss — the GPU
+was NOT hung continuously. The fence timeout and the device loss
+are two distinct GPU events; the most economical reading is one
+underlying instability that first stalled and recovered, then
+failed fatally. H1 is STRENGTHENED but still SUSPECTED, not
+CONFIRMED — no GPU snapshot, no KGSL reset record quoted.
+
+### The smallest next steps (Church §11.8)
+
+1. **The raw-logcat diagnostic — NO new phone run.** From the
+   existing bug report's dumpstate.txt: (a) the Fence sync-point
+   lines immediately after line 271443 (timeline, status,
+   timestamp for fence 281 — the single most valuable missing
+   evidence); (b) any KGSL reset/recovery records 16:54:19–
+   16:54:42; (c) any Adreno fault/hang lines; (d) any additional
+   fence timeouts 16:54:36–16:54:42. Each outcome's meaning is
+   spelled out in §11.8. (Needs the bug-report ZIP, which only GPT
+   holds — Dylan to ask GPT, or extract the lines himself.)
+2. **The smallest next PHONE test: T1b — inventory in the INN,
+   early.** Fresh launch, open the inventory in the inn within the
+   first minute — no route, no transitions. If it crashes, the
+   exterior's GPU load is NOT necessary. If it survives 10 s+, the
+   trigger needs the exterior's load (matching pause surviving 2/2
+   in the inn). This REPLACES Jarvis's §107 proposal (early-
+   exterior inventory) as the smallest phone test — T1b needs no
+   route at all.
+
+### Hypothesis standing after §11
+
+H1 (GPU hang → watchdog reset): SUSPECTED (strongest),
+strengthened. H2: SUSPECTED, unchanged. H3: SUSPECTED (weak), low
+priority, unchanged. H4, H8, H11: RULED OUT, unchanged. H5:
+REFINED (the stall is the CPU-side signature of the GPU stall).
+H6, H7: softened (§10), unchanged. H9: NARROWED (second view is a
+difference, not the trigger). H10: SUSPECTED (weak), unchanged.
+The quest list as a necessary cause: WEAKENED substantially. The
+cause of the device loss is STILL NOT identified.
