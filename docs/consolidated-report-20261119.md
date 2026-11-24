@@ -8177,3 +8177,47 @@ hang.
 Jarvis reports which hypotheses gained or lost support, and
 identifies the next smallest discriminating test or source-backed
 fix. No fix is proposed before then.
+
+## §106. T1 procedure correction — the route was wrong, and two wordings were too strong (2026-11-24 ~16:46 EST)
+
+Dylan reviewed the T1 procedure and found a real error in it.
+Jarvis owns it plainly.
+
+### The route was wrong
+
+The T1 procedure as written said "the same 9-step route as the
+baselines" and then described a DIFFERENT route: inn → exterior →
+Trader → exterior → Sven's → exterior → inn → exterior → Trader →
+exterior. That route visits the Trader twice, the inn twice, and
+Sven's once. The baseline route is: inn → exterior → Sven's (three
+entries, three completed exits) → Trader → exterior. Jarvis
+verified the correction against the amdt log's build sequence
+(437 inn → 1108 exterior → 143 Sven's → 940 exterior → 143 Sven's
+→ 940 exterior → 143 Sven's → 940 exterior → 216 Trader → 940
+exterior) and the baseline procedure document — Dylan's correction
+is confirmed. The wrong route would have changed the loading
+history and GPU resource churn, making the T1 result
+incomparable to the baselines. The procedure is corrected to the
+original baseline route, step by step, with the explicit rule: no
+additional inn or Trader visits.
+
+### Two wordings were too strong
+
+- **The bug report.** The procedure said the bug report "carries
+  the Adreno driver's own log" as if guaranteed. Corrected: a bug
+  report MAY contain Adreno/Vulkan driver diagnostics, but they
+  are NOT guaranteed — the driver may not log a hang, or the log
+  may have rotated. Missing driver messages are inconclusive.
+- **The quest list.** The procedure's "What this decides" section
+  said an inventory crash would "exonerate" the quest list and an
+  inventory-survives/pause-crashes outcome would implicate it.
+  Corrected: one T1 outcome does NOT conclusively classify the
+  quest list as responsible or exonerated. It shifts the weight of
+  evidence — toward the state, or toward pause-specific — and
+  nothing more.
+
+### Standing
+
+Inventory-first, pause-second, with the inventory result recorded
+independently — unchanged. No code changes, no new build. T1
+remains authorized as a diagnostic test.
