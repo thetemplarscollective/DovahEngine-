@@ -7023,3 +7023,100 @@ never overwrite a delivered file; each revision ships under a fresh
 name). The 21:42:50 SIGKILL question (does his "I didnt close it"
 cover the Nov 20 one too?) is still open — Dylan's "Yes" was read
 as answering the corrected-copy question, not the 21:42 question.
+
+## §94. Owner's decision on the v0.4.29 verdict + Step 0 scope
+(2026-11-24 ~05:50 EST)
+
+Dylan reviewed the November 24 v2 status report and the v0.4.29 phone
+results and issued his decision. The full decision is recorded here;
+the Step 0 scope document is
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-step0-scope-20261124.md`.
+
+**CORRECTION — Jarvis's error, owned plainly.** §89's sentence "0 of
+4 first visits DRAINED at the check" is WRONG. The correct first-visit
+tally is **1/4 DRAINED** — T3 (Sven's exit #1, 34/30) read DRAINED.
+§89's sentence listed only T1/T2/T8 and omitted T3, even though §89
+elsewhere correctly names T3 as the one DRAINED reading. The gate
+still FAILS by its letter (it required DRAINED at ALL 4 first
+visits), but the tally is 1/4, not 0/4. The same error appears in the
+GPT report v2 §3.2 text (its table is correct) — corrected in v3
+(§95). MEMORY.md and the todos are corrected with this section.
+
+**FRAMING CORRECTIONS (from the decision).** (a) The 490 → 292
+reduction is an IMAGE-COUNT reduction, not measured GPU memory. §89
+and the v2 report's "during-build GPU texture peak" phrasing
+over-claimed; the correct statement is that the during-build
+image-count peak fell ~40% (490 → 292 images). No measured GPU-memory
+reduction is established. (b) Low RSS does not exclude GPU memory
+pressure as a contributor to the pause crash. §89's "NOT a memory
+kill (RSS 541 MB)" over-claimed; the correct statement is that it is
+not a low-memory kill by the exit record (no LMKD record for this
+run), and GPU memory pressure is NOT excluded.
+
+**THE DECISION (six points).**
+1. **P1 texture eviction is provisionally validated.** Preserve the
+   existing fire-frame eviction behavior. The original drain check
+   is mistimed (agreed). In Step 0, track old-scene resource
+   identities and bytes across subsequent render frames, confirming
+   their release independently of the new scene's allocations
+   (M-7 in the scope doc).
+2. **Sven's exits PASS, 3/3.** No additional Sven's-exit fix is
+   justified by this test.
+3. **The pause-menu graphics crash remains an open stability
+   failure.** Investigate the 11.3 s render stall and device loss
+   SEPARATELY. Obtain the next-launch exit-info evidence. Do not
+   conclude that low RSS excludes GPU memory pressure.
+4. **The Trader-door targeting mechanism needs correction.** Use
+   floor-aware reachability and vertical checks. Ensure crosshair
+   targeting and the USE action share the same resolver (the
+   ruffle.rs crosshair duplicate is part of this fix). Do NOT change
+   the correct XTEL arrival data.
+5. **Preserve the corrected death accounting.** Keep the 19 distinct
+   unexpected terminations, separate unknown mechanisms from
+   confirmed LOW_MEMORY exits, and keep #17 outside the controlled
+   transition test (it was a launch before the test run, not part
+   of the controlled route).
+6. **Narrow Step 0 to passive M-1 through M-6 instrumentation.** No
+   resource admission changes, eviction changes, terrain-bake
+   changes, memory-limit enforcement, recovery behavior changes, or
+   unrelated refactoring. Add delayed image-release observations to
+   the measurement output (M-7). Run three controlled baselines
+   before selecting memory caps. Treat 0.75× as an EXPERIMENTAL
+   starting point, not a proven safe threshold. The foundation
+   planning phase remains closed.
+
+**What the narrowing DEFERS (checklist §3 support items, now moved
+to the fix phase):** the last-use map computation (B3 — an eviction
+change), the fallback formula + census-max R (B1 — an admission
+change), the Tier-2 structural-bound computation (B4 — an admission
+change), and the TransitionRecord (recovery). The SpawnStores
+SystemParam regrouping is CONDITIONAL — only if a measurement item
+cannot be implemented within the 16-param cap, and then only the
+minimal regrouping for that item. The per-worker state struct is the
+ONE support item that survives (instrumentation state for M-2).
+
+**Authorization:** "I accept the transition evidence as sufficient
+to proceed toward diagnostic measurement work, while the overall
+stability failure remains open." BUT: "Do not begin a new build
+until I explicitly authorize Step 0." Native BC, combat, forge work,
+and unrelated feature changes remain unauthorized. The Step 0 scope
+document is prepared and awaits that authorization.
+
+## §95. GPT report #3 v3 delivered (2026-11-24 ~05:55 EST)
+
+Delivered
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261124-v3.md`,
+superseding v2. v3 corrects three points in v2: the first-visit
+drain tally is 1/4 DRAINED (T3), not 0/4 (§3.2 — the §89 error,
+corrected per §94); the 490 → 292 reduction is an image-count
+reduction, not measured GPU memory (§3.2); and low RSS does not
+exclude GPU memory pressure as a contributor to the pause crash
+(§4.1). It also adds §10, the owner's decision of 2026-11-24
+~05:50 EST (six points + the Step 0 authorization hold + the scope
+doc reference). Diff-verified against v2 — only the intended
+changes. The two remaining "0/4" strings in v3 are the correction
+notes themselves (header + §10), not the error. v1 and v2 are
+retained as-is. The Step 0 scope document
+(dovahengine-step0-scope-20261124.md) is the companion deliverable
+for this round. No build is authorized — Step 0 awaits the owner's
+explicit authorization.
