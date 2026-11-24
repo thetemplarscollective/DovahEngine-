@@ -7219,3 +7219,164 @@ the version to v0.4.30 (Cargo.toml + Cargo.lock hand-edit, lockfile
 hash recorded), build with CARGO_BUILD_JOBS=1 under the build
 lock, verify (aapt/apksigner/xmltree/lockfile/.so strings), upload
 to Drive, deliver to Dylan with the three-baseline procedure.
+
+## §98. Step 0 delivered — v0.4.30, measurement-only (2026-11-24 ~08:35 EST)
+
+**Both builders landed and were code-verified by Jarvis.**
+
+Ultron (01), commit `d1d487a` (perf.rs only, +428/−5): M-3
+(`UploadSnapshot.mesh_cpu_bytes`, the else-branch summing
+un-extracted mesh `entry.total()`, `format_m3_line`,
+`log_m3_m5_stage` hook, a phase observer inside
+`mirror_asset_uploads` logging one m3:/m5: pair per boundary);
+M-5 (`format_m5_line` labeled "(ESTIMATES — not measured GPU
+memory)", `hud_texture_bytes` = w×h×4, HUD absent → n/a never 0);
+M-7b (`phase_mark_render_end` extended with
+`Option<Res<RenderAssets<GpuImage>>>` + Local `M7bRenderState`,
+one `m7b:` line per frame with removals, level (b) only).
+His targeted tests: 35 passed, 0 failed, zero warnings.
+Integration note: his phase observer does NOT cover the exact
+fire-frame instant (the progress is dropped there and logs
+nothing); the "spawn start" pair covers the post-eviction starting
+point. `log_m3_m5_stage` is public if an exact fire-frame call
+from door_transition is ever wanted — optional, not required by
+the scope as specified.
+
+Cortana (02), commit `527eee0` (4 files, +990/−13):
+texdecode.rs — `WorkerState` (Idle / Busy { key, since }) +
+`PoolTelemetry` (per-worker Mutex slots, submitted/drained
+atomics, result-channel queued count + bytes, 7-bucket latency
+histogram); `m2_line()` reports in-flight, workers_busy with
+keys + age, results queued, latency mean + buckets, and
+`reservation=unavailable (B1 not implemented)
+fallback=unavailable (B1 not implemented)` per §96;
+`TextureCache::m4_line(phase)` + `scene_set_bytes(form_id)`.
+vtxt.rs — `BakeTiming.new_source_bytes` (fresh source bytes via
+a `cache_bytes` helper, measured at every return path; no bake
+behavior change). scene.rs — `SpawnProgress` gains 8 fields;
+`log_m1_boundary` at the fire frame in `begin_spawning`;
+`log_step0_boundary` (m1+m2+m4+m6) at all 4 phase transitions in
+`spawn_chunk`; `m2:` also at the 5 s heartbeat. M-6 sites: mesh
+bytes via `mesh_byte_split` before `meshes.add` at scene.rs:2937
+(NIF), 5288 (terrain), 5436 (water), 5469 (dome); bake bytes
+(`new_source_bytes` + output image) in `spawn_terrain_cell`.
+The m6: line's live mesh figure is an UPPER BOUND at Finish
+(the merge pass frees sub-meshes, frees uncounted — merge.rs out
+of scope); `allocator_peak=unavailable (no global instrument)`.
+M-7a: `M7ReleaseWatch` resource + `record_m7_fire_frame` (the
+`m7:` line) + `m7a_observe` (one `m7a:` line per frame where ≥1
+recorded id leaves `Assets<Image>`, plus a completion line
+correctly worded as Bevy removal only). lib.rs — in
+`door_transition`, right after the "despawn start" sample and
+BEFORE the despawn loop + P1 fire-frame eviction:
+`record_m7_fire_frame(images, tex_cache, cell.form_id)` +
+`commands.insert_resource(watch)` when the store exists (`cell`
+there is the OLD scene's CellData — verified; the P1 eviction
+block is untouched); plus one registration line
+`.add_systems(Update, scene::m7a_observe)`. Her targeted tests:
+texdecode+vtxt+scene 79 passed, scene fire_frame 50 passed
+(proves the eviction untouched), zero warnings. NO regrouping
+(no system gained a param; spawn_chunk/begin_spawning/
+door_transition still at the 16-param cap).
+
+**Suite at the merged HEAD: 496 passed / 0 failed / 1 ignored,
+ZERO warnings** (Jarvis's own run, log
+`~/workspace/jarvis-step0-suite-20261124.log`, SUITE-EXIT:0).
+Suite math: 482 + 6 Ultron + 8 Cortana = 496. ✓ Both
+launch-gate tests green individually (log
+`~/workspace/jarvis-step0-launchgate-20261124.log`, GATE-EXIT:0).
+
+**m7/m7a emission proof (Jarvis, commit `ef08267`):** the
+desktop screenshot run proves m1–m6 but does NO door transition,
+so it cannot prove m7/m7a/m7b. The new test
+`step0_m7_and_m7a_lines_emit_in_the_startup_log` (lib.rs tests)
+calls `startup_log::init()`, drives a real door transition
+through `fire_frame_test_app(false)`, and asserts the log
+contains `m7:` and `m7a:`. It PASSED (1 passed, 0 failed,
+M7TEST-EXIT:0; log `~/workspace/jarvis-step0-m7test-20261124.log`).
+The actual lines (preserved in
+`~/workspace/jarvis-step0-m7test-log-20261124.log`):
+`m7: fire-frame old-scene images=10 ... tex_keys=5
+tex_bytes=500MB cache_ready=5 cache_bytes=500MB` and `m7a:
+tick=1 elapsed=0.03s removed=5 ... remaining=5` — all 5 scene
+images left in the first tick after the fire frame; the 5
+remaining are the baseline + app images held alive by the test,
+so the watch correctly never completes (no completion line
+asserted). **m7b cannot be proven on desktop** (it needs
+render-world removals; no desktop run does a transition with a
+live render world) — its first live emission will be the phone
+baselines.
+
+**Desktop screenshot proof (gate 3 + gate 5):** the desktop
+binary rebuilt (78m 11s, DESKTOP-BUILD-EXIT:0; lavapipe
+reinstalled after the VM replacement, LAVAPIPE-EXIT:0), then
+the inn run (`--screenshot --frames 40`, 186 s,
+SCREENSHOT-EXIT:0). Emission counts in the log (preserved as
+`~/workspace/jarvis-step0-desktop-proof-20261124.log`, 352
+lines): m1: 5, m2: 9, m3: 5, m4: 4, m5: 5, m6: 4. Sample values:
+`m1: phase=Objects elapsed=61.3s peak_rss=3663MB
+delta=+2335MB`; `m2:` in-flight up to 11, results queued up to
+16.7 MB, latency mean ~3.2 s (desktop box is slow — the
+distribution shape is the point); `m3: objects done: img cpu 24
+MB, mesh cpu 0 MB, backlog total 24 MB`; `m4: phase=Objects
+ready=256 bytes=1872MB build_touched=256 scenes=[]`;
+`m5: objects done: img gpu est 1857 MB, mesh gpu est 8 MB, hud
+reservation n/a (HUD assets not prepared), total est 1866 MB
+excluding HUD (ESTIMATES — not measured GPU memory)`; `m6:
+phase=Objects decode_cum=1872MB (+1872MB) bake_cum=0MB mesh_cum=9MB
+| live decode=1872MB bake=0MB mesh=9MB tracked_live=1882MB |
+allocator_peak=unavailable (no global instrument)`. Tracked-live
+(1,882 MB) vs the m1 peak-RSS delta (+2,335 MB) gives ~80.6%
+coverage — right at the ≥80% design target (computed post-hoc;
+the ratio is derivable from the lines). **Gate 5 (no behavior
+regression) PASSES on the desktop:** `scene build done: 419
+real-mesh objects (812 sub-meshes), 0 placeholders, 3 actors, 8
+lights, 0 terrain cells, 256 textures loaded, 0 missing, 5
+doors, 166 materials, 6 shadow views` — EXACTLY the v0.4.29 inn.
+
+**Version bump (commit `577bcec`):** 0.4.29 → 0.4.30, Cargo.toml
++ Cargo.lock hand-edit, `cargo update -p dovah-app --offline
+--dry-run` = "Locking 0 packages". Pre-build lockfile sha256:
+`531a6dff39a92a542e79b8d0886a9972c4ca7efda8d1728a448c003430e3be61`.
+
+**APK build:** the first attempt was killed by a runtime restart
+19 minutes in (mid final-crate compile; the interrupted log is
+preserved as `~/workspace/apk-v0430-build-interrupted-20261124.log`;
+no stale lock remained; the stale v0.4.29 APK in the tree was
+untouched). The retry completed in 13m 23s under the build lock
+with CARGO_BUILD_JOBS=1 (log `~/workspace/apk-v0430-build.log`,
+APK-BUILD-EXIT:0). v0.4.30: 522,910,369 B, sha256
+`fbda283270425bc6451e695c860316731394460ddfd4dd09d54dfdc55a8ada1f`,
+code 16778270, commit `577bcec`, Drive file ID
+`1TKWwWOhmLTuoJ-TGOYaI8arBlNIwc1p7`. Local copy
+`~/workspace/dovahengine-v0.4.30.apk`. Verification ALL PASS
+(Jarvis-run): aapt badging (com.dovahengine.inntest, 16778270,
+0.4.30, target SDK 34); apksigner Verifies, v2+v3 true, 1 signer
+(needs jdk17 on PATH — no system java after a VM replacement);
+xmltree isGame=true + appCategory=0; post-build lockfile sha256
+== pre-build `531a6dff…`; .so strings: m1: ×21, m2: ×25, m3: ×9,
+m4: ×2, m5: ×2, m6: ×2, m7: ×1, m7a: ×2, m7b: ×1,
+"fire-frame eviction" ×3 + "evict_in_set" ×20 (P1 intact,
+same counts as v0.4.29), "B1 not implemented" ×1, M-5 label
+"ESTIMATES" ×2 + "not measured GPU memory" ×2 (the full phrase
+reads 0 under `strings` because the em-dash splits the UTF-8
+string — the two halves confirm it is present).
+
+**Delivery (2026-11-24 ~08:35 EST):** v0.4.30 uploaded to Drive
+(log `~/workspace/apk-v0430-upload.log`, UPLOAD-EXIT:0) and
+delivered to Dylan with the three-baseline procedure
+(`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0430-baseline-procedure-20261124.md`):
+same 9-step route, same delivered config, three runs, cache
+state reported per run, M-1…M-7 collected from all three. The
+procedure folds in the v0.4.29 corrections: the Trader exit is
+the same door as last run (the log showed the UPPER door
+0x00070e68, not the ground-floor door — the targeting fix is not
+in this build, so the same behavior will occur; the log records
+which door); Sven's exit lands in (5,-12), so by the Trader exit
+that block is a re-visit; NO pause menu during the baselines
+(the pause crash is a separate investigation — opening pause
+risks the crash and contaminates the measurements). NO memory
+cap selected in Step 0; 0.75×-baseline is an EXPERIMENTAL
+starting point, not a proven safe threshold. After the three
+logs are in, fixes get prioritized from the measured evidence —
+one memory correction at a time, each phone-validated.
