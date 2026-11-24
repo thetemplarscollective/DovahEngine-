@@ -7380,3 +7380,214 @@ cap selected in Step 0; 0.75×-baseline is an EXPERIMENTAL
 starting point, not a proven safe threshold. After the three
 logs are in, fixes get prioritized from the measured evidence —
 one memory correction at a time, each phone-validated.
+
+## §99. Baseline run 1 (v0.4.30) — the route completed, P1 confirmed, the pause crash reproduced (2026-11-24 ~15:18 EST)
+
+**Run identity.** Dylan uploaded `dovahengine-startup_25_amdt.log`
+(2,966 lines, 701,006 B), archived as
+`~/workspace/dovahengine/gameplay/dovahengine-startup-v0430-amdt-20261124.log`.
+v0.4.30, commit 577bcec. Config confirmed: budget 4096, aniso 4,
+persistent ON/8192, no_shadows off. Display still 60 Hz max (15
+modes, no 120 Hz offered). Disk cache at startup: 11 entries /
+79 MB (near-cold). GPU bc=true astc=true etc2=true.
+
+**Exit-info — a NEW window, and the v0.4.29 pause crash's record
+is CONFIRMED.** Five records:
+- [0] OTHER (13), rss 81,448 kB, 2026-11-24 07:52:26 EST,
+  "AL_Kill : over 1 slots" — Samsung policy kill, context
+  unknown, NOT counted as a death.
+- [1] OTHER (13), rss 0, 2026-11-24 06:36:25 EST, "AL_Kill :
+  over 1 slots" — Samsung policy kill, context unknown, NOT
+  counted. (A different record from the 2026-11-23 06:36 AL_Kill
+  — different day, different RSS.)
+- [2] USER_REQUESTED (10), rss 0, 2026-11-24 05:34:17 EST,
+  "[REMOVE TASK]" — the user removed the task from Recents 3 s
+  after the crash below.
+- [3] CRASH_NATIVE (5), status 6, rss 4,394,104 kB (4.29 GB),
+  2026-11-24 05:34:14 EST, "crash; native crash (a tombstone may
+  exist)" — **THE v0.4.29 PAUSE CRASH'S EXIT RECORD.** The
+  timestamp matches the v0.4.29 run's end (+315 s ≈ 05:34:15)
+  within a second. Status 6 = SIGABRT (the panic cascade
+  aborted). The pause crash is CONFIRMED as a native crash, not
+  LMKD, not a user close. NOTE the RSS divergence: the startup
+  log's last sampled RSS was 541 MB; the exit-info RSS is 4.29 GB
+  (~8×). The divergence mechanism is still UNKNOWN (g9rs diverged
+  ~5×; hxwn matched). Do not present either figure as "the"
+  memory at the crash without naming which instrument produced it.
+- [4] USER_REQUESTED (10), rss 0, 2026-11-24 05:22:29 EST — the
+  same clean close from the v0.4.29 run's head.
+The v0.4.29 run's #17 LMKD (05:19:35) and the 05:17:53 SIGKILL
+have ROTATED OUT of the 5-record window (only the 05:22:29
+USER_REQUESTED remains from that window).
+
+**Death tally 19 → 20.** The "1 panic/wgpu (exit record
+pending)" from §90 is now CONFIRMED with its exit record
+(CRASH_NATIVE, SIGABRT, 4.29 GB RSS). The v0.4.30 run's pause
+crash (below) is a NEW death — the second pause crash, a clean
+reproduction. Tally: 11 confirmed LMKD + 1 Samsung policy kill +
+2 SIGKILL-unknown + 2 panic/wgpu (v0.4.29 + v0.4.30, both pause
+crashes) + 4 unproven. The v0.4.30 crash's exit record is owed
+(next launch).
+
+**Route: ALL 9 steps completed (10 builds).** Inn (+58.190s, 419
+objects / 256 textures / 8 lights) → exterior (5,-11) (+128.610s,
+1051 / 249 / 9 terrain cells) → Sven's (+147.083s, 133 / 139) →
+exterior (5,-12) (+176.354s, 898 / 222) → Sven's (+183.054s, 133 /
+86, re-visit) → exterior (+207.661s, 898 / 169) → Sven's
+(+214.597s, 133 / 86) → exterior (+241.063s, 898 / 169) → Trader
+(+259.417s, 207 / 178) → exterior (+290.489s, 898 / 155). All 3
+Sven's exits completed. **The Trader exit used the GROUND-FLOOR
+door this time** (use #11, door 0x000133e9 → Exterior (5,-12)
+spawn (21950.0, -45679.8, -118.3) yaw -0.783) — different from
+v0.4.29's upper door (0x00070e68, Z=105). The route is the same
+cells; the door difference affects only the arrival position, not
+the build measurements. Build times: inn ~36 s (cold), exterior
+(5,-11) ~45 s (27 s Objects + 18 s Dressing/bakes), Sven's ~5.6 s,
+exterior (5,-12) ~26 s, re-visits faster (Sven's ~3.2 s, Trader
+~7.3 s). FPS 5.1–24.7 (builds slow, in-game ~13–25).
+
+**Deviations from the procedure (minor, do not contaminate the
+baseline):** he opened the map 8 times + the character menu once
+during the run (navigation aids — between transitions, not during
+builds). He opened the pause menu ONCE at the end (+294.045s,
+AFTER the route completed) — the procedure said not to, but the
+route was done, so the baseline data is intact.
+
+**The pause crash REPRODUCED EXACTLY on v0.4.30 (death #20):**
+- +294.045s: `press: menu #1 -> pause opened` (ONE press, no
+  resume, no second press).
+- +297.850s: `wgpu device lost: Unknown — Device is lost` (3.8 s
+  after opening pause).
+- +297.864s: `exiting on wgpu device error (AppExit::error)`.
+- +297.870s: PANIC #1 — "Failed to get mapped range for buffer
+  created with mapped_at_creation" (wgpu-30.0.2 util/device.rs:72)
+  — IDENTICAL to v0.4.29.
+- +298.275s: PANIC #2 — "Trying to destroy a
+  SwapchainAcquireSemaphore that is still in use by a
+  SurfaceTexture" (wgpu-hal-30.0.2 vulkan/swapchain/native.rs:400)
+  — IDENTICAL.
+- +298.338s: PANIC #3 — "panic in a destructor during cleanup"
+  (PipelinedRenderingPlugin::cleanup) — IDENTICAL.
+- **KEY DIFFERENCE: NO 11.3-second render stall this time.** The
+  last perf phase window (window 7, +295.723s) shows render avg
+  55.8 ms, max 204.7 ms. The v0.4.29 run's 11.3 s render max is
+  NOT a necessary precursor — the device loss happens without it.
+  The stall was a symptom (or coincidence), not the cause. This
+  narrows the investigation: the device loss is tied to the pause
+  menu itself (or the device state after ~5 min of play), not to
+  a render stall. At the crash: RSS 755 MB (low), swap ~1.6 GB,
+  sys avail ~1.4 GB — NOT a memory-pressure kill. The GPU
+  timestamps all read 0.0 (not working on this phone).
+- Max main-thread stalls during the builds: 91–438 ms (small —
+  the Dressing phase's 16–18 s is spread across 9 bakes, not a
+  single stall).
+
+**M-7 — the decisive data (P1 now CONFIRMED at levels (a) and
+(b), not just provisionally validated):**
+- Level (a) Bevy removal: the old scene's images leave
+  `Assets<Image>` within 0.08–0.34 s (1–2 ticks) at EVERY
+  transition. Removed: 256 / 259 / 139 / 179 / 86 / 11+168 / 86 /
+  232 / 111. The scene images that are not shared with the next
+  scene ALL leave. The "remaining" counts are the long-lived app
+  images (~30 baseline) + overlap textures (correctly retained
+  by B4). The m7a completion line NEVER appears (0 lines) — the
+  watch never completes because the baseline images never leave,
+  exactly as the test predicted.
+- Level (b) render-world release: **m7b EMITTED FOR THE FIRST
+  TIME (22 lines).** The render world releases the old scene's
+  GPU textures within ~0.2–0.5 s of the fire frame. The m7b
+  counts EXACTLY match the m7a counts at every transition
+  (256/259/139/179/86/11+168/86/232/111 — T6's release spans two
+  consecutive render frames, 11 then 168, matching the two m7a
+  lines). The render world is NOT holding the old scene's
+  textures. The 12 single-image releases are one-off textures
+  (loading screen / transient images) leaving between
+  transitions.
+- Level (c) GPU reclamation: still UNMEASURED (as designed — the
+  render-world release is the necessary precondition, and it
+  happens promptly, but the driver's reclamation is not
+  observable).
+- The original "gpu drained" check reads NOT DRAINED at all 9
+  transitions (0/9; first visits 299/30, 302/30, 43/30, 275/30)
+  — it samples ~1 frame (~0.02 s) after the despawn, BEFORE the
+  removals (0.08–0.34 s). It is mistimed, as established in §94.
+  The M-7 data is the real evidence, and it shows complete,
+  prompt release.
+
+**M-1 (peak RSS):** Peak 1,667 MB, set during the inn's Objects
+phase (+62 MB delta). After that, EVERY boundary reads delta +0 MB
+— no transition exceeds the inn-build peak. **The peak is set by
+the FIRST cold build, not by the transitions.** (v0.4.29 peaked at
+1,859 MB, also during the cold inn build.) Current RSS at the
+phase boundaries never exceeded 1,460 MB. Swap max 1,796 MB.
+
+**M-2 (decode):** In-flight max 103 jobs (bulk submit — the build
+submits ~250 textures at once, 4 workers chew through them).
+Results queued max 1.4 MB (1 result) — **the decode RESULT
+channel does NOT accumulate.** The foundation audit's concern
+about the unbounded result channel is NOT borne out. Final
+cumulative: 1,704 submitted / 1,704 drained (no stuck jobs, no
+lost results), mean latency 2,593 ms, buckets [<10:0 10-50:90
+50-100:110 100-250:271 250-500:252 500-1000:272 >1000:709] —
+709/1,704 (42%) of decodes took >1 s. The >1 s tail is the slow
+part.
+
+**M-3 (upload backlog):** 15–49 MB at the phase boundaries (peak
+49 MB at the Trader's Objects phase, 43 MB at the exterior
+(5,-11) Objects phase). Mesh CPU 0–3 MB (negligible — the mirror
+gap is closed and the mesh backlog is tiny). **The upload backlog
+is NOT a large memory consumer** — the foundation audit's concern
+about the unbounded upload backlog is NOT borne out AT THE
+SAMPLED BOUNDARIES. Caveat: M-3 samples at boundaries only; the
+intra-phase peak is unmeasured.
+
+**M-4 (retained):** Scene sets recorded correctly. The inn's set
+shows 60/256 keys still Ready (600 MB) during the exterior build
+— the overlap textures (shared with the exterior), correctly
+retained. The cache deduplicates by key (the 60 shared keys are
+a subset of the exterior's 248 Ready entries).
+
+**M-5 (GPU estimates):** 1,255–2,546 MB per scene at build done
+(exterior (5,-11) biggest at 2,546 MB, Sven's smallest at 1,255
+MB). Mesh GPU 2–19 MB (tiny). HUD 1 MB (797×384×4 ≈ 1.2 MB).
+All labeled ESTIMATES — not measured GPU memory.
+
+**M-6 (allocation counters):** Tracked live 1,241–2,574 MB per
+build at Finish. Decode dominates (1,237–2,454 MB); bake 0–100
+MB; mesh 3–20 MB. The tracked live EXCEEDS the peak RSS for the
+exterior (2,574 vs 1,667 MB) because the decoded-byte accounting
+counts bytes already freed from RAM after upload — it is an
+upper bound on the RAM the textures account for, not the RAM
+itself. The formal coverage ratio (Σ attributed / tracked-heap
+live) cannot be computed from the phone log — there is no
+allocator instrument. (The desktop proof's ~80.6% figure was a
+rough tracked-live-vs-RSS-delta comparison, not the formal
+coverage ratio — do not cite it as coverage.)
+
+**P1 behavior UNCHANGED by the Step 0 build:** the fire-frame
+eviction fired on all 4 first visits with IDENTICAL numbers to
+v0.4.29 (256/1,872 MB, 248/2,454 MB, 139/1,237 MB, 221/2,338
+MB). Skipped on all 5 re-visits. The Step 0 instrumentation did
+not change the eviction. ✅
+
+**Re-decode cost (the P1 trade-off, now quantified):** the final
+cache snapshot shows 499 distinct textures / 1,704 jobs / 1,205
+re-decodes (71% re-decodes), 60,115 hits / 1,704 misses. Each
+distinct texture was decoded ~3.4× on average across the run —
+the fire-frame eviction drops shared textures that the next
+scene re-decodes. That is the price of the memory freed at the
+fire frame: CPU time spent re-decoding. (The re-visit path (B4)
+keeps the overlap; the first-visit eviction is the aggressive
+one.)
+
+**What this run does and does not decide.** This is ONE baseline
+— the scope requires THREE before prioritizing fixes. The
+preliminary picture: the three foundation-audit concerns about
+unbounded queues (decode result channel, upload backlog) and
+held GPU textures are NOT borne out by the measurement. What the
+measurement DOES show: the peak is set by the first cold build;
+the decode latency tail (42% >1 s) is the slow part; the
+re-decode rate (71%) is the P1 cost; the GPU texture estimates
+(1.25–2.55 GB/scene) are the largest memory figure but are
+ESTIMATES. Runs 2 and 3 will confirm or contradict these
+numbers. NO fix prioritization until all three logs are in.
