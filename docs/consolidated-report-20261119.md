@@ -7857,3 +7857,126 @@ crash-signature fix, NOT a cause fix).
 H1 is the strongest suspect, but it is SUSPECTED, not CONFIRMED.
 No fix will be implemented until T1–T3 (or equivalent) identify the
 trigger. The T1 run is the ask to the owner.
+
+## §103. GPT review of report #4 — the "healthy" correction, the wgpu PR #10230 lead, and the priority order (2026-11-24 ~16:06 EST)
+
+Dylan relayed GPT's independent review of report #4. The three
+v0.4.30 baselines are accepted as useful measurement evidence. P1 is
+confirmed at the Bevy and render-world resource-release levels; physical
+GPU memory reclamation remains unmeasured. The next priority is the
+pause-menu graphics crash. The review carries a critical upstream
+finding and a set of decisions, recorded here in full.
+
+### The "healthy" correction (Jarvis owns this)
+
+§100 and report #4 §3 said "the memory system is HEALTHY" / "the
+memory system, as measured, is HEALTHY". GPT is right to push back:
+**three successful routes do not prove universal health.** The
+correct statement is narrower: in the three baseline runs, no
+accumulation was observed, release was prompt, and no LMKD kill
+occurred. That is evidence about THOSE runs, not a verdict on the
+memory system in general. Two specific gaps GPT names (both of which
+Jarvis had already noted, but then still used the unqualified word):
+M-3 samples at phase boundaries only and lacks intra-phase peaks, and
+M-6 does not yet provide a fully reconciled live-heap measurement (no
+allocator instrument). The word "healthy" is WITHDRAWN as a general
+claim. Future wording: "no accumulation observed in the three
+baseline runs; M-3 intra-phase peaks and M-6 live-heap reconciliation
+remain unmeasured."
+
+### The upstream finding: wgpu issue #9277 + PR #10230
+
+gfx-rs/wgpu issue #9277 and PR #10230 document the exact Vulkan
+swapchain-semaphore cleanup panic in our logs (panic #2: "Trying to
+destroy a SwapchainAcquireSemaphore that is still in use by a
+SurfaceTexture", wgpu-hal-30.0.2/src/vulkan/swapchain/native.rs:400).
+PR #10230 was merged September 12, 2026. Our pinned versions
+(Cargo.lock, Jarvis-verified): wgpu 30.0.2, wgpu-hal 30.0.2,
+wgpu-core 30.0.2.
+
+Church (03) is dispatched on the follow-up investigation (read-only,
+no fix): compare the PR #10230 fix against our ACTUAL pinned
+wgpu-core and wgpu-hal source, line by line, quoting both — do NOT
+assume present/absent from version numbers. And investigate the FIRST
+GPU/device-loss event (not just the subsequent panics): pause-open
+render-world changes, resource creation, surface handling, Ruffle
+interaction, Android graphics diagnostics. The PR may only fix the
+cleanup panic (downstream) — if so, it changes the crash signature,
+not the crash. Church's findings come back before any crash fix is
+proposed. His deliverable appends §8 to
+`docs/pause-crash-investigation-draft.md`.
+
+### The exit-info RSS reconciliation (Jarvis, done this turn)
+
+GPT instructed: reconcile exit-info RSS and engine RSS using
+timestamps and PIDs; do not claim low RSS excludes GPU memory
+pressure. The reconciliation:
+
+- **The instruments measure the same quantity.** The engine's RSS
+  comes from `/proc/self/statm`, field 1 (resident pages) × 4 KiB
+  (`startup_log.rs:170-176`, `rss_mb()`). The exit-info RSS is the
+  kernel's task RSS at death. Both are process resident set size.
+- **Timestamp matching confirms the records match the runs.** In
+  all three pause crashes, the log end is within ~1 s of the
+  exit-info timestamp: v0.4.29 (log ends +315.210s ≈ 05:34:15,
+  exit-info 05:34:14), run 1 (log ends +298.348s ≈ 15:17:46,
+  exit-info 15:17:46), run 2 (log ends +229.358s ≈ 15:47:23,
+  exit-info 15:47:23).
+- **PIDs are recorded but cannot be matched to the logs.** The
+  exit-info PIDs are 21495 (v0.4.29), 23898 (run 1), 25288 (run 2).
+  The engine does NOT log its own PID at startup (the only "pid"
+  hits in the logs are inside the exit-info blocks themselves). A
+  future instrumentation build should log the PID at startup so
+  the next reconciliation can match by PID directly.
+- **The divergence is NOT a timing artifact.** The last sampled RSS
+  is 0–3 s before the exit-info timestamp in all three cases
+  (v0.4.29: 541 MB at +312.260s, ~3 s before; run 1: 755 MB at
+  +295.737s, ~2 s before; run 2: 904 MB at +228.884s, same second),
+  yet the exit-info RSS is 5–8× higher (4.29 / 4.36 / 4.49 GB vs
+  541 / 755 / 904 MB). The panic cascade cannot account for 3.5 GB
+  of allocation in 0–3 s (backtraces are kilobytes). **The
+  divergence mechanism remains UNKNOWN.** Both figures are reported
+  with their instrument named; neither is presented as "the" memory
+  at the crash. Low RSS does NOT exclude GPU memory pressure (the
+  standing position, unchanged).
+
+### Decisions (GPT review + owner, 2026-11-24)
+
+- **Preserve the existing P1 texture-eviction behavior.** No change
+  to the fire-frame eviction.
+- **Investigate targeted eviction as a future performance
+  improvement**, using validated destination asset manifests and a
+  safe fallback. (Not a build yet — an investigation. The design
+  question from §100 stands: the engine does not yet know the next
+  scene's texture set at the fire frame.)
+- **Separate repeated decode jobs from actual BCn decompression
+  and persistent-cache hits.** The 1,205 re-decodes / 1,704 jobs
+  (71%) conflates three things: a re-decode job (submitted again),
+  an actual BCn decompression (CPU work), and a persistent-cache
+  hit (disk read, no decompression). Future measurement must split
+  them — the re-decode count alone overstates the CPU cost when the
+  disk cache serves the repeat.
+- **Do not declare the memory system universally healthy** (see the
+  correction above).
+- **Reconcile exit-info RSS and engine RSS using timestamps and
+  PIDs** (done above for the three pause crashes; the PID-logging
+  gap is noted for a future build).
+- **Keep native BC unapproved** until separately authorized
+  (standing position, unchanged).
+- **Leave the Trader-door fix in its separate workstream**
+  (standing position, unchanged).
+
+### Priority order (GPT + owner)
+
+1. **Pause-menu device loss** (first — Church's follow-up is
+   running).
+2. **Repeated texture-loading cost** (second — the targeted-
+   eviction investigation, after the pause crash).
+3. **Frame pacing/latency** (third).
+
+### Planning phase
+
+Still CLOSED. No new research documents or design revisions unless
+testing reveals a genuine contradiction. Church's concrete
+source-backed root-cause findings come back before any crash fix is
+proposed. No speculative fixes.
