@@ -8814,3 +8814,124 @@ duration and menu context but not its outcome, or a stall that
 matches T2's menu-less context but not its recovery, would each
 narrow the mechanism differently. Do NOT assume the T2 stall and
 the T1 fence timeout are the same mechanism.
+
+## §114. T1 repeat result — the inventory SURVIVED 35.6 s; pause CRASHED 10.8 s after open; death #23 (2026-11-24 ~18:09 EST)
+
+Dylan ran the T1 repeat and sent the log (1,710 lines, archived
+`gameplay/dovahengine-startup-v0430-t1repeat-20261124.log`).
+v0.4.30, commit 577bcec, config budget 4096 / aniso 4 / persistent
+ON/8192 / no_shadows off. Disk cache WARM. Dylan's report:
+"Crashed after being in pause screen and clicking around." The
+log confirms a device loss in pause — and a surviving inventory.
+
+### Route deviation (recorded plainly)
+
+The Trader visit was SKIPPED. The route was: inn → exterior
+(5,-11) → Sven's → exterior (5,-12) → Sven's → exterior (5,-12)
+→ Sven's → exterior (5,-12) = **8 builds, 7 transitions** (not
+the procedure's 10 builds, 9 transitions). The inventory opened
++232.192s, 6.1 s after the final exterior build (+226.096s).
+Accumulation at the final build: **1,151 evictions (10,561 MB
+evicted), 472 distinct / 1,372 jobs / 900 re-decodes** — vs T1's
+1,483 evictions / 1,704 decodes. The repeat is NOT an exact
+repeat of T1; the comparison below accounts for it.
+
+### The inventory SURVIVED (35.6 s)
+
+- Opened +232.192s (press +232.738s), closed +267.819s — open
+  **35.6 seconds**, exceeding the 30 s target.
+- **NO stall:** render-phase maxes 133.6 / 109.6 / 98.9 / 79.7 /
+  64.1 / 71.3 / 77.7 ms. FPS 16.2–19.7. Cluster diag 2 views.
+- RSS 452 → 383 MB during the window; swap ~1,794–1,835 MB; peak
+  RSS 1,980 MB.
+
+### Pause CRASHED (10.8 s after open) — death #23
+
+- Pause opened +269.157s (1.3 s after the inventory closed).
+- **+279.937s: `wgpu device lost: Unknown`** — 10.8 s after open.
+- The SAME 3-panic cascade: panic #1 +279.973s (mapped-range
+  failure, wgpu-30.0.2 util/device.rs:72:18); panic #2 +280.444s
+  (SwapchainAcquireSemaphore still in use, wgpu-hal-30.0.2
+  vulkan/swapchain/native.rs:400:58); panic #3 +280.496s (panic
+  in a destructor during cleanup, PipelinedRenderingPlugin)
+  → SIGABRT.
+- **NO stall before the loss:** render maxes in the pause window
+  127.2 / 148.8 ms. No T1-like 11 s stall, no T2-like 6 s stall
+  anywhere in the run (route maxes ≤359.5 ms outside startup).
+  **The device loss can occur WITHOUT any preceding render stall.**
+- RSS at the loss ~429 MB (window 15, +276.625s); swap 1,814 MB;
+  peak 1,980 MB.
+- Dylan reported "clicking around" in the pause screen. The log
+  shows NO UI interaction lines (no tab-switch or click lines)
+  between pause open and the loss — the clicks' role is
+  UNESTABLISHED. The loss came 10.8 s after open, within the
+  range of the earlier pause crashes (2.5–3.8 s for v0.4.30,
+  14.8 s for v0.4.29).
+
+### The T2-stall comparison (the §113 standing question) — ANSWERED
+
+| Event | Stall | Context | Fence evidence | Loss after |
+|---|---|---|---|---|
+| T1's fence timeout | 10,990.7 ms | ~1 s after inventory open | CONFIRMED (4 timeouts) | Yes (19 s later) |
+| T2's stall | 6,035.2 ms | Menu-less play | NONE (no bug report) | No (recovered) |
+| T1 repeat | NONE (max 148.8 ms) | Pause open | N/A (no stall) | Yes (10.8 s after open) |
+
+**The stall and the loss are separable events.** A stall can occur
+without a loss (T2). A loss can occur without a stall (T1 repeat).
+A stall can precede a loss (T1). The stall is NOT a necessary
+precursor to the loss, and the loss is NOT a necessary consequence
+of a stall. The T2 stall and the T1 fence timeout remain distinct
+observations — do NOT assume they're the same mechanism — and the
+T1 repeat adds a third case (loss without stall) that neither
+explains on its own.
+
+### Intermittent factors (T1 vs T1 repeat — the §113 investigation)
+
+| Factor | T1 (inventory crashed) | T1 repeat (inventory survived) |
+|---|---|---|
+| Transitions before inventory | 9 (with Trader) | 7 (no Trader) |
+| Evictions | 1,483 | 1,151 |
+| Decode jobs / re-decodes | 1,704 / 1,205 | 1,372 / 900 |
+| Peak RSS (run) | 2,246 MB | 1,980 MB |
+| Sampled RSS at inventory open | ~890 MB | 452 MB |
+| Swap at inventory open | 1,594 MB | 1,794 MB (HIGHER in the survivor) |
+| Render stall after open | 10,990.7 ms (fence wait) | None (max 133.6 ms) |
+| Inventory outcome | CRASHED (23 s) | SURVIVED (35.6 s) |
+
+Every accumulation measure (transitions, evictions, re-decodes,
+peak RSS, sampled RSS) is LOWER in the surviving run — except
+swap, which is HIGHER in the survivor, so swap pressure does not
+explain the difference. This is consistent with an accumulation
+threshold (the trigger needs the full 9-transition accumulation)
+— but with n=1 per condition, intermittency (random GPU state)
+cannot be excluded. **The decisive test is a repeat WITH the
+Trader leg (the exact original route):** if the inventory crashes
+with the Trader leg, the threshold is between 7 and 9 transitions;
+if it survives again, the inventory crash is intermittent.
+
+### The verdict
+
+- **Pause in the late exterior: 4/4 crash** (v0.4.29, v0.4.30 run
+  1, v0.4.30 run 2, T1 repeat). Pause is the reliable trigger —
+  and it does not need the full 9-transition accumulation (the
+  repeat crashed after 7).
+- **Inventory in the late exterior: 1/2** (T1 crashed, T1 repeat
+  survived). The inventory CAN crash late (T1 proved it) but does
+  not reliably. The weight shifts toward pause-specific AND toward
+  intermittency, per §113: **investigate intermittent factors
+  before selecting any engine correction.** No engine correction
+  is selected on this evidence.
+
+### Exit-info head
+
+- **NEW AL_Kill, pid 32317, ts 1795561006624 (~17:56:45)** — the
+  fourth uncounted Samsung policy kill. Context unknown, NOT
+  counted as a death.
+- [2] USER_REQUESTED pid 11690 (~17:45:27) — likely T2's clean
+  exit.
+- [0] USER_REQUESTED pid 14173 (~18:04:06) — a run that ended just
+  before the T1 repeat. Context unknown, not a death.
+- The T1 repeat's own exit-info record (CRASH_NATIVE) will be in
+  the next launch's log head.
+
+### Death tally: 23 (PANIC/WGPU now 5: 4 pause + 1 inventory).

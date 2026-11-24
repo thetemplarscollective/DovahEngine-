@@ -2177,3 +2177,54 @@ mechanism is not menu-specific, and a stall alone does not cause a
 device loss. Something more (a longer stall, a second event, or
 specific session conditions) is needed for the loss. Death tally
 unchanged: 22.
+
+## 15. T1 repeat result — the inventory survives, pause crashes; the stall and the loss are separable (2026-11-24 ~18:09 EST)
+
+**Route deviation.** The Trader visit was SKIPPED: 8 builds, 7
+transitions (not the procedure's 10 builds, 9 transitions).
+Accumulation: 1,151 evictions / 900 re-decodes (vs T1's 1,483 /
+1,205). The repeat is NOT an exact repeat of T1.
+
+**The inventory SURVIVED** — opened +232.192s, closed +267.819s
+(35.6 s, exceeding the 30 s target). No stall (render maxes
+≤133.6 ms). **Pause CRASHED** — opened +269.157s, device lost
++279.937s (10.8 s after open), the same 3-panic cascade
+(device.rs:72:18, native.rs:400:58, destructor panic) → SIGABRT.
+**Death #23.** No stall before the loss (render maxes 127.2 /
+148.8 ms in the pause window). Dylan reported clicking around in
+pause; the log shows no UI interaction lines, so the clicks' role
+is UNESTABLISHED.
+
+**The stall and the loss are separable.** T1: stall (11 s, fence
+CONFIRMED) → loss 19 s later. T2: stall (6 s, menu-less) → no
+loss. T1 repeat: NO stall → loss 10.8 s after pause open. A stall
+can occur without a loss; a loss can occur without a stall. The
+stall is NOT a necessary precursor to the loss. The T2 stall and
+the T1 fence timeout remain distinct observations — do NOT assume
+they're the same mechanism.
+
+**Intermittent factors (T1 vs T1 repeat).** Every accumulation
+measure is LOWER in the surviving run (transitions 7 vs 9,
+evictions 1,151 vs 1,483, re-decodes 900 vs 1,205, peak RSS 1,980
+vs 2,246 MB, sampled RSS 452 vs ~890 MB) — except swap, which is
+HIGHER in the survivor (1,794 vs 1,594 MB), so swap does not
+explain the difference. Consistent with an accumulation threshold
+— but with n=1 per condition, intermittency cannot be excluded.
+**The decisive test is a repeat WITH the Trader leg (the exact
+original route).**
+
+**The verdict.** Pause in the late exterior: 4/4 crash — the
+reliable trigger, and it does not need the full 9-transition
+accumulation. Inventory in the late exterior: 1/2 — CAN crash
+late but does not reliably. The weight shifts toward
+pause-specific AND toward intermittency. Per §113: investigate
+intermittent factors before selecting any engine correction. No
+engine correction is selected on this evidence.
+
+**Hypothesis standing after the T1 repeat:** H1 SUSPECTED
+(strongest), unchanged — but refined: the GPU stall is not a
+necessary precursor to the device loss, so H1's mechanism (a GPU
+hang) must account for losses that arrive with no preceding stall.
+The pause menu is the most reliable trigger (4/4); the quest list
+as a contributing factor is neither confirmed nor ruled out.
+Death tally: 23.
