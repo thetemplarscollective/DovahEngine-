@@ -6793,3 +6793,121 @@ per point 6); M5/M4 open questions; §3.5 water pinning; the 21:42:50
 SIGKILL question; the field behavior for a Tier-2 violation in a
 shipped build (open for the implementation review). No code changes
 authorized by this round.
+
+## §89. v0.4.29 phone verdict — route complete; drain works but the gate
+check is mistimed; two new defects (2026-11-24 ~05:36–05:45 EST)
+
+Dylan ran the §88 procedure on v0.4.29 (commit 2490fe5) and sent the
+log (`dovahengine/gameplay/dovahengine-startup-v0429-20261124.log`,
+2,502 lines, 306 KB). He completed ALL 9 steps: inn → exterior (5,-11)
+→ Sven's entry → Sven's exit #1 → entry #2 → exit #2 → entry #3 →
+exit #3 → Trader entry → Trader ground-floor exit → exterior (5,-12).
+Config CONFIRMED (4096/aniso 4/persistent ON/8192/no_shadows OFF).
+Disk cache COLD at startup (0 entries — cleared again; inn build 0
+hits/256 misses, BCn decode 50,299 ms, so build times are comparable
+to ktr4). Display STILL 60 Hz max (no 120 Hz mode offered — power
+saving / Motion smoothness still gating). GPU BC confirmed again.
+Peak RSS 1,859 MB (inn build, cold) vs ktr4's 1,663 MB (+196 MB —
+first build, no old scene, so the P1 revision doesn't touch it;
+run-to-run variance, not a gate criterion). Swap very high throughout
+(up to 1,951 MB; sys avail dipped to 1,119 MB) — no LMKD kill during
+this run. Build times: inn 29 s, exterior (5,-11) 48.6 s
+door-to-playable (cold, 9 bakes), Sven's ~6 s each, Trader ~8.6 s,
+exterior (5,-12) ~27 s. FPS: inn ~14–20, exterior ~18–22 (windows
+19–20: 22.4/17.9); build windows dip to 4–10 fps.
+
+**THE DRAIN VERDICT — the revision works; the gate's check is
+mistimed.** The fire-frame "gpu drained" line reads NOT DRAINED at 8
+of 9 transitions (only T3 DRAINED, 34/30). By the LETTER of the §88
+gate (DRAINED at all 4 first-visit transitions), this FAILS: 0 of 4
+first visits DRAINED at the check (T1 290/30, T2 293/30, T8 266/30).
+BUT the during-build counts prove the revision achieves its purpose:
+- The fire-frame eviction FIRED on all 4 first visits: T1 256 entries
+  / 1,872 MB freed, T2 248 / 2,454 MB, T3 139 / 1,237 MB, T8 221 /
+  2,338 MB; cache 0 ready after each. Re-visits correctly skipped
+  (B4's path).
+- The first exterior build's image count starts at 34 (the inn's 290
+  are GONE within ~1 s of the despawn) and peaks at 292 — the
+  exterior's own images only. ktr4 (v0.4.28) peaked at ~479–490
+  mid-build (old + new overlapping). **The during-build GPU texture
+  peak dropped ~40% (490 → 292).**
+- The Trader build starts at 34 and peaks at 213 (vs ~490). The
+  post-Trader-exit re-visit build starts at 101 and peaks at the new
+  scene's own 267 — B4's receipt path also drains during the build.
+- The fire-frame check samples ~0.02 s (~1 frame) after the despawn —
+  before the render world destroys the images (destruction is ~1–2
+  frames after the last handle drops). The ONE DRAINED reading (T3)
+  came from the transition with the longest despawn-to-check gap
+  (0.103 s, ~6 frames). T1/T2/T8 gaps were 0.019/0.017/0.017 s.
+  **The gate measures a race, not the drain.**
+RECOMMENDATION (Jarvis, decision is Dylan's + GPT's): move the A1
+check from the fire frame to the during-build peak (or the first build
+sample, ~1 s after the despawn). On the corrected measurement the
+drain half PASSES. This is a measurement correction, not a design
+rewrite — the design (evict at fire frame, drain during load) is
+validated by the during-build counts.
+
+**SVEN'S EXITS — PASS outright.** All 3 exits completed, with the
+player arriving in the exterior each time. NOTE: Sven's exit lands in
+exterior block (5,-12) (spawn (20644.0, -46318.4, -121.9)), NOT the
+(5,-11) block the inn exit reaches — exit #1 was correctly a first
+visit (eviction fired). The 940-object builds are (5,-12); the
+1,108-object build is (5,-11).
+
+**NEW DEFECT 1 — pause-menu freeze + wgpu device-loss crash.**
++299.787 s "press: menu #1 -> pause opened" → ~12 s freeze (36 frames
+in 12.4 s; render spike 11,338.3 ms) → resumed → +312.440 s "press:
+use #10" → +314.606 s "wgpu device lost: Unknown — Device is lost" →
++314.625 s "exiting on wgpu device error (AppExit::error)" + a
+3-panic cascade: (1) "Failed to get mapped range for buffer created
+with mapped_at_creation" (wgpu-30.0.2 util/device.rs:72), (2) "Trying
+to destroy a SwapchainAcquireSemaphore that is still in use by a
+SurfaceTexture" (wgpu-hal swapchain/native.rs:400), (3) "panic in a
+destructor during cleanup" (PipelinedRenderingPlugin::cleanup). NOT a
+memory kill (RSS 541 MB at the last sample; no LMKD record for this
+run — the next run's exit-info block will confirm the reason). The
+pause open is the trigger (the freeze starts exactly at the open).
+ROOT CAUSE UNESTABLISHED — what in the pause open hangs the render
+thread for 11.3 s is unknown and needs its own investigation. The log
+shows ONE menu press and one USE press; Dylan's second pause press did
+NOT log as a menu press (asked what he pressed the second time). An
+unexpected death under the gate rule — but AFTER the route completed,
+during a UI interaction, not a transition. The pause menu is a Bevy
+stand-in (M5 original pause is paused work).
+
+**NEW DEFECT 2 — Trader exit targeted the UPPER door (CONFIRMED by
+the log).** Use #9: "target ref 0x00070e68 horizontal 1.91 m, vertical
+(eye) 1.73 m, vertical (feet) 3.43 m, 3D 3.92 m" → "door transition:
+door 0x00070e68 -> Exterior (5, -12) spawn (21953.8, -45643.8, 105.0)
+yaw -0.819". Dylan stood on the ground floor and the game targeted the
+UPPER door. ROOT CAUSE: the vertical gate (≤2.0 m from EYE, fix
+95aa155) ADMITS the upper door — it sits 3.43 m above the floor, which
+is only 1.73 m above the eye (eye at feet+1.7 m) — and the 3D ranking
+then picks it when Dylan stands closer to it horizontally than to the
+ground-floor door. The door DATA is correct (the XTEL arrival Z=105.0
+vs the ground-floor door's Z=-118.3 is the upper landing, exactly as
+Dylan reported: "put me at top door outside"). The TARGETING picked
+the wrong door. Fix direction: gate on vertical-from-FEET (ground-floor
+door 0.00 m, upper door 3.43 m) or prefer the door on the player's own
+floor. The ruffle.rs crosshair duplicate (old horizontal-only rule) is
+a separate open item. The Trader ENTRY (use #8, 0x0001341f) was
+correct.
+
+**EXIT-INFO — three records from this morning (05:17–05:22 EST,
+before this run):** [0] USER_REQUESTED (05:22, clean close); [1]
+LOW_MEMORY, rss 68,104 kB (05:19) — a NEW LMKD record, death #17
+pending context (very low RSS — system pressure, not the transition
+peak; Dylan was launching repeatedly); [2] SIGNALED status 9 rss 0
+(05:17) — SIGKILL, mechanism unknown (same category as the 21:42:50
+SIGKILL). Asked Dylan what happened in those launches.
+
+**Decisions owed:** (1) the gate decision — drain half: letter FAIL
+vs corrected-measurement PASS (Jarvis recommends the corrected
+measurement; the revision's effect is proven); (2) Step 0
+authorization (after the verdict decision); (3) the pause-crash
+investigation (new defect, root cause unknown); (4) the Trader-door
+targeting fix (new defect, cause confirmed); (5) what happened at
+05:17–05:22 (three launches before the test run); (6) what Dylan
+pressed the second time (pause or USE — the log shows a USE press).
+No code changes authorized by this round. P2 native-BC go-ahead still
+unanswered (stays unapproved).
