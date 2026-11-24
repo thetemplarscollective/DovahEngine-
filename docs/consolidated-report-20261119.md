@@ -6624,3 +6624,101 @@ restart, inter-read window).**
 go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open
 questions; §3.5 water pinning; the 21:42:50 SIGKILL question. No code
 changes authorized by this round.
+
+## §87. Phase 3 implementation checklist — four validation corrections
+(2026-11-24 ~04:29–04:35 EST)
+
+Dylan reviewed the Phase 3 v2.2 Safety Addendum and ACCEPTED it as the
+design basis. No further full redesign is needed. Four
+implementation-validation corrections remained; Dylan asked for them to
+be recorded directly in the implementation checklist, with no
+additional foundation-plan rewrite. Jarvis wrote the checklist
+directly (no subagent — the corrections are validation-level amendments
+to already-verified design; the code facts were re-checked, not
+re-researched).
+
+**Deliverable:** `~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-phase3-implementation-checklist-20261124.md`
+(~12.6 KB) — the accepted design chain (v2 + v2.1 + v2.2 + addendum +
+this checklist) + the four corrections + the gate + the first-build
+scope + the prioritization rule. Delivered to Dylan 2026-11-24 ~04:35
+EST.
+
+**C1. Stall detection is resource-specific.** v2.2 §6.2's stall test
+required ALL THREE signals globally — so active decode workers could
+mask a frozen upload backlog. Corrected: the detector splits per
+resource. An UPLOAD stall is declared on (no backlog decrease ≥ 1 byte
+over the scaled threshold) AND (detector armed) — worker liveness is
+NOT a condition. A DECODE stall keeps the liveness condition. Either
+triggers the recovery path (with the quiescence rule). AND: do NOT
+assume Bevy guarantees a minimum 16 MiB/frame extraction rate — the
+16 MiB/frame is a SOFT CAP ("Bevy's limit is soft (whole assets only;
+uploading stops after the first asset exceeding it)",
+`lib.rs:182-195`, VERIFIED), not a guaranteed minimum. All drain-rate
+figures (stall threshold scaling, starvation bound) must use the
+MEASURED drain rate (M-3); the v2.1 §5.2 derivation (256 MB at
+16 MiB/frame × 5 fps = 3.2 s) is withdrawn as a derivation; the 10 s
+floor is a config value validated against the measured rate. If the
+measured drain rate is 0, the asset never admits — that is the stall
+path, not starvation. T6a gains an arm (frozen backlog + active workers
+→ upload stall declared); T3d's bound uses the measured rate.
+
+**C2. "Allocator live ≤ RSS" removed as a hard sanity gate.** The
+addendum §2.3's ONLY cross-check (allocator ≤ RSS; a negative gap is a
+measurement defect) is WRONG as a gate: allocated heap memory can be
+swapped out or nonresident, so allocator live CAN exceed RSS
+legitimately. The relationship is REPORTED only (both numbers, gap
+explained as non-heap mappings + retained arenas + swapped-out heap).
+T1a amended: no sanity-bound PASS condition.
+
+**C3. The structural NIF allowance is an estimated reservation.**
+Until allocation-site enforcement (the per-object live-bytes counter)
+is DEMONSTRATED on real data (T5b), the structural_live_bound is an
+ESTIMATED reservation used for admission planning only; the counter is
+what actually contains overruns. Check capacity before large repair
+allocations where possible: pre-check the estimated repair bytes
+against remaining headroom before allocating the edge_map (the triangle
+count is known from the NIF header before the repair runs). A bound
+violation FAILS validation (T5 fails) — it does NOT trigger an
+automatic re-attempt. The addendum §3.3 automatic oversized-path
+re-attempt is REMOVED from the validation path; a re-attempt happens
+only after the bound is re-derived and T5 passes. (Field behavior for a
+violation in a shipped build is an open decision for the implementation
+review — the addendum's runtime fallback stands as the field behavior
+until that review decides otherwise; it never makes a validation
+failure pass.)
+
+**C4. Complete save-state restoration after a process restart.** The
+addendum §1.4 verified only cell + position. Corrected: the restart
+must restore EVERY field of `SaveData` (`save.rs:115-173`, VERIFIED —
+version, cell edid/form ID/interior/grid/location, position/yaw/pitch,
+health/magicka/stamina, level, gold, stacks, equipped
+weapon/armor/spell, skill levels, open doors, picked-up items, looted
+containers, game date, sensitivity, invert_y, saved_at). T6f amended:
+field-by-field restoration check against a known save. AND: only
+promise that progress is saved after verifying the CURRENT autosave —
+the loading-screen prompt ("Your progress is saved") appears ONLY after
+this transition's autosave is verified fresh (cell + position vs the
+TransitionRecord) AND reads successfully AND is complete. If not
+verified, the prompt must say the save could not be verified, and the
+recovery falls back to the normal start.
+
+**The gate (unchanged):** no build until the v0.4.29 phone verdict has
+been reviewed. **First implementation once the verdict is satisfactory:
+measurement-only (M-1 through M-6), with NO resource-behavior changes**
+— explicitly no budget enforcement, no admission gating, no eviction
+change, no bake change, no stall recovery. Step 0 support items
+(per-worker state, SpawnStores regrouping, last-use map, fallback
+formula + census-max R, Tier-2 computation as an estimated reservation,
+TransitionRecord) are measurement/support only. **Prioritization rule:**
+after the measurement build's phone measurements, prioritize fixes
+based on the ACTUAL peak allocations — which stage holds the peak,
+which resource is the binding constraint — not on the modeled
+estimates. **The planning phase is CLOSED; no further design rounds
+unless a measurement contradicts a design assumption** (Dylan,
+2026-11-24).
+
+**Decisions still owed:** the v0.4.29 phone run (the gate); P2
+native-BC go-ahead (still unanswered); M5/M4 open questions; §3.5 water
+pinning; the 21:42:50 SIGKILL question; the field behavior for a
+Tier-2 violation in a shipped build (open for the implementation
+review). No code changes authorized by this round.
