@@ -5927,3 +5927,83 @@ was hot BEFORE the game did any work); CPU
 throttled to 1363–1785 MHz for much of the run (vs
 2745 MHz bursts). No PANIC, no errors. Worker
 times stay fast (index-reuse fix holds).
+
+## §79 — P1 REVISION VERIFIED (2026-11-23 ~20:0x EST)
+
+**Cortana DONE. P1 revision complete + Jarvis-verified.
+HEAD `6f747cd`.**
+
+**The fix for §78's A1 failure** ("gpu drained: NOT
+DRAINED" — images — at all three ktr4 transitions):
+on a FIRST VISIT (destination has no recorded
+texture set), `door_transition` now evicts the
+CURRENT scene's recorded set AT THE FIRE FRAME,
+right next to the B2 drop — so the images drain
+during the worker load like the meshes/materials
+do. On a RE-VISIT it skips (B4 keeps the overlap at
+receipt, unchanged). Unknown destination (form_id 0
+/ missing grid) fails open toward eviction —
+re-reads from the disk cache are cheap, the peak is
+not.
+
+**Commits:** `30070f9` — `TextureCache::evict_in_set`
+(texdecode.rs, +96) — evicts Ready entries IN a
+given set (mirror of `evict_not_in_set`, filter
+inverted), Ready-only, returns (entries, bytes) +
+unit test. `6f747cd` — `fire_frame_texture_eviction`
+helper + `door_transition` wiring + gate unit test
++ 2 headless-app integration tests (lib.rs, +486/−1).
+
+**Site: `door_transition`, not
+`transition_cache_cleanup`.** Both form IDs are
+already in scope at the fire frame (current via
+`CellData`, destination via the target directly for
+interiors or the shared Tamriel grid index for
+exteriors — the same lookup `load_exterior` uses,
+so the fire-frame key and the snapshot key agree by
+construction). The cleanup system has neither and
+would need a new destination-carrying resource plus
+new params. Zero new system params: `tex_cache`
+Res → ResMut is a type change, still at the 16-param
+cap.
+
+**Key supporting fact, verified from code:**
+post-Finish, the cache contents ARE the recorded
+set — the second eviction runs before the snapshot
+and removes everything the build didn't touch. So
+evicting the current set at fire empties
+(essentially) the whole cache. The ktr4 numbers
+confirm it (248 ready at the exterior→Trader fire
+= the exterior's working set).
+
+**Baseline images verified safe two ways:** (1) by
+construction — loading screen / touch UI load via
+`AssetServer`, Ruffle via the render context;
+`build_touched` is inserted only on scene-build
+binds, so no recorded set contains them; (2) by
+test — the integration test seeds 3 baseline images
+outside the cache and asserts they survive (count
+returns to exactly baseline, no fewer).
+
+**Verification — ALL JARVIS-RE-RUN:** full suite
+**482/0/1, ZERO warnings** (jarvis-p1rev-suite-
+20261123.log) — baseline 478 + 4 new tests, all
+passing (gate test first-visit/re-visit/unknown;
+unit test frees-only-the-current-set; first-visit
+integration drains scene images to exactly
+baseline; re-visit integration keeps the overlap).
+Both launch-gate tests green individually
+(jarvis-p1rev-launch-gate-20261123.log). Boundaries
+respected: only texdecode.rs + lib.rs touched;
+forbidden-paths check over Cargo.toml/lock,
+convert.rs, dovah-nif, perf.rs, startup_log.rs = 0
+commits. Handoff: docs/p1-revision-cortana-
+handoff-draft.md (12.9 KB, untracked). **Phone
+gates:** the "gpu drained:" line must read DRAINED
+for images on a first-visit transition; the
+fire-frame log line should show ~0 ready remaining;
+no re-decode storm; no visual regression. Cortana's
+open note: if the phone still reads NOT DRAINED but
+with a small image count (40–60 vs baseline 30),
+that's SLOW drain, not absent drain — a timing
+question, not a design failure.
