@@ -8760,3 +8760,57 @@ failure is intermittent and the session hypothesis weakens.
 [0] USER_REQUESTED (pid 27994, ts 1795559766394) — the T1b run's
 clean exit, confirming T1b ended by Dylan closing the app. No new
 deaths. **Death tally unchanged: 22.**
+
+## §113. T1 repeat authorized — full route, late-exterior inventory, 30 s hold (2026-11-24 ~18:01 EST)
+
+Owner-authorized (2026-11-24 ~18:01 EST). Procedure:
+`dovahengine-v0430-t1-repeat-procedure-20261124.md`. Existing
+v0.4.30 APK; original full nine-step Riverwood baseline route,
+unchanged graphics configuration, same late-exterior inventory
+test. No source changes, no rebuild, no speculative fixes.
+
+**The run:** the original baseline route (inn → exterior →
+Sven's ×3 entries/3 exits → Trader → exterior), then the
+inventory, held open 30 s unless a crash occurs first. Record
+exact timing, render stalls, and whether device loss occurs. If
+the inventory survives, record that outcome independently BEFORE
+performing the pause comparison (pause held 10 s, as in the
+original T1). If a crash occurs, preserve the startup log before
+relaunching and collect another Android bug report.
+
+**The comparison frame (T1 vs T1b vs T2 vs the repeat):**
+
+| Run | Scene | Session | Inventory |
+|---|---|---|---|
+| T1b | Inn | Fresh, early | SURVIVED (20.4 s) |
+| T2 | Exterior | Minimal (1 transition) | SURVIVED (19.4 s) |
+| T1 | Exterior | Full route, late | CRASHED (23 s after open) |
+| T1 repeat | Exterior | Full route, late | ? (30 s hold) |
+
+**Interpretation (owner's rule):** if the repeat crashes again,
+accumulated-session conditions become substantially more
+suspicious (T1 2/2 crash vs T1b + T2 0/2). If it survives, the
+failure is intermittent — investigate intermittent factors before
+selecting any engine correction.
+
+**The T2-stall comparison (standing analysis question for the
+repeat).** The repeat's analysis must compare any render stall in
+the run against TWO known events, WITHOUT assuming they share a
+mechanism:
+
+| Characteristic | T1's fence timeout | T2's ~6 s stall |
+|---|---|---|
+| Render-phase max | 10,990.7 ms | 6,035.2 ms |
+| Context | ~1 s after inventory open (menu open) | Menu-less exterior play |
+| Fence evidence | CONFIRMED (4 timeouts, bug report) | NONE (no bug report taken) |
+| Recovery | Yes (30.9 fps ~6 s) | Yes (window 14 normal, clean exit) |
+| Device loss after | Yes (19 s later) | No |
+
+Measurable characteristics to compare in the repeat: stall
+duration, context (menu open vs menu-less), whether the app
+recovers, whether a device loss follows, and — if a bug report is
+taken — whether fence timeouts appear. A stall that matches T1's
+duration and menu context but not its outcome, or a stall that
+matches T2's menu-less context but not its recovery, would each
+narrow the mechanism differently. Do NOT assume the T2 stall and
+the T1 fence timeout are the same mechanism.
