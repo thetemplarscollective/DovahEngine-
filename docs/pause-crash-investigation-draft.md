@@ -700,3 +700,691 @@ mistaken for a cause fix. It is a follow-up, not a hypothesis test.
   CONFIRMED — the hanging submission is unidentified, and the expensive UI
   work happens in frames 1–2 while the loss happens 40–60 frames later.
   Do not implement a fix until T1–T3 (or equivalent) identify the trigger.
+
+---
+
+## 8. Follow-up: wgpu PR #10230 and the first device-loss event (2026-11-24)
+
+**Status: INVESTIGATION ONLY. No source file was edited, no build was run,
+no test was run. No fix is proposed here — the fix comes after the cause is
+identified.**
+
+This section extends §1–§7 with two new workstreams, assigned after GPT's
+review of report #4: (a) compare the upstream wgpu PR #10230 fix against
+our ACTUAL pinned wgpu source, and (b) go deeper on the FIRST device-loss
+event (what happens in the render world between the pause open and the
+loss). All version claims below are verified against the actual source
+(Cargo.lock + the registry), not assumed from version numbers.
+
+---
+
+### 8.1 The PR #10230 diff summary (what changed, where)
+
+**Issue #9277** ("Surface::drop panics after device loss", published
+2026-03-21, wgpu 29.0.0, Windows 11, GeForce 5090 mobile): after a GPU
+device loss, dropping a `wgpu::Surface` that had a frame in progress
+panics with the EXACT message in our logs:
+
+```
+thread 'main' panicked at wgpu-hal-29.0.0/src/vulkan/swapchain/native.rs:359:
+Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture
+```
+
+The issue's root-cause analysis (verified against our pinned source in
+§8.2):
+
+1. `Surface::get_current_texture()` succeeds — `Presentation::acquired_texture
+   = Some(...)`, and the HAL `SurfaceTexture` clones the
+   `Arc<SwapchainAcquireSemaphore>` (refcount 1 → 2).
+2. `Queue::submit()` — device loss is detected; wgpu-core calls
+   `Device::lose()`, marking the device invalid, and fires the
+   `set_device_lost_callback` callback.
+3. `SurfaceTexture::present()` — `wgpu_core::Surface::present()` calls
+   `device.check_is_valid()`, gets `Err(DeviceError::Lost)`, and **returns
+   early without taking `acquired_texture`**. The field remains `Some(...)`.
+4. Drop the `wgpu::Surface` — `Drop for wgpu_core::Surface` calls
+   `surface.unconfigure()` **while `present` is still in scope**, so
+   `acquired_texture` is still alive (refcount 2). Inside `unconfigure()`,
+   `release_resources()` calls `Arc::into_inner(semaphore).expect(...)` —
+   which returns `None` (refcount 2, not 1) and panics.
+
+The issue notes the underlying cause: "`wgpu_core::Surface::present()` (and
+`discard()`) guard themselves with `device.check_is_valid()?` and return
+early on device loss, leaving `acquired_texture` populated. The `Drop` impl
+doesn't account for this case." Two comments (2026-06-15): one reporter
+getting it "often", and GeneralGDA reporting they could not achieve stable
+handling of a lost device on NVIDIA when reinstalling the driver — device-loss
+RECOVERY is fragile in general, not just in our app.
+
+**PR #10230** ("Fix issue with surface drop panic", by @MarcelStruckWO,
+created 2026-09-01, merged 2026-09-12, commit
+`3b3506ea31154edc04de64debda0e780cba2639c`, assignee @Wumpf). The merged
+diff touches exactly TWO files (verified via the GitHub API on the merge
+commit — see §8.2.4 for the wgpu-core discrepancy):
+
+1. **CHANGELOG.md** — one line: "Fixed a panic on the Vulkan backend when
+   dropping a surface whose acquired texture was still alive (e.g. after
+   `present` failed due to a lost device). By @MarcelStruckWO in [#10230]."
+
+2. **wgpu-hal/src/vulkan/swapchain/native.rs** — two changes:
+   - A new helper function `destroy_swapchain_semaphores()` (inserted
+     before `impl Swapchain for NativeSwapchain`):
+     ```rust
+     /// Destroy the swapchain semaphores that are no longer referenced by a live
+     /// surface texture. A still-referenced semaphore is skipped, as the texture
+     /// may still submit work using it.
+     ///
+     /// The vectors are drained.
+     fn destroy_swapchain_semaphores(
+         acquire_semaphores: &mut Vec<Arc<Mutex<SwapchainAcquireSemaphore>>>,
+         present_semaphores: &mut Vec<Arc<Mutex<SwapchainPresentSemaphores>>>,
+         device: &crate::vulkan::Device,
+     ) {
+         for semaphore in acquire_semaphores.drain(..) {
+             if let Some(mutex_removed) = Arc::into_inner(semaphore) {
+                 let semaphore_removed = mutex_removed.into_inner();
+                 unsafe { semaphore_removed.destroy(&device.shared.raw) };
+             }
+         }
+         for semaphore in present_semaphores.drain(..) {
+             if let Some(mutex_removed) = Arc::into_inner(semaphore) {
+                 let semaphore_removed = mutex_removed.into_inner();
+                 unsafe { semaphore_removed.destroy(&device.shared.raw) };
+             }
+         }
+     }
+     ```
+     The key change: `if let Some(...) = Arc::into_inner(...)` — a
+     still-referenced semaphore is SKIPPED (leaked until device
+     destruction) instead of panicking.
+   - `release_resources()` — the two `.expect(...)` loops (acquire +
+     present semaphores) are replaced with a single call:
+     ```rust
+     destroy_swapchain_semaphores(
+         &mut self.acquire_semaphores,
+         &mut self.present_semaphores,
+         device,
+     );
+     ```
+
+The PR body ALSO describes a wgpu-core change ("`Drop for Surface`
+releases the surface's own acquired texture before unconfiguring the
+swapchain, so the common case (no user-held references) is still destroyed
+at unconfigure time as before") — **but the merged diff does NOT contain
+it.** The merge commit's file list (GitHub API) is exactly `CHANGELOG.md`
++ `wgpu-hal/src/vulkan/swapchain/native.rs`. The wgpu-core change was
+dropped during review (or never implemented in the final version). The
+merged fix is hal-only. The PR body also notes: "A texture that outlives
+the swapchain on a healthy device now leaks its semaphores until device
+destruction rather than crashing." A regression test was added in wgpu-hal
+(it panics against the pre-fix code and passes with the fix).
+
+---
+
+### 8.2 Line-by-line comparison against our pinned source
+
+**Pinned versions (Cargo.lock-verified, `~/workspace/dovahengine/Cargo.lock`):**
+wgpu 30.0.2, wgpu-core 30.0.2, wgpu-hal 30.0.2. Registry sources present at
+`~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wgpu{-,-core,-hal}-30.0.2/`.
+
+#### 8.2.1 The panic site — the pre-fix code is present, verbatim
+
+Pinned `wgpu-hal-30.0.2/src/vulkan/swapchain/native.rs:398-416`:
+
+```rust
+        // We cannot take this by value, as the function returns `self`.
+        for semaphore in self.acquire_semaphores.drain(..) {
+            let arc_removed = Arc::into_inner(semaphore).expect(
+                "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture",
+            );
+            let mutex_removed = arc_removed.into_inner();
+
+            unsafe { mutex_removed.destroy(&device.shared.raw) };
+        }
+
+        for semaphore in self.present_semaphores.drain(..) {
+            let arc_removed = Arc::into_inner(semaphore).expect(
+                "Trying to destroy a SwapchainPresentSemaphores that is still in use by a SurfaceTexture",
+            );
+            let mutex_removed = arc_removed.into_inner();
+
+            unsafe { mutex_removed.destroy(&device.shared.raw) };
+        }
+```
+
+This is the EXACT code the PR removed (compare the PR diff in §8.1 — the
+deleted lines match character-for-character, including the comment "We
+cannot take this by value, as the function returns `self`."). The `.expect(`
+is on line 400 — our logs report the panic at `native.rs:400:58` (column 58
+is the `.expect(` call). The message string is on line 401.
+
+`destroy_swapchain_semaphores` is **NOT PRESENT** anywhere in pinned
+wgpu-hal-30.0.2 (grep over the whole crate returns nothing).
+
+#### 8.2.2 `Drop for Surface` — matches the issue exactly, no fix
+
+Pinned `wgpu-core-30.0.2/src/instance.rs:720-730`:
+
+```rust
+impl Drop for Surface {
+    fn drop(&mut self) {
+        if let Some(present) = self.presentation.lock().take() {
+            for (&backend, surface) in &self.surface_per_backend {
+                if backend == present.device.backend() {
+                    unsafe { surface.unconfigure(present.device.raw()) };
+                }
+            }
+        }
+    }
+}
+```
+
+Identical to the issue's quoted code: `unconfigure()` is called while
+`present` (with `acquired_texture`) is still in scope; `present` is dropped
+only after the `if let` block ends. The wgpu-core half of the PR's
+described fix (releasing the acquired texture before unconfigure) is absent
+— and it was not in the merged PR anyway (§8.1).
+
+#### 8.2.3 `present()` / `discard()` / `release()` — the early-return guards
+
+Pinned `wgpu-core-30.0.2/src/present.rs`:
+
+- `Surface::present()` (present.rs:282-300):
+  ```rust
+  present.device.check_is_valid()?;   // line 291 — returns early on lost device
+  ```
+  The `check_is_valid()?` is BEFORE `queue.present(self)` (which is where
+  `acquired_texture.take()` happens, present.rs:328-331). On a lost device,
+  `present()` returns `Err(DeviceError::Lost)` and `acquired_texture` stays
+  `Some(...)`. Exactly as the issue describes.
+- `Surface::discard()` (present.rs:381-400): the same guard —
+  `device.check_is_valid()?;` (line ~392) before `acquired_texture.take()`.
+  `discard()` also returns early on a lost device without taking the
+  texture. Exactly as the issue describes ("present() (and discard())").
+- `Surface::release()` (present.rs:420-439): takes `acquired_texture`
+  WITHOUT a validity guard:
+  ```rust
+  // `texture` is dropped here, decrementing the refcount of
+  // Arc<SwapchainAcquireSemaphore>. If this was the last Arc, the Texture
+  // is freed, which drops NativeSurfaceTextureMetadata and
+  // its Arc<SwapchainAcquireSemaphore>.
+  _ = present.acquired_texture.take().ok_or(SurfaceError::NothingToPresent)?;
+  ```
+  This is the #8243 path (see §8.2.5) — it works on a dead device.
+
+#### 8.2.4 The `presented = true` wrinkle (why the #8243 fix does not save us)
+
+Pinned `wgpu-30.0.2/src/api/queue.rs:377-380`:
+
+```rust
+pub fn present(&self, mut surface_texture: SurfaceTexture) {
+    surface_texture.presented = true;
+    self.inner.present(&surface_texture.detail);
+}
+```
+
+`presented` is set to `true` BEFORE the inner present is attempted. And
+pinned `wgpu-30.0.2/src/api/surface_texture.rs:29-41` (`Drop for
+SurfaceTexture`):
+
+```rust
+impl Drop for SurfaceTexture {
+    fn drop(&mut self) {
+        if !self.presented {
+            if thread_panicking() {
+                // Best effort: release reference to `SwapchainAcquireSemaphore`
+                // This fixes <https://github.com/gfx-rs/wgpu/issues/8243>
+                self.detail.texture_release();
+            } else {
+                self.detail.texture_discard();
+            }
+        }
+    }
+}
+```
+
+The consequence (CONFIRMED by the code path): if the inner present FAILS
+(device lost, `check_is_valid` returns early), the API texture is still
+marked `presented = true` — so when it is dropped, its `Drop` does NOTHING.
+`texture_release()` is never called, `acquired_texture` is never taken, and
+the semaphore Arc stays at refcount 2. The #8243 fix (which IS present in
+our pinned source) only helps when the texture is dropped WITHOUT having
+been presented — it does not cover the failed-present path, because the
+`presented` flag is set optimistically before the present is attempted.
+
+The full present chain (Bevy → wgpu API → wgpu-core), all source-verified:
+- Bevy `Window::present` (`bevy_render-0.20.1/src/view/window/mod.rs:108-116`)
+  takes `swap_chain_texture` and calls `surface_texture.present(queue)`,
+  IGNORING the result (no error handling, no logging).
+- Bevy `SurfaceTexture::present` (`bevy_render-0.20.1/src/render_resource/texture.rs:89-91`)
+  calls `render_queue.present(self.value.into_inner())` — i.e.
+  `wgpu::Queue::present`.
+- `wgpu::Queue::present` sets `presented = true`, then calls the inner
+  present → wgpu-core `Surface::present()` → `check_is_valid()?` → early
+  return on a lost device → `acquired_texture` stays `Some`.
+
+Two sub-cases lead to panic #2 in our crash, and the logs do not
+distinguish them:
+- **Sub-case A (present called, failed):** the frame's present ran,
+  `presented = true` was set, the inner present failed on the lost device,
+  the texture dropped without releasing. `acquired_texture` stays `Some`.
+- **Sub-case B (present skipped):** Bevy's `render_system` skips present
+  when no view rendered to the window that frame (`renderer/mod.rs:115-123`
+  — `view_needs_present` false). The texture stays in
+  `swap_chain_texture`. During teardown, the texture's Drop WOULD call
+  `texture_release()` (panicking thread) — but only if the texture drops
+  BEFORE the Surface. If the Surface (in `SurfaceData`) drops first,
+  panic #2 fires first.
+
+Both sub-cases are consistent with the evidence. The PR #10230 fix handles
+BOTH (it skips any still-referenced semaphore, regardless of who holds it).
+The Bevy ECS table drop order (which determines sub-case B's outcome) was
+not investigated — it does not change the verdict.
+
+#### 8.2.5 The #8243 fix IS present — and insufficient
+
+The `texture_release()` path (issue #8243, an earlier fix for the same
+panic message) IS present in our pinned source:
+`surface_texture.rs:31-41` (Drop calls `texture_release()` when panicking)
+→ `surface_texture_release()` (present.rs:500) → `Surface::release()`
+(present.rs:420, takes `acquired_texture` without a validity guard).
+
+The panic STILL occurs in our logs, which proves the #8243 fix does not
+cover our trigger. The reasons (both source-verified):
+1. On the failed-present path (sub-case A), `presented = true` suppresses
+   the Drop cleanup entirely (§8.2.4).
+2. On the skipped-present path (sub-case B), the fix only helps if the
+   texture drops before the Surface — and our logs prove the Surface
+   dropped first (panic #2 fired).
+
+### 8.3 Verdict: the PR #10230 fix is ABSENT from our pinned source
+
+**CONFIRMED — the fix is ABSENT.** The evidence:
+- The pre-fix `.expect(...)` code is present verbatim at pinned
+  `native.rs:400` (the exact line our logs cite).
+- `destroy_swapchain_semaphores` does not exist anywhere in pinned
+  wgpu-hal-30.0.2.
+- `Drop for Surface` in pinned wgpu-core-30.0.2 is the unfixed version
+  (identical to the issue's description).
+- The fix IS on wgpu trunk (verified: `destroy_swapchain_semaphores` at
+  trunk `native.rs:416`, called at `:456`) and is listed under
+  `## Unreleased` in the trunk CHANGELOG (line 373, under the Unreleased
+  section starting at line 43; the v30.0.2 section starts at line 452).
+  It has NOT been released in any version.
+
+**The version-number trap (why the task required reading the source):**
+v30.0.2 was published 2026-11-12 — TWO MONTHS AFTER the PR merged
+(2026-09-12). A naive version check ("30.0.2 was released after the PR
+merged, so it must contain the fix") would be WRONG. The fix went to trunk
+for the next release and was NOT backported to the 30.0.x line. The source
+is the authority, and the source says absent.
+
+The fix will be in the next wgpu release after 30.0.2 (whatever version
+that is). Whether a newer wgpu is compatible with Bevy 0.20.1 is an upgrade
+decision for the parent — Bevy 0.20.1 pins wgpu 30.0.2, so adopting the fix
+would mean upgrading Bevy or patching the dependency. Out of scope for this
+read-only investigation.
+
+### 8.4 Does the PR address the device loss? NO — only the cleanup panic
+
+**CONFIRMED — the PR fixes ONLY panic #2 (the cleanup panic).** It does
+not address:
+- **The device loss itself** (the root event). The PR description and
+  CHANGELOG frame it as a panic fix ("Fixed a panic on the Vulkan backend
+  when dropping a surface whose acquired texture was still alive"). The
+  device loss is mentioned only as the context in which the state arises
+  ("e.g. after `present` failed due to a lost device"). Nothing in the PR
+  touches device-loss detection, submission, or the driver interaction.
+- **Panic #1** (the cluster buffer creation on a dead device). Different
+  code path (`prepare_clusters_for_cpu_clustering` →
+  `ViewClusterBindings::write_buffers` → `create_buffer_init`). The PR
+  does not touch buffer creation or the render world's Prepare phase.
+- **Panic #3** (the destructor panic during unwinding). UNKNOWN whether
+  the PR alone would prevent the SIGABRT: panic #1 still occurs and
+  unwinds; if ANY destructor panics during that unwinding, the process
+  still aborts. The PR removes one destructor-panic source (the semaphore
+  destroy) but does not guarantee the rest of the teardown is
+  panic-free on a dead device.
+
+With the PR applied, our crash would change from a 3-panic SIGABRT to (at
+best) a 1-panic abort (panic #1 still occurs — a panic in a render-system
+propagates and crashes the app, since Bevy does not catch system panics)
+or (at worst, if another destructor panics during the unwinding) still a
+SIGABRT. **The device loss — the actual crash — is unchanged. The PR
+changes the crash signature, not the crash.** This is the same distinction
+as the v0.4.9 teardown fix (§3.3): fixing the cascade is not fixing the
+cause.
+
+The issue discussion reinforces this: GeneralGDA's comment (2026-06-15)
+reports they could not achieve stable handling of a lost device on NVIDIA
+even with a minimal app that recreates the device — device-loss RECOVERY
+is fragile in wgpu generally, and the #10230 fix addresses one panic in
+the recovery/teardown path, not the loss itself.
+
+---
+
+### 8.5 The FIRST device-loss event — what happens between the pause open and the loss
+
+The first investigation (§2, §4) established the loss happens 2.5–3.8 s
+(40–60 frames) after the menu open, and the expensive UI work happens in
+frames 1–2. This section goes one level deeper on each render-world
+subsystem, with the code read directly.
+
+#### 8.5.1 Pause-open render-world changes (CONFIRMED)
+
+The pause systems run in main-world `Update` (`pause.rs:2446-2455`:
+`pause_keys`, `apply_open_pause_request`, `log_menu_press_outcome`,
+`refresh_pause_ui`, `persist_settings`). The UI itself is Bevy UI,
+extracted to the render world by Bevy's UI plugin each frame. What the
+render world does per frame while pause is open and steady:
+
+- **UI extraction is change-detected.** `extract_uinode_changes`
+  (`bevy_ui_render-0.20.1/src/lib.rs:439`) queries with `Changed<...>`
+  filters (`Changed<ComputedNode>`, `Changed<TextColor>`,
+  `Changed<ComputedTextBlock>`, etc.). While pause is open and steady (no
+  input), no UI components change → the extract systems do minimal work.
+  The UI is NOT fully re-extracted every frame.
+- **UI vertex/index buffers are NOT re-created per frame.**
+  `BufferVec::write_buffer` (`bevy_render-0.20.1/src/render_resource/buffer_vec.rs:175-186`)
+  calls `reserve()` first, which only creates/re-creates the GPU buffer if
+  the capacity is insufficient; otherwise it just does
+  `queue.write_buffer(...)` (a data upload, no new buffer). While pause is
+  steady, the UI buffers are created ONCE (on the first frame after open,
+  when the ~700 entities are first extracted) and then just rewritten each
+  frame. The UI render calls `ui_meta.vertices.write_buffer(...)` +
+  `ui_meta.indices.write_buffer(...)` per frame
+  (`bevy_ui_render-0.20.1/src/lib.rs:2423-2424` and the pipeline files),
+  but those are uploads, not creations.
+- **The cluster buffer IS re-created EVERY frame.** This is the one
+  per-frame GPU buffer creation in the render path.
+  `prepare_clusters_for_cpu_clustering`
+  (`bevy_pbr-0.20.1/src/cluster/mod.rs:478-578`) creates a NEW
+  `ViewClusterBindings` per view per frame (line ~501) and calls
+  `write_buffers` on it (line 578). `StorageBuffer::write_buffer`
+  (`bevy_render-0.20.1/src/render_resource/storage_buffer.rs:131-147`)
+  creates a new GPU buffer whenever `capacity < size || self.changed` —
+  for a FRESH StorageBuffer, capacity is 0, so it ALWAYS creates via
+  `create_buffer_with_data` → `create_buffer_init` → `.expect()` on
+  `get_mapped_range`. This is why panic #1 names the cluster buffer: it
+  is created every frame, so it is the first buffer creation to run after
+  the device dies. The buffer is small (0–1 KB in the exterior, 8–13 KB in
+  the inn) and the re-creation runs identically in the surviving inn runs
+  → it CANNOT be the trigger (RULED OUT as the cause of the loss;
+  CONFIRMED as the reason panic #1 names it).
+- **The 3D scene keeps rendering.** Established in §2.1.6 — the perf
+  windows after the menu open show the same 13–18 fps as before. The
+  render world does NOT stop, the surface does NOT change, the present
+  mode (Fifo) does NOT change.
+
+Net (CONFIRMED): while pause is open and steady, the render world's
+per-frame work is the 3D scene (unchanged from playing) + the UI pass
+(buffers rewritten, not re-created) + the cluster buffer re-creation
+(≤13 KB). There is NO per-frame resource-creation storm. The only
+one-time work is the UI build + glyph atlas uploads in frames 1–2.
+
+#### 8.5.2 Resource creation — quantified (CONFIRMED)
+
+| Source | When | Size | Per-frame while paused? |
+|---|---|---|---|
+| Font atlases (new GPU textures on glyph overflow) | Frames 1–2 after open (339 quest rows laid out) | 512×512 RGBA8 = 1 MB each | NO — one-time; no new glyphs after the first layout |
+| UI vertex/index buffers | First frame after open | ~700 entities × (vertex + index data) | NO — created once, rewritten per frame |
+| Cluster index-list buffer | Every frame | 0–1 KB (exterior), 8–13 KB (inn) | YES — re-created every frame (fresh `ViewClusterBindings`) |
+| Cluster offsets/counts buffer | Every frame | Small (counts per cluster) | YES — same mechanism |
+| Ruffle HUD texture | Never while paused | 797×384 (~1.2 MB), stays alive | NO — not created/destroyed; the stepper and blit return early |
+| Ruffle bind groups | Never while paused | — | NO — the blit returns before the bind-group lookup |
+
+The font-atlas policy (bevy_text-0.20.1 `font_atlas.rs:138-185`,
+`add_glyph_to_atlas`): when all existing atlases are full, a NEW atlas is
+created (minimum 512×512, power-of-two sized to the glyph). Existing
+atlases are NEVER grown. The app configures NO custom font and NO custom
+atlas size (Bevy defaults throughout).
+
+#### 8.5.3 Surface handling (CONFIRMED)
+
+- The surface is NOT reconfigured, resized, or re-acquired while pause is
+  open. No resize/reconfigure lines in any crash log. The pause UI is pure
+  Bevy UI on the existing view (no `UiTargetCamera`, no new camera, no
+  render target). The cluster diag shows "1 views" throughout.
+- **Immersive mode does NOT touch the surface.** `apply_immersive_mode`
+  (`android.rs:128-230`) and `set_immersive_sticky` (android.rs:173-230)
+  make exactly two Android API calls via JNI, both on the Java UI thread
+  (async, queued):
+  - `Window.setFlags(FLAG_FULLSCREEN, FLAG_FULLSCREEN)` — status bar.
+  - `View.setSystemUiVisibility(IMMERSIVE_UI_FLAGS)` — navigation bar,
+    immersive sticky.
+  Neither call touches the Vulkan surface, the swapchain, or any GPU
+  resource. The calls change the Android window's system-UI visibility
+  flags only. This CONFIRMS H11 (RULED OUT) with the actual code — the
+  first investigation ruled it out on timing (last application 6 s / 117 s
+  / 221 s before the three menu opens); the code now rules it out on
+  mechanism as well.
+- **Bevy's present ignores failures.** `Window::present`
+  (`bevy_render-0.20.1/src/view/window/mod.rs:108-116`) takes the
+  swapchain texture and calls `present()` with NO error handling and NO
+  logging. If present fails (device lost), Bevy does not log it. The
+  device-lost callback is the ONLY signal — and our app DOES log it
+  ("wgpu device lost: Unknown"). The absence of present-error lines in our
+  logs is EXPECTED (Bevy doesn't log them), not evidence of anything.
+
+#### 8.5.4 Ruffle interaction — the stop path is clean (CONFIRMED)
+
+- **The stepper stop** (`ruffle.rs:1487`):
+  ```rust
+  if !state.enabled || state.menu_open || !state.in_game {
+      return;
+  }
+  ```
+  The early return happens BEFORE any GPU work. The comment (ruffle.rs:1480-1486)
+  states: "The player stays built, so re-enabling resumes immediately."
+  NO command buffer is created and left unsubmitted — the stepper returns
+  before creating one.
+- **The blit render gate** (`ruffle.rs:1702`):
+  ```rust
+  if !state.enabled || !state.in_game || state.menu_open {
+      return;
+  }
+  ```
+  The early return happens BEFORE the bind-group lookup
+  (ruffle.rs:1711-1720). The `RuffleHudBindGroupCache` is NOT touched. NO
+  bind group is created or destroyed. The cached bind group (for the last
+  `src_view` id) stays valid, just unused.
+- **The HUD texture** (797×384, ~1.2 MB) is NOT destroyed, NOT resized,
+  NOT re-created. It stays alive (held by the `RuffleHudAssets` resource)
+  and shows a stale frame. The Ruffle player renders to its own offscreen
+  `TextureTarget` and never touches the swapchain (ruffle.rs:1224-1226).
+
+The stop path leaves NO partial state: no unsubmitted command buffer, no
+dangling bind group, no destroyed texture, no inconsistent texture state.
+This CONTRADICTS the mechanism H3 proposed ("the HUD texture is left with
+an in-flight GPU write, or the hidden HUD node leaves a dangling bind
+group / texture view"). H3 is upgraded from SUSPECTED (weak) to RULED OUT
+(see §8.6). T5 (pause with the HUD disabled) is now lower priority — it
+would confirm the ruling-out empirically, but the code already rules out
+the mechanism.
+
+#### 8.5.5 The silence between the open and the loss (CONFIRMED)
+
+In ALL THREE crash logs, between the menu press and the device loss there
+are NO engine log lines except the periodic diagnostics (cluster diag,
+texture cache snapshot, perf phase, gpu window, mem window, perf window).
+Specifically absent: no present failure, no acquire failure, no submit
+failure, no fence timeout, no `vkDeviceWaitIdle` line, no `wgpu error:`
+line, no `SurfaceError` line. (Verified by filtering the three logs for
+the window between the press and the loss, and by grepping all three logs
+for `SurfaceError|present.*fail|acquire.*fail|Outdated|Suboptimal|waitidle|submit.*fail|fence.*timeout` — zero hits.)
+
+The device loss arrives with NO prior warning in the engine log. This is
+consistent with a driver-side hang/reset (H1) — the driver does not warn
+the app before resetting the GPU. It is also consistent with H2 (a
+driver-side allocation failure surfacing as DEVICE_LOST). The engine log
+cannot distinguish them — the distinguishing evidence is GPU-side (see
+§8.5.6).
+
+#### 8.5.6 Android graphics diagnostics — what exists and how to get it (CONFIRMED)
+
+The app currently captures NO GPU-side diagnostic. What exists, where it
+lives, and how to retrieve it:
+
+1. **Tombstone (the native crash stack).** The exit-info records say "a
+   tombstone may exist" for CRASH_NATIVE. Tombstones live in
+   `/data/tombstones/` (a system directory — NOT readable by the app, and
+   not readable without root or adb). Dylan has no PC, so `adb` is not
+   available. **The practical route: the phone itself can generate a bug
+   report** (Settings → Developer options → Bug report). The bugreport
+   .zip (delivered via notification / saved to storage) includes the
+   tombstones + the full logcat. The tombstone would show the native crash
+   stack (the panic cascade / abort path) — useful for confirming the
+   abort mechanism, but it is a CPU stack trace, NOT a GPU trace. It will
+   NOT show why the GPU was lost.
+2. **Logcat — Adreno driver messages (the most valuable diagnostic for
+   H1).** The Adreno driver logs to logcat (tags `Adreno`, `vulkan`,
+   `KGSL`, `DEBUG`, `libEGL`). A GPU hang/timeout typically produces
+   driver lines (e.g. hang detection, submission timeout, KGSL fault).
+   The app does NOT read logcat — there is no logcat reader in the
+   codebase (the only logcat references are `exception_describe()` calls
+   in android.rs, which WRITE Java exceptions TO logcat). The bug report
+   (above) includes the full logcat — that is how to get the driver
+   messages. **If the driver logged a hang, it is in logcat, and the bug
+   report is the only way Dylan can retrieve it without a PC.**
+3. **ApplicationExitInfo fields NOT read.** The app's JNI query
+   (exit_info.rs:360-382) reads exactly 8 fields: `getReason`,
+   `getStatus`, `getDescription`, `getRss`, `getPss`, `getTimestamp`,
+   `getPid`, `getProcessName`. It does NOT read:
+   - `getImportance()` — the process importance at death (foreground /
+     background / service). Likely foreground (Dylan was playing), but
+     unconfirmed. A code change could add this one JNI call (describe
+     only — not implemented here).
+   - `getProcessStateSummary()` — requires the app to write a summary via
+     `ActivityManager.setProcessStateSummary()` (the app does not). A code
+     change could write a summary (e.g. current scene, pause state) at
+     each transition, so the exit record carries the app's state at death.
+   - `getTraceInputStream()` — null for native crashes (the tombstone is
+     the source). Not useful for our crash.
+4. **The engine does not log its own PID.** Verified: no PID logging in
+   the startup path (the `std::process::id()` uses in diskcache.rs:1881,
+   texdecode.rs:2140, vtxt.rs:570 are test-code temp-dir names). The
+   exit-info records DO include the PID, but the engine log does not — so
+   an exit-info record can only be matched to an engine log by timestamp,
+   not by PID. A code change could log the PID at startup (one line in
+   `main entry`). Describe only — not implemented here.
+5. **GPU profiling tools.** The `gpu:` lines read 0.0 on this phone
+   (timestamps don't work — perf.rs:861 notes they "read 0.0 on the Adreno
+   tiler"). The Adreno profiler (Snapdragon Profiler) needs a PC + USB —
+   not available to Dylan. The bug-report logcat is the only practical
+   GPU-side diagnostic.
+
+---
+
+### 8.6 Updated hypothesis ranking
+
+| Hypothesis | Before (§4) | Now | Change |
+|---|---|---|---|
+| H1 — GPU hang → watchdog reset | SUSPECTED (strongest) | SUSPECTED (strongest) | UNCHANGED by the PR (the PR is about the cleanup panic, not the loss). The first-event findings neither confirm nor rule it out: the per-frame GPU work while paused is minimal (cluster buffer only), which slightly weakens the "UI work hangs the GPU" variant — but the 3D scene is still rendering (898 objects, 13–18 fps) and the hang could be in the 3D passes, not the UI work. The silence in the engine log (§8.5.5) is consistent with a driver-side reset. Still the strongest suspect. |
+| H2 — GPU memory exhaustion / fragmentation | SUSPECTED | SUSPECTED | UNCHANGED. Still weakened by DEVICE_LOST vs OOM. The PR doesn't affect it. |
+| H3 — Ruffle HUD left in a bad state | SUSPECTED (weak) | **RULED OUT** | UPGRADED: the stop path is clean (§8.5.4) — no unsubmitted command buffer, no dangling bind group, no destroyed texture. The mechanism H3 proposed is contradicted by the code. T5 is now lower priority (it would confirm the ruling-out empirically). |
+| H4 — Cluster buffer size | RULED OUT | RULED OUT | UNCHANGED. Reinforced: the buffer is re-created every frame (§8.5.1) and is still small (0–13 KB). |
+| H5 — Render stall | RULED OUT | RULED OUT | UNCHANGED (55× variance). |
+| H6 — Pause-menu code change | RULED OUT | RULED OUT | UNCHANGED (byte-identical). |
+| H7 — wgpu validation error | RULED OUT | RULED OUT | UNCHANGED (0 `wgpu error:` lines). |
+| H8 — Autosave on pause | RULED OUT | RULED OUT | UNCHANGED. |
+| H9 — New render target / surface / camera | RULED OUT | RULED OUT | UNCHANGED. Reinforced by §8.5.3 (no reconfigure/resize). |
+| H10 — Thermal throttling → false hang | SUSPECTED (weak) | SUSPECTED (weak) | UNCHANGED. |
+| H11 — Immersive mode | RULED OUT | RULED OUT | UNCHANGED. Reinforced by the code (§8.5.3): immersive mode makes only Android Window/View API calls, never touches the surface or GPU. |
+
+**New CONFIRMED mechanism (not a device-loss hypothesis — a panic #2
+mechanism):** the `presented = true` flag suppressing cleanup on a failed
+present (§8.2.4). `Queue::present` sets `presented = true` BEFORE the inner
+present; on a failed present (device lost), the API texture's Drop does
+nothing, so `acquired_texture` is never released. This explains why the
+#8243 fix does not save us. It belongs in the cascade analysis (§3), not
+in the device-loss hypotheses — it explains panic #2, not the loss.
+
+**The cause of the device loss is STILL NOT identified.** H1 remains the
+strongest suspect, but it is SUSPECTED, not CONFIRMED — the hanging
+submission is still unidentified, and the per-frame GPU work while paused
+is minimal. The most informative next evidence is GPU-side: the Adreno
+driver messages in logcat (via a bug report from Dylan, §8.5.6 item 2)
+and the T1 run (inventory in the exterior — if it crashes too, the trigger
+is the state; if it survives, the trigger is pause-specific). T3
+(instrument the pause window) would identify WHAT hangs, if anything
+spikes in CPU timing before the loss.
+
+---
+
+### 8.7 What I did NOT investigate, and why
+
+1. **The Bevy ECS table drop order** (which component drops first during
+   teardown — determines whether the Surface drops before the texture in
+   sub-case B, §8.2.4). I could not determine this from the logs or the
+   code without running the app. It does not change the verdict: the PR
+   #10230 fix handles both sub-cases, and our logs prove the Surface
+   dropped first (panic #2 fired).
+2. **Whether our crash is sub-case A (present called, failed) or sub-case B
+   (present skipped).** The logs do not distinguish them (Bevy's present
+   ignores failures and logs nothing either way). Both lead to panic #2;
+   the PR fixes both. A T3-style instrumentation build could log whether
+   the final frame's present was called — but it would not change the fix.
+3. **The Adreno driver's hang-detection timeout value.** Proprietary, not
+   in the public documentation I could access. H1's "watchdog timescale"
+   claim rests on the 2.5–3.8 s delay matching typical watchdog timeouts,
+   not on a documented Adreno value. The logcat driver messages (§8.5.6)
+   would confirm or deny a hang directly.
+4. **The GPU-side evidence (logcat driver messages, tombstone).** These
+   need the phone — a bug report from Dylan (§8.5.6). I listed how to get
+   them; I cannot retrieve them from here.
+5. **Whether a newer wgpu version (with the fix) is compatible with Bevy
+   0.20.1.** An upgrade decision for the parent, not this investigation.
+   Bevy 0.20.1 pins wgpu 30.0.2; adopting the fix would mean upgrading
+   Bevy or patching the dependency. Out of scope for a read-only
+   investigation — and the fix does not address the device loss, so it is
+   not the priority.
+6. **The v0.4.29 11.3 s render stall's cause.** Still ruled out as THE
+   cause (H5) and still not chased (see §6 item 4).
+7. **A fix.** Deliberately not proposed — same rule as §6 item 8. The
+   cause of the device loss is not identified, and Dylan's rule is to
+   identify the cause before implementing a fix. The PR #10230 fix is
+   documented here as upstream evidence, not proposed as our fix — it
+   addresses the cleanup panic, not the device loss, and adopting it is
+   an upgrade decision for the parent.
+
+---
+
+## 9. Summary for the parent (follow-up)
+
+- **PR #10230 verdict: the fix is ABSENT from our pinned wgpu-hal-30.0.2.**
+  The pre-fix `.expect(...)` code is present verbatim at the exact line our
+  logs cite (native.rs:400). `destroy_swapchain_semaphores` does not exist
+  in the pinned source. The fix is on wgpu trunk under `## Unreleased` —
+  it has not been released in any version, including v30.0.2 (published
+  2026-11-12, two months after the PR merged). A version-number check
+  would have been wrong; the source is the authority.
+- **The PR fixes ONLY panic #2 (the cleanup panic).** It does not address
+  the device loss, panic #1 (cluster buffer on a dead device), or (with
+  certainty) panic #3 / the SIGABRT. With the PR applied, our crash would
+  change signature but not disappear. The device loss — the actual crash —
+  is unchanged.
+- **The full panic #2 mechanism is now source-verified, including a new
+  wrinkle:** `Queue::present` sets `presented = true` BEFORE the inner
+  present, so a failed present suppresses the API texture's Drop cleanup
+  (`texture_release()` is never called). That is why the #8243 fix (which
+  IS in our pinned source) does not save us. The core `acquired_texture`
+  stays `Some`, the semaphore Arc stays at refcount 2, and the Surface
+  drop panics.
+- **The first-event investigation found NO per-frame resource-creation
+  storm while pause is open.** The UI buffers are created once and
+  rewritten; the font atlases are one-time (frames 1–2); the Ruffle stop
+  path is clean (no dangling state — H3 is now RULED OUT); the surface is
+  not touched; immersive mode makes only Android Window/View calls. The
+  ONLY per-frame GPU buffer creation is the cluster buffer (≤13 KB,
+  re-created every frame because `prepare_clusters_for_cpu_clustering`
+  builds a fresh `ViewClusterBindings` per frame) — and it runs identically
+  in the surviving inn runs, so it cannot be the trigger.
+- **The device loss arrives with NO prior warning in the engine log**
+  (verified in all three crash logs). The distinguishing evidence is
+  GPU-side: the Adreno driver messages in logcat, retrievable via an
+  on-phone bug report (Settings → Developer options → Bug report) — the
+  only route available to Dylan without a PC.
+- **H1 (GPU hang → watchdog reset) remains the strongest suspect, still
+  SUSPECTED, not CONFIRMED.** The cause of the device loss is still not
+  identified. The most informative next evidence is the bug-report logcat
+  (driver messages) and the T1 run (inventory in the exterior).
