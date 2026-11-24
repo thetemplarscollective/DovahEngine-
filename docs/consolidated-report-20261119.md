@@ -6083,3 +6083,41 @@ neck seam) + sconce/horn investigation is v0.4.30
 work, starting after v0.4.29 ships: the box's
 memory is the constraint, and investigation renders
 would compete with the build.
+
+## §81 — v0.4.29 DELIVERED (2026-11-23 ~22:21 EST)
+
+**v0.4.29** (522,410,657 B, sha256
+329a865efaf027b98d2c9d295e50131aa03af1dc1184868a3c1ef30db774326f,
+code 16778269, commit 2490fe5, Drive
+1SFQfUksVCaGNpFQC8wSqYBUTymg9VjOT):
+https://drive.google.com/file/d/1SFQfUksVCaGNpFQC8wSqYBUTymg9VjOT/view?usp=drivesdk
+Contents: the P1 revision ONLY (§79 — fire-frame texture eviction on
+first visits). No face/sconce/horn fixes — those are v0.4.30 work (§80).
+
+**Build saga (2.5 hours, three attempts):** attempt 1 OOM-killed after
+~14 min (VM memory exhaustion, rustc SIGKILLed compiling dovah-app lib;
+the VerseQuest v0.4.25 build overlapped). Retry killed ~5 min in by a
+runtime restart (stale .build-lock removed). Two memory watches (45 min
++ 2.5 h, threshold ≥4 GB free) NEVER saw the threshold — MemAvailable
+hovered 370 MB–1.1 GB for 2+ hours (nightly video render ffmpeg visible
+at 21:02; memory never recovered after it finished). A second runtime
+restart freed memory to ~2.0 GB; attempt 3 with CARGO_BUILD_JOBS=1
+succeeded in 5.3 min (deps cached; the dovah-app lib compile + link fit
+in ~2 GB serialised). Lesson: default cargo parallelism OOMs this box
+when other jobs share it; -j 1 is the safe form for the final-crate
+compile. The standard profile was NOT changed (no debug=0).
+
+**Verification — ALL JARVIS-RUN:** aapt badging 0.4.29 / code 16778269 /
+com.dovahengine.inntest; apksigner v2 true + v3 true; xmltree
+isGame=true + appCategory=0; post-build lockfile sha256 == pre-build
+21db64ab… (byte-identical); .so strings "fire-frame eviction" ×3 (the
+three log variants) + "evict_in_set" ×20; Law B shader comments present
+×2 in the .so (both .wesl comment lines embedded with the shader source
+— the "count 1" in the pre-build plan was wrong; the substance, the
+vendored Law B shader in the build, is confirmed).
+
+**Phone gates:** "gpu drained:" must read DRAINED for images on a
+first-visit transition; the fire-frame log line should show ~0 ready
+remaining; no re-decode storm; Sven's exit repeated. Faces already
+verified lit on v0.4.28 (§80) — no need to re-verify; the mouth flap +
+neck seam are still present in this build (v0.4.30).
