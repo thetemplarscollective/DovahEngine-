@@ -8221,3 +8221,117 @@ additional inn or Trader visits.
 Inventory-first, pause-second, with the inventory result recorded
 independently — unchanged. No code changes, no new build. T1
 remains authorized as a diagnostic test.
+
+## §107. T1 result — the INVENTORY reproduces the crash, no pause press; four GPU-fence timeouts (2026-11-24 ~17:15 EST)
+
+Dylan ran T1 (v0.4.30, the original baseline route, corrected §106)
+and gave the complete Samsung Android bug report to GPT. GPT's
+findings: `~/workspace/user/files/dovahengine_T1_bugreport_findings_20261124_37_bmmd.md`.
+The standalone T1 startup log has NOT been sent yet — the engine
+evidence for this run is the engine stdout/stderr captured in the
+bug report's dumpstate.txt, as quoted by GPT. The bug-report ZIP
+itself is not in Jarvis's possession.
+
+### The T1 timeline (EST, 2026-11-24)
+
+| Time | Event |
+|---|---|
+| 16:54:18.918 | `inventory opened` ([+210.989s]) |
+| 16:54:19.225 | `press: bag #1 -> inventory opened` |
+| 16:54:22.951 | DovahEngine render TID 6311: `Fence: waitForever: Throttling EGL Production: fence 281 didn't signal in 3000 ms` (4s after the inventory opened) |
+| 16:54:23.468–23.970 | Three more unsignaled 3000-ms fences within ~1s: window-manager fence 1084, SurfaceFlinger `RE Completion` fence 110, SystemUI acquire fence 686 |
+| 16:54:30.977 | Engine render-phase max 10,990.7 ms (~11s stall) |
+| 16:54:35.997 | Engine reports the subsequent window running 30.9 fps (rendering RESUMED) |
+| 16:54:41.782 | Engine RSS 884 MB, run peak 2246 MB, swap 1599 MB |
+| 16:54:41.786 | `Adreno-GSL`: `panel.gpuSnapshotPath is not set. not generating user snapshot` |
+| 16:54:41.787 | `wgpu device lost: Unknown — Device is lost` (23s after the inventory opened, ~19s after the first fence timeout) |
+| 16:54:41.809 | The same mapped-range panic as the previous crashes |
+| 16:54:42.228 | `thread caused non-unwinding panic. aborting.` + `Fatal signal 6 (SIGABRT)` |
+| 16:54:42.578 | Tombstone_30, PID 6118, TID 6311, SIGABRT, process uptime 236s |
+
+**No pause-menu press was recorded at any point.** No inventory
+close event was found — the crash happened while the inventory was
+still open, so the pause-second step of the T1 procedure did not
+occur in this run. The inventory result stands on its own (as the
+procedure required): the inventory crashed, 23s after opening.
+
+### The T1 verdict
+
+**The inventory reproduces the crash without any pause press.**
+The trigger is NOT pause-specific. The 339-row quest list is NOT
+necessary for the device loss. Per the §106 correction, one T1
+outcome does not conclusively exonerate the quest list — it
+shifts the weight: the pause-specific quest-list hypothesis is
+much weaker, and the shared menu/UI-state / render-pass
+interaction is more likely. The common factor is now: opening a
+menu in the exterior, late in a run.
+
+**The four GPU-fence timeouts are the strongest evidence yet for
+the shared graphics synchronization / GPU-hang hypothesis (H1).**
+Four graphics clients (DovahEngine, window manager,
+SurfaceFlinger, SystemUI) all logged unsignaled 3000-ms fences
+within ~1s, starting 4s after the inventory opened. That is
+system-wide GPU synchronization disturbance, not an app-local
+failure. But: the Adreno log explicitly says NO user GPU snapshot
+was generated, so **a watchdog reset is NOT confirmed** — H1
+remains SUSPECTED (strongest), now with much stronger evidence.
+
+**The sequence matters.** The first fence timeout (4s after open)
+is NOT the device loss (23s after open) — there is a ~19s gap with
+resumed rendering in between (30.9 fps at 17s after open). The
+fence timeout is an early warning, not the loss itself. The ~11s
+render-phase stall (10,990.7 ms, similar to the v0.4.29 11,338.3
+ms stall) is real and recurring — and rendering resumed after it,
+so the stall itself is not the device loss. The stall and the
+fence timeouts are both consistent with the app's CPU waiting on
+unsignaled GPU work, or with a GPU hang — the engine log cannot
+distinguish them (Church's task).
+
+**The tombstone confirms the same downstream path.** Tombstone_30's
+frames are byte-identical at the same `libdovah_app.so` offsets as
+tombstones 28 and 29 (the prior v0.4.30 crashes) — the same
+mapped-buffer → live-swapchain-semaphore → destructor abort
+cascade. Fixing that downstream path would not fix the initiating
+device loss.
+
+**Run peak RSS 2246 MB is the highest yet** (baselines 1667/2089/
+1852; v0.4.29 1859). Sampled RSS at the loss: 884 MB. The peak is
+noted, not claimed as a cause — low sampled RSS does not exclude
+GPU pressure, and the peak does not establish it either.
+
+**Inventory uses a second view.** GPT notes the inventory appears
+to use a second view (`cluster diag: 2 views`) whereas pause logged
+one — the two paths are NOT identical. The shared trigger is in
+what they have in common, not in the view count. Church's task
+includes finding and explaining the second view.
+
+### Death tally: 22
+
+The T1 inventory crash is death #22 — the fourth panic/wgpu death,
+tombstone-confirmed (SIGABRT, tombstone_30). The exit-info record
+for this crash is not yet in hand (it will be in the next launch's
+log head); the tombstone is the confirmation.
+
+### Church's next investigation (dispatched 2026-11-24 ~17:16 EST)
+
+Read-only, no fix: investigate the FIRST fence timeout
+(16:54:22.951, render TID 6311, fence 281) and the graphics
+submissions preceding it; compare inventory vs pause shared code
+paths (menu-open state, text/atlas uploads, Ruffle HUD suspension,
+render/UI graph, buffer uploads and barriers) and the second-view
+difference; distinguish upstream GPU completion/synchronization
+failure from application CPU waiting on unsignaled GPU work; analyse
+the 19-second gap; update the hypothesis ranking; name the smallest
+next discriminating test. Deliverable: §11 of the handoff doc.
+
+### The smallest next diagnostic step (Jarvis, pending Church)
+
+The smallest step that discriminates scene vs session WITHOUT a
+new spawn path: open the inventory in the exterior EARLY (right
+after the first exterior build, step 2 of the route), close it,
+continue the route, and open it again at the end if it survived.
+If it crashes early, the trigger is the scene + a menu (not the
+cumulative session). If it survives early but crashes late, the
+trigger is the cumulative session. One phone run, no code change.
+Church's findings may refine or replace this — his smallest-step
+recommendation (§11) is the one to follow.
