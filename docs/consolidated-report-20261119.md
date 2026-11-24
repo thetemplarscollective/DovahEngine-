@@ -5816,3 +5816,114 @@ P2 answer); copy the log before relaunching; bug
 report after any crash. This run's exit-info block
 may still carry pmag's record (death #16's killer)
 if it survives in the 5-record window.
+
+## §78 — v0.4.28 RUN #1 (ktr4) ANALYSED (2026-11-23 ~19:40 EST)
+
+**Log:** `gameplay/dovahengine-startup-v0428-ktr4-20261123.log`
+(1,319 lines, 170,789 B). Build commit 74af54e =
+v0.4.28. Config confirmed (4096 MB / aniso 4 /
+persistent on / 8192 MB / no_shadows off). **COLD
+disk cache:** 4 entries / 34 MB at startup (vs
+pmag's 493 / 3,999 MB) — Dylan cleared it or
+reinstalled; inn 0/256 hits, BCn decode 63,136 ms;
+exterior 0/197 hits, BCn decode 76,819 ms. Build
+times are NOT comparable to pmag's warm run. Route:
+inn (build done +53.918 s) → exterior (5,-11)
+(build done +203.453 s = **74.4 s door-to-playable**,
+cold) → Trader (build done +234.447 s, 9.2 s) →
+exterior (5,-12) via ground-floor door 0x000133e9
+(worker 227 ms; terrain done +300.641 s, water
++303.545 s) → **log ends +304.928 s at "finish
+start", mid-build, no shutdown line, no PANIC, no
+error.** ktr4's own end is AMBIGUOUS (death vs user
+close vs mid-run copy — the next run's exit-info
+decides; sys avail dipped to 660 MB during the
+(5,-12) bakes, then recovered to 1,508 MB).
+**No dialogue opened** — the face verdict is still
+owed. **Display STILL 60 Hz max** (15 modes, top 60
+Hz) — power saving / Motion smoothness still gating.
+
+**P2 PROBE — DECISIVE YES:** `gpu: adapter_features
+bc=true astc=true etc2=true | device_features bc=true
+astc=true etc2=true` (+1.985 s). The Adreno 830 +
+Samsung driver expose BC, and Bevy enabled it. The
+native-BC path (~4 GB → ~1.2–1.8 GB, zero loss) is
+viable. The production texture-path change still
+needs Dylan's separate approval per his research-
+order rule — the probe was the gate, not the
+go-ahead.
+
+**A1 GATE — NOT DRAINED (images) at ALL THREE
+transitions:** +129.241 s (images 290/30 meshes 5/5
+materials 1/1), +226.587 s (294/30), +254.382 s
+(212/30). **B2 works for meshes/materials (5/5, 1/1
+— the SpawnProgress drop drains those) but NOT for
+textures: the TextureCache holds the old scene's
+images through every build.** B3 evicted **0** at
+every transition ("boundary eviction (Loading
+entry): 0 evicted, 0 MB freed; 256 ready, 1872 MB
+remaining (budget 4096 MB)") — the budget gate
+makes it a no-op at 4 GiB, exactly as D2 predicted
+(the unconditional logging works). B4 evicted
+nothing — all three destinations were first visits
+this run (no recorded sets), so it skipped silently.
+**The during-build GPU texture peak is UNCHANGED
+from v0.4.27** (images ~479–490 mid-build: old
+scene's 256 + new scene's ~190). Per Cortana's gate,
+the design needs revision before B4's benefit can be
+claimed. Revision direction: on first visits (no
+recorded destination set), evict the current scene's
+recorded set at the fire frame — the disk cache makes
+re-reads cheap when warm; B4's selective path stays
+for re-visits. **Peak RSS 1,663 MB (from the inn's
+first load — never exceeded at any transition; pmag
+peaked at 2,035 MB) — but the peak is confounded by
+the cold cache; do NOT claim B2 lowered it.**
+
+**DEATH #16's KILLER — CONFIRMED LMKD.** Exit-info
+[3]: LOW_MEMORY, rss 562,112 kB, ts 1795402306733
+(Sun 2026-11-22 21:51:46 EST) — pmag, ~2 s after its
+log ends (+106.9 s). [2] USER_REQUESTED rss 0, ts
+21:51:54 — bx1c removed from Recents ~7 s later.
+[4] USER_REQUESTED rss 3,922,020 kB, ts 21:49:16 —
+the run before pmag (matches pmag's [0]).
+**Two NEW Samsung AL_Kills since:** [1] OTHER (13),
+rss 82,808 kB, ts Mon 2026-11-23 06:36:25 EST;
+[0] OTHER (13), rss 0 kB, ts Mon 2026-11-23
+19:34:16 EST ("AL_Kill : over 1 slots" both).
+**NOT counted as deaths** — no evidence Dylan was
+playing either; the 83 MB RSS on [1] looks like a
+background/idle kill, and [0]'s rss 0 means the
+process had no memory attributed. Asked Dylan
+whether he was playing just before ktr4 (the 19:34
+kill is 6 min before this launch).
+
+**P1 instrumentation verdicts:** A2 WORKS (Dressing
+heartbeat names the land cell: "land 6/9 grid
+(6,-13)" … "land done" — the stale name is dead).
+A3 WORKS (9 per-bake lines for (5,-11): load
+1.5–3.3 s + blend 0.9–2.1 s each, ~31.5 s total;
+(5,-12) blends mostly 0 us = bake cache hits from
+the (5,-11) build, but loads still 1.2–4.0 s — the
+per-bake hash re-read). A4 WORKS (worker load 115 /
+227 / 570 ms; handoff 34 ms). A5 WORKS (retained
+line at (5,-12): tex_cache 11 entries 56 MB decoded
+— note: the retained tex_cache count is the
+*per-scene* set, not the global cache). A6 handoff
+latency logged. **A7 DOES NOT WORK — no `gfx`
+segment on any transition line; the JNI
+Debug.MemoryInfo read failed silently on this phone
+(as Cortana flagged might happen).** "despawn
+executed" fires at every transition (the `sampled`
+fix works). Second eviction fires as before (196 at
+the exterior Finish, 377 cumulative at the Trader).
+
+**FPS (ktr4, cold + hot phone):** inn steady
+~15–16 (windows 2–13); exterior (5,-11) volatile
+9–17 (15.0, 9.2, 13.3, 17.1, 11.5); Trader 6–10
+(5.9, 8.7, 8.8, 10.4). Same thrash pattern — P5
+holds. Thermal: **104.6 C at +1.806 s** (the phone
+was hot BEFORE the game did any work); CPU
+throttled to 1363–1785 MHz for much of the run (vs
+2745 MHz bursts). No PANIC, no errors. Worker
+times stay fast (index-reuse fix holds).
