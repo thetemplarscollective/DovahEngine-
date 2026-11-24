@@ -8935,3 +8935,111 @@ if it survives again, the inventory crash is intermittent.
   the next launch's log head.
 
 ### Death tally: 23 (PANIC/WGPU now 5: 4 pause + 1 inventory).
+
+## §115. Death #23 — kernel GPU timeout CONFIRMED by the Adreno driver (2026-11-24 ~18:19 EST)
+
+Dylan sent GPT's analysis of the death #23 bug report
+(`dovahengine_death23_kernel_gpu_timeout_findings_20261124_43_1oh1.md`;
+bug-report ZIP `bugreport-pa3quew-CP2A.260605.016-2026-11-24-18-09-03.zip`,
+349.2 MB dumpstate.txt, tombstone_31). Jarvis verified the
+timeline correlation against the T1-repeat log (below). This is
+the first DIRECT driver-level confirmation of a GPU timeout.
+
+### The confirmed sequence (EST, 2026-11-24)
+
+| Time | Event |
+|---|---|
+| 18:08:38.526 | Inventory closes cleanly |
+| 18:08:38.538 | Bevy nonfatal ECS error: `Entity despawned: The entity with ID 1116v3 is invalid; its index now has generation 4.` (logcat only — see below) |
+| 18:08:39.865 | Pause opens |
+| 18:08:42.279 / 18:08:47.316 | No long CPU render-phase maximum (127.2 / 148.8 ms) |
+| ~18:08:49.607 | Display pipeline waits on DovahEngine GPU fence (kernel: `kgsl-3d0_37-hengine.inntest` unsignaled, `plane130 999ms timeout`) |
+| ~18:08:49.611 | Second display-plane fence warning (`plane134 2ms timeout`, same KGSL timeline) |
+| ~18:08:50.589 | **GPU timeout in DovahEngine Vulkan context** (kernel: `adreno-gen8-gmu: gpu timeout ctx 37 ts 22637`, `kgsl: Fault id:2`, PID 14913, `ctx_type VK`) |
+| 18:08:50.645 | WGPU device-lost callback (56 ms after the timeout) |
+| 18:08:50.672–51.203 | The three-panic cascade |
+| 18:08:51.681 | Tombstone_31: SIGABRT, PID 14913, TID 15208, uptime 282 s |
+
+**Timeline correlation (Jarvis-verified):** pause open −
+inventory close = 1.339 s (GPT) vs 1.338 s (engine log). Device
+loss − pause open = 10.780 s (GPT) vs 10.780 s (engine log).
+Engine clock zero ≈18:04:10.7 EST; tombstone uptime 282 s puts
+process start ≈18:04:09.7 — the two clocks agree within ~1 s.
+
+**The kernel evidence (raw):**
+```
+[354373.890549] [drm:sde_fence_dump:846] [sde error] fence drv name:kgsl-timeline timeline name:kgsl-3d0_37-hengine.inntest(149 ... timeline:22635 queued:22648 retired:22636 signaled:0x0 status:0
+[354373.890578] [drm:sde_plane_wait_input_fence:715] [sde error] plane130 999ms timeout ...
+[354374.872894] adreno-gen8-gmu 3d37000.qcom,gmu: gpu timeout ctx 37 ts 22637
+[354374.872923] kgsl kgsl-3d0: Fault id:2 and GX is ON
+[354374.872930] kgsl kgsl-3d0: hengine.inntest[14913]: ctx 37 ctx_type VK ts 22637 policy 2
+[354374.872934] kgsl kgsl-3d0: hengine.inntest[14913]: cmdline: com.dovahengine.inntest
+```
+At the fence dump, retired (22636) trails queued (22648) by 12
+timestamps; the watchdog calls out ts 22637 (the next timestamp
+after retired). The fence sequence 0x5871 = 22,641, also beyond
+retired. The display fence (SDE plane130) waited 999 ms on our
+GPU work; the GMU watchdog fired ~982 ms later; the device loss
+followed 56 ms after the timeout.
+
+### What this establishes
+
+**H1 SPLITS — the GPU timeout is CONFIRMED for death #23:**
+(a) "A GPU timeout occurred" — **CONFIRMED** (direct Adreno
+driver evidence: `gpu timeout ctx 37 ts 22637`). This closes the
+question of whether GPU-side fault detection occurred in death
+#23. (b) "The timeout was caused by a GPU hang" — still
+SUSPECTED, mechanism unidentified: `ctx 37 ts 22637` is a
+Qualcomm timeline/context reference, not a decoded Bevy pass or
+wgpu command; `Fault id:2` is not evidence of a memory allocation
+error or a specific shader bug. The initiating GPU submission or
+synchronization dependency remains UNIDENTIFIED. (c) "A watchdog
+reset followed" — **UNPROVEN**: kernel logs say `Suspended GMU`
+after the fault, but that is not enough to claim a particular
+driver recovery/reset sequence.
+
+**The stall/loss separation is CONFIRMED from the driver side.**
+The CPU render-phase maxima were 127.2 / 148.8 ms while the
+display driver observed a 999-ms fence wait and the GPU later
+timed out. CPU render-phase timings do not measure GPU execution
+or display-fence waits reliably. The GPU can stall and time out
+with NO multi-second CPU render stall — exactly what §114 found
+from the engine log (loss with no preceding stall).
+
+**The downstream cascade is unchanged.** Tombstone_31 has the same
+initial native library stack offsets as tombstone_30 (death #22)
+and tombstone_29. The upstream wgpu cleanup fix (PR #10230) is
+not the initiating GPU-timeout fix.
+
+**The session hypothesis is still unresolved** (GPT agrees with
+§114): 7 transitions (inventory survived, pause crashed) vs 9
+transitions (inventory crashed) are not controlled proof of a
+7-vs-9 threshold.
+
+### The ECS warning check — BLOCKED on logcat
+
+GPT flagged a nonfatal Bevy ECS error at inventory close
+(`Entity despawned: ... ID 1116v3 is invalid; its index now has
+generation 4`), ~12 s before the device loss, and asked whether
+it happens on successful inventory closes. **Jarvis checked:**
+the warning does NOT appear in the standalone T1-repeat log (the
+line after `inventory closed` is the perf ruffle line) — Bevy's
+log-crate output goes to Android logcat, NOT to the startup log
+file. We have NO logcat for T1b or T2 (no bug reports were taken
+— they didn't crash). **The correlation cannot be checked from
+existing data.** It remains an open question, and per GPT's
+instruction it must NOT be labelled the cause without evidence.
+
+### Next step (GPT's recommendation + the standing proposal)
+
+GPT: incorporate kernel lines 17392–17461 into the investigation
+as confirmed direct Adreno timeout evidence; correlate the
+pause-open → display fence → GPU timeout → device loss sequence
+with render-world state, async work, and the 1,151-eviction
+session history; determine what type of GPU submission/dependency
+may be pending at ctx 37, ts 22637; identify a discriminating
+diagnostic or capture method. Do NOT claim the numeric context and
+timestamp uniquely identify a Bevy pass. Preserve P1 behavior;
+abstain from speculative fixes until a controlled test ties one
+mechanism to this timeout. The Trader-leg repeat (§114) remains
+the standing proposed phone test.

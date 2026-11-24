@@ -2228,3 +2228,60 @@ hang) must account for losses that arrive with no preceding stall.
 The pause menu is the most reliable trigger (4/4); the quest list
 as a contributing factor is neither confirmed nor ruled out.
 Death tally: 23.
+
+## 16. Death #23 — kernel GPU timeout CONFIRMED by the Adreno driver (2026-11-24 ~18:19 EST)
+
+GPT's analysis of the death #23 bug report (349.2 MB dumpstate,
+tombstone_31) confirms a **kernel GPU timeout** — the first
+DIRECT driver-level evidence. Jarvis verified the timeline
+correlation against the T1-repeat log (pause−inventory 1.339 s
+vs 1.338 s; loss−pause 10.780 s vs 10.780 s; clocks agree within
+~1 s).
+
+**The sequence:** pause opens 18:08:39.865 → display pipeline
+waits on our GPU fence ~18:08:49.607 (`plane130 999ms timeout`,
+KGSL timeline `kgsl-3d0_37-hengine.inntest`) → **GPU timeout
+~18:08:50.589** (`adreno-gen8-gmu: gpu timeout ctx 37 ts 22637`,
+`kgsl: Fault id:2`, PID 14913, `ctx_type VK`) → device loss
+18:08:50.645 (56 ms later) → the same 3-panic cascade →
+tombstone_31 (SIGABRT, PID 14913, TID 15208, uptime 282 s; same
+initial stack offsets as tombstone_30/29). At the fence dump,
+retired (22636) trails queued (22648) by 12; the watchdog calls
+out ts 22637.
+
+**H1 SPLITS.** (a) "A GPU timeout occurred" — **CONFIRMED** for
+death #23 (direct Adreno driver evidence). (b) "The timeout was
+caused by a GPU hang" — still SUSPECTED, mechanism unidentified
+(`ctx 37 ts 22637` is a Qualcomm reference, not a decoded Bevy
+pass; `Fault id:2` is not evidence of a memory error or a shader
+bug). The initiating submission remains UNIDENTIFIED. (c) "A
+watchdog reset followed" — **UNPROVEN** (`Suspended GMU` is not
+enough to claim a recovery sequence).
+
+**The stall/loss separation is CONFIRMED from the driver side.**
+CPU render maxes were 127.2 / 148.8 ms while the display driver
+observed a 999-ms fence wait and the GPU timed out. CPU
+render-phase timings do not measure GPU execution or display-fence
+waits reliably. The GPU can stall and time out with NO
+multi-second CPU render stall.
+
+**The ECS warning check is BLOCKED.** The nonfatal Bevy error at
+inventory close (`Entity despawned: ... ID 1116v3 is invalid`)
+appears in logcat (bug report) but NOT in the standalone startup
+log — Bevy's log-crate output goes to logcat, not the startup log
+file. We have no logcat for T1b/T2 (no bug reports — they didn't
+crash), so the correlation cannot be checked from existing data.
+It must NOT be labelled the cause without evidence.
+
+**The session hypothesis is still unresolved** (GPT agrees):
+7 vs 9 transitions are not controlled proof of a threshold.
+
+**Next step:** correlate the pause-open → display fence → GPU
+timeout → device loss sequence with render-world state, async
+work, and the 1,151-eviction session history; determine what type
+of GPU submission/dependency may be pending at ctx 37, ts 22637;
+identify a discriminating diagnostic or capture method. Do NOT
+claim the numeric context/timestamp uniquely identifies a Bevy
+pass. Preserve P1; abstain from speculative fixes until a
+controlled test ties one mechanism to this timeout. The
+Trader-leg repeat (§114) remains the standing proposed phone test.
