@@ -2614,6 +2614,61 @@ fn door_transition_target_line(door_ref: u32, target: &SceneTarget, spawn: &Spaw
     )
 }
 
+/// P1 revision: the outcome of the fire-frame texture
+/// eviction, for the log line.
+enum FireFrameEviction {
+    /// First visit — the current scene's recorded set was
+    /// evicted (entries, bytes freed).
+    Evicted { entries: u64, bytes: u64 },
+    /// Re-visit — the destination has a recorded set, so the
+    /// fire frame evicts nothing; B4 keeps the overlap at
+    /// load receipt.
+    SkippedRevisit,
+    /// The current scene has no recorded set (defensive —
+    /// every build snapshots at Finish); nothing to evict.
+    SkippedNoCurrentSet,
+}
+
+/// P1 revision (v0.4.28 ktr4 — the A1 gate failed: images
+/// NOT DRAINED at all three transitions because the
+/// TextureCache held the old scene's images through every
+/// build). On a FIRST visit — the destination has no
+/// recorded texture set, so B4's selective path cannot run
+/// — evict the CURRENT scene's recorded set at the fire
+/// frame, so the old scene's images drain during the worker
+/// load like the meshes/materials do (B2). On a RE-VISIT
+/// the destination has a set: evict nothing here, B4 keeps
+/// the overlap at receipt. An UNKNOWN destination
+/// (`dest_form_id` None — form_id 0, or an exterior grid
+/// missing from the index) is treated as a first visit:
+/// the cost of evicting on a re-visit is re-reads from the
+/// persistent disk cache (cheap — every evicted texture was
+/// decoded during the old scene's build, so it is already
+/// on disk), while the cost of NOT evicting on a first
+/// visit is the unchanged peak this revision eliminates.
+/// Ready-only (via `evict_in_set`). The ~30 baseline images
+/// (loading screen / touch UI / HUD) never pass through the
+/// TextureCache — they load via AssetServer / Ruffle — so
+/// no recorded set contains them and the eviction cannot
+/// touch them.
+fn fire_frame_texture_eviction(
+    cache: &mut crate::texdecode::TextureCache,
+    current_form_id: u32,
+    dest_form_id: Option<u32>,
+) -> FireFrameEviction {
+    // Re-visit: the destination's set exists — B4's path.
+    if let Some(dest) = dest_form_id {
+        if cache.scene_set(dest).is_some() {
+            return FireFrameEviction::SkippedRevisit;
+        }
+    }
+    let Some(current) = cache.scene_set(current_form_id).cloned() else {
+        return FireFrameEviction::SkippedNoCurrentSet;
+    };
+    let (entries, bytes) = cache.evict_in_set(&current);
+    FireFrameEviction::Evicted { entries, bytes }
+}
+
 /// USE a door, load the scene on the other side (M9, M15
 /// reworked 2026-11-20). Swinging load doors fire on the USE
 /// request: `door_use` sets `transition_requested` on the
@@ -2659,7 +2714,12 @@ fn door_transition(
     images: Option<Res<Assets<Image>>>,
     meshes: Option<Res<Assets<Mesh>>>,
     materials: Option<Res<Assets<StandardMaterial>>>,
-    tex_cache: Option<Res<crate::texdecode::TextureCache>>,
+    // P1 revision: ResMut (was Res) — the fire-frame texture
+    // eviction below needs the cache mutably. A TYPE change,
+    // not a new param (still at the 16-param cap); the
+    // `as_deref()` sample uses keep working (ResMut derefs to
+    // &TextureCache).
+    mut tex_cache: Option<ResMut<crate::texdecode::TextureCache>>,
 ) {
     let Some(cell) = cell else {
         return;
@@ -2786,6 +2846,60 @@ fn door_transition(
     // already param 1).
     commands.remove_resource::<scene::SpawnProgress>();
     crate::startup_log::log("transition phase: old progress dropped at fire");
+    // P1 revision (v0.4.28 ktr4 — the A1 gate failed): B2
+    // drains meshes/materials but NOT textures — the
+    // TextureCache held the old scene's images through every
+    // build (B3 is a budget-gated no-op at 4 GiB; B4 skips
+    // first visits). On a first visit, evict the CURRENT
+    // scene's recorded set HERE — at the fire frame, next to
+    // the B2 drop — so the images drain during the worker
+    // load. On a re-visit the destination has a set and this
+    // skips (B4 keeps the overlap at receipt). The
+    // destination form ID comes from the target directly
+    // (Interior) or the Tamriel grid index (Exterior);
+    // unknown → first visit (fail-open — re-reads from the
+    // disk cache are cheap, the peak is not). This site, not
+    // transition_cache_cleanup: both form IDs are already in
+    // scope here (current via CellData, destination via the
+    // target + the shared indexes), the eviction gets the
+    // maximum drain time, and no new system params or
+    // destination-carrying resource is needed.
+    if let Some(cache) = tex_cache.as_deref_mut() {
+        let dest_form_id = match &target {
+            SceneTarget::Interior { form_id, .. } => {
+                if *form_id == 0 {
+                    None
+                } else {
+                    Some(*form_id)
+                }
+            }
+            SceneTarget::Exterior { grid } => {
+                indexes.0.tamriel.as_ref().and_then(|t| t.get(*grid))
+            }
+        };
+        match fire_frame_texture_eviction(cache, cell.form_id, dest_form_id) {
+            FireFrameEviction::Evicted { entries, bytes } => {
+                let stats = cache.stats();
+                crate::startup_log::log(&format!(
+                    "texture cache: fire-frame eviction (first visit): {} entries, {} MB freed; {} ready, {} MB remaining",
+                    entries,
+                    bytes / (1024 * 1024),
+                    stats.ready,
+                    stats.bytes / (1024 * 1024)
+                ));
+            }
+            FireFrameEviction::SkippedRevisit => {
+                crate::startup_log::log(
+                    "texture cache: fire-frame eviction skipped (re-visit — B4 keeps the overlap at receipt)",
+                );
+            }
+            FireFrameEviction::SkippedNoCurrentSet => {
+                crate::startup_log::log(
+                    "texture cache: fire-frame eviction skipped (no recorded set for the current scene)",
+                );
+            }
+        }
+    }
     // Load the destination on a worker thread from the shared
     // parsed plugin (no ESM re-parse, no BSA re-index) and the
     // shared indexes (no per-transition index rebuild — death
@@ -3499,6 +3613,295 @@ mod tests {
         );
     }
 
+    /// P1 revision acceptance harness: a headless app
+    /// driven to InGame with a fake cell (form 0x1000)
+    /// carrying one load door to Interior 0x2000, a
+    /// TextureCache seeded with 5 Ready scene entries (real
+    /// Image handles — the cache is their ONLY holder) + a
+    /// recorded set for 0x1000, and 3 baseline Image assets
+    /// held outside the cache (the loading-screen / HUD
+    /// images the eviction must never touch). When
+    /// `record_destination_set` is true the destination's
+    /// set is also recorded (a re-visit — 2 of the scene
+    /// keys overlap). Returns the app, the baseline image
+    /// count (measured after InGame, before seeding — the
+    /// logo + whatever the app created), and the baseline
+    /// handles, which the caller must keep alive through the
+    /// assertions (dropping them would free the baseline
+    /// images and break the count).
+    fn fire_frame_test_app(
+        record_destination_set: bool,
+    ) -> (App, usize, Vec<bevy::prelude::Handle<Image>>) {
+        let (_tx, rx) = std::sync::mpsc::channel::<Result<LoadResult, String>>();
+        let mut app = App::new();
+        insert_shared_resources(&mut app);
+        let plugins = bevy::MinimalPlugins
+            .build()
+            .add(bevy::state::app::StatesPlugin)
+            .add(bevy::input::InputPlugin)
+            .add(bevy::asset::AssetPlugin::default());
+        let mut app = build_windowed_app(app, plugins, rx);
+        {
+            use bevy::asset::AssetApp;
+            app.init_asset::<bevy::mesh::Mesh>()
+                .init_asset::<bevy::pbr::StandardMaterial>()
+                .init_asset::<bevy::image::Image>();
+        }
+        // Minimal fake cell: one object with a missing NIF +
+        // one load door to Interior 0x2000, trigger at the
+        // origin.
+        let objects = vec![cell::PlacedObject {
+            ref_form_id: 0x1000,
+            base_form_id: 0x2000,
+            base_type: "STAT".to_string(),
+            base_edid: "FakeStat00".to_string(),
+            model_path: Some("Missing\\NoSuchModel.nif".to_string()),
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0],
+            scale: 1.0,
+            bounds: None,
+            light: None,
+            is_actor: false,
+            is_creature: false,
+            actor_models: Vec::new(),
+            xtel: None,
+        }];
+        app.insert_resource(cell::CellData {
+            edid: "FakeCell".to_string(),
+            form_id: 0x1000,
+            interior: true,
+            objects,
+            lands: Vec::new(),
+            waters: Vec::new(),
+            spawn: None,
+            doors: vec![cell::DoorTrigger {
+                ref_form_id: 0x3000,
+                trigger_pos: [0.0, 0.0, 0.0],
+                target: SceneTarget::Interior {
+                    form_id: 0x2000,
+                    edid: "FakeDest".to_string(),
+                },
+                spawn: SpawnPoint {
+                    position: [0.0, 0.0, 0.0],
+                    yaw: 0.0,
+                },
+            }],
+            skipped_markers: 0,
+            skipped_disabled: 0,
+            skipped_no_data: 0,
+            skipped_no_base: 0,
+            skipped_no_model: 0,
+            skipped_other_types: 0,
+            skipped_effects: 0,
+            lighting: None,
+        });
+        app.insert_resource(scene::RoomBounds {
+            min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
+            max: bevy::math::Vec3::new(10.0, 10.0, 10.0),
+            floor_y: 0.0,
+        });
+        app.insert_resource(assets::AssetProvider::new(std::path::Path::new(
+            "/nonexistent/dovah-fire-frame-test",
+        )));
+        app.insert_resource(scene::SpawnBudget(std::time::Duration::ZERO));
+        app.world_mut()
+            .resource_mut::<NextState<AppState>>()
+            .set(AppState::Spawning);
+        for _ in 0..30 {
+            app.update();
+            if *app
+                .world()
+                .resource::<bevy::prelude::State<AppState>>()
+                .get()
+                == AppState::InGame
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            *app.world()
+                .resource::<bevy::prelude::State<AppState>>()
+                .get(),
+            AppState::InGame,
+            "the build did not finish within 30 frames"
+        );
+        // door_transition needs the shared plugin + indexes
+        // (it returns early without them) and the save
+        // capture needs Inventory + GameSettings. The plugin
+        // is EMPTY — the worker's load fails gracefully
+        // (find_cell finds nothing) and poll_load shows the
+        // error; the test never waits for the load, only for
+        // the fire-frame eviction + the asset drain.
+        let empty_plugin = dovah_esm::Plugin::from_parts(
+            dovah_esm::Record {
+                record_type: *b"TES4",
+                flags: 0,
+                form_id: 0,
+                version: 44,
+                fields: Vec::new(),
+            },
+            Vec::new(),
+        );
+        let indexes = cell::PluginIndexes::build(&empty_plugin);
+        app.insert_resource(SharedPlugin(std::sync::Arc::new(empty_plugin)));
+        app.insert_resource(SharedIndexes(std::sync::Arc::new(indexes)));
+        app.insert_resource(inventory::Inventory::default());
+        app.insert_resource(pause::GameSettings::default());
+        // Settle ticks: the loading-screen logo's async load
+        // finishes, so the baseline count is stable.
+        for _ in 0..5 {
+            app.update();
+        }
+        // Baseline images (loading-screen / HUD stand-ins):
+        // held OUTSIDE the cache, handles returned to the
+        // caller so they stay alive through the assertions.
+        let mut baseline_handles = Vec::new();
+        {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            for _ in 0..3 {
+                baseline_handles.push(images.add(Image::default()));
+            }
+        }
+        let baseline = app.world().resource::<Assets<Image>>().len();
+        // The old scene's textures: 5 Ready entries whose
+        // handles the cache holds ALONE (the local handles
+        // are dropped right after seeding — exactly the
+        // fire-frame situation, where B2 + the despawn have
+        // released every other handle).
+        let mib = 1024 * 1024;
+        let mut cache = texdecode::TextureCache::new(4096 * mib);
+        let keys: Vec<texdecode::TextureKey> = (0..5)
+            .map(|i| texdecode::TextureKey::normal(&format!("textures\\bogus\\s{i}.dds")))
+            .collect();
+        {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            for key in &keys {
+                let handle = images.add(Image::default());
+                cache.mark_ready(key.clone(), handle, 100 * mib);
+            }
+        }
+        cache.snapshot_scene(0x1000);
+        if record_destination_set {
+            // The destination was visited earlier this run:
+            // its recorded set overlaps the current scene on
+            // 2 keys (shared textures). The set is a RECORD
+            // only — the destination's entries are not in the
+            // cache (the Finish second eviction removed them);
+            // the overlap keys' entries ARE in the cache as
+            // current-scene entries.
+            for key in keys.iter().take(2) {
+                let _ = cache.get(key);
+            }
+            cache.snapshot_scene(0x2000);
+        }
+        app.insert_resource(cache);
+        // Move the player onto the door trigger (feet at the
+        // origin) and clear the door state, so the next
+        // update fires on the proximity edge regardless of
+        // where the player spawned.
+        {
+            let mut query = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<Player>>();
+            let mut players = query.iter_mut(app.world_mut());
+            let mut transform = players
+                .next()
+                .expect("OnEnter(InGame) spawns exactly one player");
+            transform.translation =
+                bevy::math::Vec3::new(0.0, player::EYE_HEIGHT, 0.0);
+            assert!(players.next().is_none(), "exactly one player");
+        }
+        {
+            let mut door_state = app.world_mut().resource_mut::<DoorState>();
+            door_state.inside.clear();
+            door_state.grace_frames = 0;
+        }
+        (app, baseline, baseline_handles)
+    }
+
+    /// P1 revision acceptance (first visit): the fire-frame
+    /// eviction drains the old scene's images to the
+    /// fresh-app baseline — the "gpu drained" verdict's
+    /// image count, read directly off the asset store. The
+    /// baseline images (held outside the cache) survive.
+    #[test]
+    fn fire_frame_eviction_drains_scene_images_on_first_visit() {
+        let (mut app, baseline, _baseline_handles) = fire_frame_test_app(false);
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().len(),
+            baseline + 5,
+            "5 scene images seeded on top of the baseline"
+        );
+        // One update fires the transition on the proximity
+        // edge (player inside, grace 0) — the worker is
+        // spawned during it; the state flip to Loading
+        // applies on the NEXT update (NextState).
+        app.update();
+        app.update();
+        assert_eq!(
+            *app.world()
+                .resource::<bevy::prelude::State<AppState>>()
+                .get(),
+            AppState::Loading,
+            "the transition did not fire"
+        );
+        // The cache is drained at the fire frame; the asset
+        // store drains a few ticks later (AssetEvent::Unused
+        // cleanup).
+        assert_eq!(
+            app.world()
+                .resource::<texdecode::TextureCache>()
+                .stats()
+                .ready,
+            0,
+            "fire-frame eviction must empty the cache on a first visit"
+        );
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().len(),
+            baseline,
+            "scene images must drain to the baseline (the gpu drained verdict)"
+        );
+    }
+
+    /// P1 revision acceptance (re-visit): the fire frame
+    /// evicts NOTHING when the destination has a recorded
+    /// set — the overlap stays in the cache for B4's
+    /// selective path at receipt.
+    #[test]
+    fn fire_frame_eviction_keeps_overlap_on_revisit() {
+        let (mut app, baseline, _baseline_handles) = fire_frame_test_app(true);
+        // One update fires the transition; the state flip to
+        // Loading applies on the next update (NextState).
+        app.update();
+        app.update();
+        assert_eq!(
+            *app.world()
+                .resource::<bevy::prelude::State<AppState>>()
+                .get(),
+            AppState::Loading,
+            "the transition did not fire"
+        );
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(
+            app.world()
+                .resource::<texdecode::TextureCache>()
+                .stats()
+                .ready,
+            5,
+            "re-visit: the fire frame must keep the overlap for B4"
+        );
+        assert_eq!(
+            app.world().resource::<Assets<Image>>().len(),
+            baseline + 5,
+            "re-visit: the scene images must survive the fire frame"
+        );
+    }
+
     #[test]
     fn gpu_drained_verdict_tolerates_hud_assets_but_not_a_scene() {
         // Exact match: drained.
@@ -3596,6 +3999,87 @@ mod tests {
                 }
             ),
             "door transition: door 0x0000abcd -> Interior SleepingGiantInn (0x000133c6) spawn (23259.8, -44476.2, -8.3) yaw -0.842"
+        );
+    }
+
+    /// P1 revision: the fire-frame eviction gate — first
+    /// visit evicts the current scene's recorded set, re-visit
+    /// skips (B4's path), unknown destination fails open
+    /// (evicts), missing current set skips.
+    #[test]
+    fn fire_frame_eviction_gate_first_visit_revisit_unknown() {
+        let mib = 1024 * 1024;
+        let a = texdecode::TextureKey::normal("textures\\bogus\\a.dds");
+        let b = texdecode::TextureKey::normal("textures\\bogus\\b.dds");
+        // Scene A (form 0x1000) binds a + b; the Finish
+        // snapshot records exactly those two.
+        let mut cache = texdecode::TextureCache::new(4096 * mib);
+        cache.mark_ready(
+            a.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.mark_ready(
+            b.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.snapshot_scene(0x1000);
+        // First visit (destination 0x2000 has no set): evicts
+        // A's two entries.
+        match fire_frame_texture_eviction(&mut cache, 0x1000, Some(0x2000)) {
+            FireFrameEviction::Evicted { entries, bytes } => {
+                assert_eq!(entries, 2);
+                assert_eq!(bytes, 200 * mib);
+            }
+            _ => panic!("first visit must evict the current set"),
+        }
+        assert_eq!(cache.stats().ready, 0);
+        // Re-visit: re-seed A, record a set for 0x2000 (an
+        // earlier visit), then the fire frame must skip —
+        // B4 keeps the overlap at receipt.
+        cache.mark_ready(
+            a.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.mark_ready(
+            b.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.snapshot_scene(0x1000);
+        cache.mark_ready(
+            a.clone(),
+            bevy::prelude::Handle::<bevy::image::Image>::default(),
+            100 * mib,
+        );
+        cache.snapshot_scene(0x2000);
+        assert!(
+            matches!(
+                fire_frame_texture_eviction(&mut cache, 0x1000, Some(0x2000)),
+                FireFrameEviction::SkippedRevisit
+            ),
+            "re-visit must skip the fire-frame eviction"
+        );
+        assert_eq!(cache.stats().ready, 2, "overlap kept for B4");
+        // Unknown destination (form_id 0 / missing grid):
+        // fails open — evicts, like a first visit.
+        match fire_frame_texture_eviction(&mut cache, 0x1000, None) {
+            FireFrameEviction::Evicted { entries, .. } => {
+                assert_eq!(entries, 2);
+            }
+            _ => panic!("unknown destination must fail open (evict)"),
+        }
+        // Missing current set (destination also unvisited, so
+        // the re-visit check does not fire first): nothing to
+        // evict.
+        assert!(
+            matches!(
+                fire_frame_texture_eviction(&mut cache, 0x9999, Some(0x3000)),
+                FireFrameEviction::SkippedNoCurrentSet
+            ),
+            "no current set must skip"
         );
     }
 
