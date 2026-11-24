@@ -7170,3 +7170,52 @@ Skyrim assets, the current renderer, and the existing loading
 behavior. The pause crash and Trader-door targeting remain separate
 workstreams. No native BC, combat, forge, or unrelated feature
 changes. **No build until the owner explicitly authorizes Step 0.**
+
+## §97. Step 0 AUTHORIZED — builders dispatched (2026-11-24 ~06:02 EST)
+
+Dylan authorized Step 0: "My recommendation is to authorize Step 0
+now. The phone-transition evidence is sufficient to proceed with
+diagnostic instrumentation, and the pause-menu crash can be
+investigated separately. The next useful deliverable should be
+working instrumentation and actual phone measurements, not another
+report about what Muse intends to build."
+
+**Build:** v0.4.30 (versionCode 16778270), measurement-only per the
+accepted scope (scope doc v1 + §96 clarifications). No behavior
+change. The pause crash and Trader-door targeting remain separate
+workstreams. No native BC, combat, forge, or feature changes.
+
+**Builders dispatched (parallel, disjoint files):**
+- **Cortana (02):** M-1 (stage-boundary lines + peak-RSS delta,
+  scene.rs), M-2 (decode in-flight counters + per-worker state,
+  texdecode.rs), M-4 (retained byte accounting, TextureCache), M-6
+  (per-stage allocation counters, scene.rs/texdecode.rs/vtxt.rs),
+  M-7a (fire-frame identity recording + Bevy asset-removal
+  observation, lib.rs door_transition + cache). Files:
+  texdecode.rs, scene.rs, vtxt.rs, lib.rs (door_transition only).
+  SpawnStores regrouping only if a measurement item cannot fit the
+  16-param cap (SpawnProgress/TextureCache fields first).
+- **Ultron (01):** M-3 (upload-backlog stage lines incl. the
+  mesh_cpu_bytes mirror-gap fix, perf.rs), M-5 (GPU-retention
+  estimates + Ruffle HUD texture reservation, perf.rs), M-7b
+  (render-world release observation, RenderAssets<Image> removals
+  per frame). Files: perf.rs, ruffle.rs (read-only for the HUD
+  texture size). M-7b needs no shared resource — the correlation
+  with the old scene's identities happens post-hoc from the log
+  (Cortana's `m7:` line records the set).
+
+**Interface decision (Jarvis, before dispatch):** no shared
+measurement resource was pre-defined. M-6's counters live in
+existing resources (SpawnProgress / TextureCache fields, both
+Cortana's). M-7's two halves log independently (`m7:`/`m7a:` from
+Cortana, `m7b:` from Ultron) and correlate post-hoc. Log-line
+convention: distinct prefixes (`m1:`/`m2:`/`m3:`/`m4:`/`m5:`/`m6:`/
+`m7:`/`m7a:`/`m7b:`), labeled fields, greppable.
+
+**Integration (Jarvis, on handoff):** review both handoffs
+(file-by-file, behavior-by-behavior), re-run the full suite +
+both launch-gate tests, verify the M-lines emit on desktop, bump
+the version to v0.4.30 (Cargo.toml + Cargo.lock hand-edit, lockfile
+hash recorded), build with CARGO_BUILD_JOBS=1 under the build
+lock, verify (aapt/apksigner/xmltree/lockfile/.so strings), upload
+to Drive, deliver to Dylan with the three-baseline procedure.
