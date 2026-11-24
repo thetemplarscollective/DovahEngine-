@@ -6171,3 +6171,111 @@ v0.4.29 phone verdict (walks Cortana's §6 tree); M5/M4 open
 questions (keycaps on touch, New Game handler, fast travel,
 stats-mode-only, $ token approach, LSCR selection, menu latency
 budget). No code changes authorized by this round.
+
+## §83. GPT review of the foundation-gap report + corrected plan v2
+(2026-11-24 ~00:13–00:30 EST)
+
+Dylan sent GPT's review of the v1 foundation-gap report (2026-11-23) at
+00:17 EST. Verdict: architecture + Sleeping Giant Inn vertical-slice
+direction ACCEPTED as the technical basis; implementation approval WITHHELD
+pending 7 corrections. Dylan accepted the corrections for the revised plan
+and added requirements of his own (memory-budgeting mechanism, death
+classification, verified asset paths, Papyrus verification, Sounds/Voices
+integrity gate, no-build gate). Jarvis produced the corrected plan v2 the
+same night; Cortana redesigned Phase 3 under it.
+
+**Deliverable:** `~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-foundation-gap-report-v2-20261124.md`
+(734 lines, 53,849 B) — supersedes v1. Delivered to Dylan 2026-11-24
+~00:30 EST with the report attached. **No new build from this research
+round until the corrected plan AND the v0.4.29 phone results have been
+reviewed** (Dylan, 2026-11-24).
+
+**The seven corrections (all applied, all Jarvis-verified):**
+1. **Memory evidence.** v1 line 31 ("Death tally 16, all LMKD") is WRONG:
+   per-death evidence from the report's own exit-info records gives **10
+   confirmed LMKD** (#3 bugreport; #5, #6, 18:58:44 relaunch, nrjv, #11
+   oy6r, #12 03:41:06 relaunch, #14, #15, #16), 1 Samsung policy kill
+   (18:38:30 AL_Kill), 1 SIGKILL of unknown mechanism (21:42:50), 4
+   unproven (#1, #2, #4, #13 — records rotated out). There is NO kill
+   band: confirmed LMKD kills span exit-info RSS 66,436–562,112 kB (the
+   two relaunch deaths at 65–83 MB). The ~5.8 GB "true footprint" is
+   restated as measured CPU-side + inferred GPU — not a measured physical
+   footprint. The mem: line (`perf.rs:1021-1088`) measures RSS+peak, swap,
+   sys avail, PSI, faults, swapio, thermal, CPU freq, asset counts, and
+   the cache's HISTORICAL decoded MB; it does NOT measure PSS or GPU bytes.
+2. **Build-phase peak.** Phase 3 REDESIGNED (Cortana handoff
+   `docs/gpt-correction-phase3-cortana-handoff-draft.md`, 1,059 lines,
+   Jarvis-verified: unbounded decode channel `texdecode.rs:191-192`,
+   single `pool.drain` call site `scene.rs:4315`, B2 drop `lib.rs:2847`,
+   16 MiB/frame budget `lib.rs:194`, SpawnProgress's exactly two
+   Option-tolerant consumers `scene.rs:4157` + `lib.rs:2383`). Peak 2 is
+   a CONCURRENCY problem (three unbounded queues), not a single-thread
+   problem. Measurement first (M-1…M-5), then bounded fixes F-3.1R…F-3.8R
+   (worker bake LAST, pacing-only, ~0 net peak). Dylan's addition: a
+   MEMORY-BUDGETING MECHANISM (§3.3) — four recorded maxima (decoded
+   texture bytes in flight, pending GPU upload bytes, terrain-bake
+   temporaries, scene-construction allocations), enforceable admission
+   limits (16 in-flight jobs; 256 MB backlog; sequential-bake structural
+   bound + tripwire; per-chunk byte budget calibrated from new M-6
+   per-stage allocation counters), backpressure (build yields the frame),
+   phase gates. Every limit DEFERS, never denies — a dropped asset fails
+   the fix (asset counts must equal baseline + screenshot pixel-check).
+3. **Native BC.** Reframed as an INDEPENDENTLY APPROVED EXPERIMENT, not a
+   production default. Six-item verification checklist (source-format
+   compat, compressed upload, mipmaps, normal-map channels, alpha, sRGB).
+   The 2.2–2.8 GB saving stays an ESTIMATE until phone measurements
+   confirm it.
+4. **Fire/lighting.** Two-block emissive diagnosis PRESERVED (dovah-nif
+   `shader_emissive` returns [0,0,0]; Bevy 0.20.1 unlit path ignores
+   emissive). Fire causes reclassified: FOUR CONFIRMED, one UNRESOLVED —
+   cause (d), the rendered palette-remapped glow, needs probe P2 (the
+   prior "glow CONFIRMED invisible" verdict measured the RAW texture).
+   Law B near-field work GATED on the horn-distance probe (P1) + falloff
+   investigation (P4).
+5. **First-person assets.** ALL PATHS CONFIRMED by BSA listing probes
+   (`tools/bsa_list.py`, written this round — ports the layout from
+   `crates/dovah-bsa/src/lib.rs`): FP HKX skeleton
+   `meshes\actors\character\_1stperson\characterassets\skeletonfirst.hkx`
+   (Animations.bsa); FP NIF skeleton
+   `meshes\actors\character\_1stperson\skeleton.nif` (Meshes0.bsa); FP
+   hand/body NIFs under `character assets\1stperson*; TP skeleton
+   `character assets\skeleton.nif`; gait clips sex-segregated under
+   `animations\{male,female}\mt_{idle,walkforward,runforward}.hkx`.
+6. **Foundation scope.** Milestone 2 acceptance tests DEFINED (M2-1…M2-10):
+   main menu, third-person body+camera, magic/shouts, skills, map,
+   remaining menus, broader NPC coverage (incl. C12 FaceGen fallback),
+   creature coverage, exterior lighting, water+weather. Explicitly NOT in
+   M2: combat, forge, Papyrus execution, fast travel, perk spending.
+7. **Acceptance tests.** Chandelier requirement REMOVED: "chandelier"
+   across all 18 BSAs finds only 16 Dwemer chandeliers + 1 Hearthfire
+   NIF — NO inn chandelier exists; the named antler chandelier is in
+   Sven's house (§20), not the inn. S4 now covers sconces only; the
+   ceiling fixture gets its requirement from the ESM trace. Memory gate
+   REDEFINED (Cortana §6): the engine's own sampled metrics at defined
+   points (P1 build done, P2 first InGame, P3 +30 s heartbeat, P4 per
+   transition) against a same-route/same-config baseline, six fail
+   criteria; the exit-info band is context, never the threshold. The
+   50 MB deltas are carried, not derived — they must sit above the
+   baseline noise floor. Aggregate cost corrected: estimated additions
+   EXCEED 1 MB (~20–25 MB GPU + low single-digit MB CPU worst case).
+
+**Drive files (Dylan: "You have all the files," 00:13 EST):** all 18 BSAs
+are in the DovahEngine Drive folder (1TQbqF9KwANoTs1cVULVySgof3rd-8HHc).
+The two missing from the VM — Sounds.bsa (1,535,523,399 B) and
+Voices_en0.bsa (1,807,969,854 B) — are downloading via resumable curl
+(usercontent endpoint); interrupted once by a runtime restart at ~00:20
+EST and resumed from partial files (Sounds ~78%, Voices ~66% at 00:26
+EST). **Marked INCOMPLETE until size match + BSA header/file-count
+verification passes.** The 124 Papyrus files (62 .psc + 62 .pex) downloaded
+complete and verified **124/124 byte-identical to Drive (size + MD5, 0
+mismatches)** in `test-data/scripts/`; a Drive-wide search confirms 62 is
+the complete .psc count. Availability ≠ execution: the engine has a PEX
+parser, NO Papyrus interpreter — no script can execute; scripting stays
+out of M1/M2. Also flagged to Dylan: his Google One subscription cancels
+2026-11-27 unless the payment method is updated (his Drive holds all the
+Skyrim data + every APK delivery; files stay, uploads stop).
+
+**Decisions still owed:** this corrected plan itself; P2 native-BC
+go-ahead (still unanswered); the v0.4.29 phone run; M5/M4 open questions;
+§3.5 water pinning; the 21:42:50 SIGKILL question. No code changes
+authorized by this round.
