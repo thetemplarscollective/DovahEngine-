@@ -7009,3 +7009,17 @@ delivered minutes before this answer; its SIGKILL row is now one
 fact behind (it lists the 05:17:53 SIGKILL without the user-close
 elimination). A corrected copy is offered if he wants one before
 sending it to GPT.
+
+## §93. GPT report #3 v2 delivered (2026-11-24 ~05:46 EST)
+
+Dylan said yes to a corrected copy. Delivered
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261124-v2.md`
+(23,256 B + the correction), superseding v1 (delivered minutes
+earlier the same day). The ONLY change: the owner's confirmation
+that he did not close the app at 05:17:53 (title + header note, the
+SIGKILL row in §5, and item 6 in §8). Verified by diff against v1 —
+no other line changed. v1 is retained as-is (the standing rule:
+never overwrite a delivered file; each revision ships under a fresh
+name). The 21:42:50 SIGKILL question (does his "I didnt close it"
+cover the Nov 20 one too?) is still open — Dylan's "Yes" was read
+as answering the corrected-copy question, not the 21:42 question.
