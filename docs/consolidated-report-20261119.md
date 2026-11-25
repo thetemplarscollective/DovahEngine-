@@ -9819,3 +9819,42 @@ was playing).
   indicated by a survival. If a future full-route run
   crashes, preserve the log (and a bug report) — the diag
   stream is the discriminator §117 said was needed.
+
+## §120. STAGE 2 — Dylan moves DovahEngine to texture and asset-loading optimization (2026-11-25 ~06:54 EST)
+
+Dylan's direction: **the GPU crash-reproduction line STOPS for
+now.** No further crash-reproduction runs are scheduled. All
+crash investigations, diagnostic instrumentation, and evidence
+are PRESERVED (consolidated §§102–119, the investigation doc
+§§1–20, the archived gameplay logs, the v0.4.31 diagnostic
+build and its diag: instrumentation, which stays in the tree).
+The GPU timeout remains UNRESOLVED; the investigation reopens
+on any future failure, but it no longer blocks development.
+
+**STAGE 2: TEXTURE AND ASSET-LOADING OPTIMIZATION.**
+Priorities, in Dylan's order: (1) investigate and eliminate
+unnecessary repeated texture decoding; (2) improve cache reuse
+and resource lifecycle management; (3) reduce unnecessary disk
+reads and GPU uploads; (4) improve frame pacing and reduce
+loading-related stutters.
+
+**HARD constraints:** preserve full Skyrim asset compatibility,
+texture resolution, mesh quality, lighting, and existing
+gameplay behavior. Do NOT solve performance by removing
+objects, downgrading textures, disabling lighting, or
+introducing visually destructive LOD. **Method:** one carefully
+reviewed optimization at a time; no rapid version iterations;
+no unrelated features.
+
+**First task (Dylan's order):** a source-backed investigation
+of the **1,205 reported re-decodes** (full-route runs: 1,704
+jobs, 499 distinct, 1,483 evictions) — determine which
+represent actual repeated BCn decompression vs
+persistent-disk-cache retrieval vs repeated requests, then
+identify the smallest safe optimization, its memory
+implications, and the S25 Ultra validation plan. (This is the
+separation GPT's §103 review already called for: the 71%
+re-decode figure conflates the three categories.) Investigation
+assigned to Cortana (read-only); Jarvis reviews before anything
+is proposed to Dylan, and no code changes before Dylan approves
+the optimization.
