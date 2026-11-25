@@ -9946,3 +9946,48 @@ is parked, not closed.
 **Status:** proposal delivered to Dylan 2026-11-25; his
 decision (C0+C1 in one build vs C0 measurement first) is
 the gate. No code changed.
+
+## §122. Dylan's decision — §121 accepted; C0 authorized; C1 conditionally approved pending diagnosis (2026-11-25 ~07:57 EST)
+
+Dylan reviewed §121 and **accepted the Stage 2 investigation**.
+
+**Decision: C0 first. C1 conditionally approved pending
+diagnosis.**
+
+**C0 is AUTHORIZED for implementation** — instrument the
+existing disk-cache system WITHOUT changing its behavior.
+The instrumentation must record:
+- the filesystem/path used for the free-space check;
+- available bytes, total volume bytes, and the calculated
+  guard threshold;
+- the exact reason each write is accepted or rejected;
+- disk-cache hits and misses separately for textures and
+  terrain bakes;
+- actual repeated decompressions versus repeat jobs;
+- disk-cache size and remaining budget.
+
+**The key discrepancy must be resolved:** the guard stopped
+writes despite Android showing approximately 93 GB free —
+above the expected 10% threshold. **Do not assume the
+percentage threshold alone explains the failure.** (The
+guard is evaluated on EFFECTIVE free space — filesystem free
+minus outstanding reservations — so the reservation term
+must be measured separately from the raw statvfs figure;
+C0's instrumentation is specified to make that arithmetic
+visible.)
+
+**C1 may proceed once the evidence establishes the guard
+problem**, as the next separately reviewed change, using
+exactly: **floor = max(2 GiB, min(10% of volume, 4 GiB))**,
+accounting for the size of the pending write and
+maintaining the minimum free-space reserve. Preserve the
+existing 8 GiB cache budget, atomic writes, hash
+verification, and cache invalidation behavior. C1 requires
+a source-backed explanation and focused tests before
+packaging. Avoid unnecessary APK iterations.
+
+**Scope limits (unchanged):** no changes to RAM/GPU
+eviction policies, Skyrim assets, rendering quality,
+combat, or forge. The unresolved GPU timeout remains
+parked; **if a new build crashes, that investigation
+reopens immediately.**
