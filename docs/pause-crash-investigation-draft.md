@@ -2346,3 +2346,56 @@ or a per-frame submission log) to identify the hanging
 submission. No source changes or APK build authorized by GPT's
 review alone. The wgpu-hal swapchain cleanup panic remains a
 separate downstream issue, not the originating timeout.
+
+## 18. Church's second-view investigation — the cluster jump is normal Bevy arithmetic; no hang mechanism visible (2026-11-24 ~22:08 EST)
+
+**The §104 identification is CONFIRMED and deepened.** The
+second view is the `ItemModelCamera` (`item_model.rs:184–262`):
+root (layer 2), camera (740×410 target, 40° FOV, no tonemapping,
+no MSAA), light (PointLight, range 6.0 m). Target created once
+at Startup, never destroyed; rig spawned once per open, despawned
+on close (log-confirmed: T1 repeat returns to 1 view after
+close). It renders EVERY frame while open (Bevy has no
+dirty-flag/skip): opaque + transparent passes, layer-2 only, no
+shadow pass, no tonemapping, no MSAA. UI samples the target
+after the 3D passes.
+
+**Resources are DUPLICATED, not shared** — a real, bounded cost:
+every spawn/rebuild re-reads the NIF fresh from the BSA,
+re-converts each sub-mesh, and re-reads + re-decodes each diffuse
+DDS into a NEW `Image` asset (per-call material cache), uploading
+a new GPU texture. Old parts drop on despawn. Bounded (one small
+item), on open/selection change only, not per frame.
+
+**The cluster-diag jump is EXACTLY Bevy's default grid for a
+740×410 target:** offsets delta 3,672 = 17×9×24 clusters; indices
+delta ~2,740–2,841 is the single PointLight touching ~75–77% of
+them. Sizes ~13 KB + ~115 KB per frame, 17% of `MAX_INDICES`.
+Nothing out of range. The jump is the expected signature of one
+additional small 3D view with one point light.
+
+**Could it hang the GPU? SUSPECTED: no mechanism visible.**
+Cluster size RULED OUT; target size RULED OUT; per-frame pass
+cost — no mechanism (T1-repeat render maxes ≤133.6 ms during
+inventory; death #24's stall came 11.4 s AFTER open, not at
+open); texture duplication — no delayed-hang mechanism; light
+intensity — no mechanism; feedback loop — none; unbounded
+queue — none. The one un-rulable-out (weak, SUSPECTED): the
+second view doubles the per-frame submissions, so if the GPU
+were already marginal late in a full-route session, the extra
+submission could cross a threshold — a load argument, not a
+mechanism, and it predicts the stall at open, which death #24
+does not show.
+
+**Bottom line:** the second view correlates with the inventory
+crashes (present in both, absent in all four pause crashes) but
+the pause crashes prove a device loss can occur without it, and
+the code shows nothing pathological. The initiating submission
+remains unidentified.
+
+**Smallest useful diagnostic (Church):** the death #24 bug
+report — but Dylan has said there is NONE ("No bug crash"), so
+that diagnostic is UNAVAILABLE. The next step is a
+measurement-only build logging per-view render-graph node
+completion across the inventory window. That build needs Dylan's
+authorization; it is NOT authorized by GPT's review alone.

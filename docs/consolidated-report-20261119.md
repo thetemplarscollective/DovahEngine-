@@ -9180,3 +9180,176 @@ New findings from this log:
 - **No bug report for this crash** (Dylan, ~22:06 EST: "No bug
   crash"). A kernel GPU timeout for this run cannot be
   confirmed. The bug-report item is CLOSED as unavailable.
+
+## §117. Church's second-view investigation — the cluster jump is normal Bevy arithmetic; no hang mechanism visible (2026-11-24 ~22:08 EST)
+
+Church (subagent 03) completed the targeted read-only source
+investigation Dylan ordered. Files read: `item_model.rs` (whole),
+`inventory.rs` (plugin, open/close, refresh, viewport),
+`ruffle.rs` (cluster diag), `player_model.rs` (`doll_material`,
+`create_doll_target`), `scene.rs` (main camera), plus pinned
+Bevy 0.20.1 sources (cluster, tonemapping, camera, point light).
+
+### The second view — CONFIRMED
+
+It is the `ItemModelCamera`, a three-entity rig spawned by
+`spawn_item_model_rig` (`item_model.rs:184–262`): root (layer 2,
+yaw 0.35), camera (`Camera3d`, 740×410 `Rgba8UnormSrgb` target,
+40° FOV, custom clear color, no `Tonemapping`, no `Msaa`,
+default depth load op, `is_active` never set false), light
+(`PointLight`, range 6.0 m, intensity up to 460,000). The target
+image is created ONCE at Startup (`create_item_model_target`,
+`item_model.rs:70–82`, registered in `InventoryPlugin::build`,
+`inventory.rs:1446`) and never destroyed. The rig is spawned on
+the first Update frame after the inventory opens
+(`spawn_item_model_on_open`, `item_model.rs:325–373`, guarded
+once-per-open) and despawned on close (`close_inventory_ui`,
+`inventory.rs:1670–1691`). Log-confirmed: the T1-repeat log
+shows the cluster diag returning to 1 view at +269.863s after
+`inventory closed` at +267.819s. Parts are respawned on selection
+change; the rig stays put. Nothing re-creates the rig per frame
+or per open beyond the once-per-open spawn; nothing re-creates
+the target ever.
+
+### Rendering passes — CONFIRMED (structure); cadence is Bevy-standard
+
+It renders EVERY frame while the inventory is open (Bevy has no
+dirty-flag/skip for cameras). Per frame: early mesh preprocessing
+(compute), `main_opaque_pass_3d`, `main_transparent_pass_3d` —
+layer-2 entities only. NO shadow pass (the item light has
+`shadow_maps_enabled: false`), NO tonemapping pass (no
+`Tonemapping` component; target is LDR), NO MSAA. The UI samples
+the target via `ImageNode` after the 3D passes. `refresh_inventory_ui`
+despawns and rebuilds the whole UI root on any change — the
+`ImageNode` is destroyed and respawned with the SAME image
+handle; the rig is not part of the UI root and stays put.
+
+### Resources — CONFIRMED (and one real, bounded cost)
+
+- Target: one 740×410 texture (~1.2 MB) + one per-view depth
+  texture. Light: one `PointLight`, no shadow map.
+- **Meshes / materials / textures: DUPLICATED, not shared with
+  the main scene.** `spawn_item_model_parts` (`item_model.rs:263–323`)
+  re-reads the NIF fresh from the BSA, converts each sub-mesh
+  fresh, and adds new `Assets<Mesh>` handles. Materials come
+  from `doll_material` (`player_model.rs:239–283`) with a
+  per-call cache (`item_model.rs:282`, created fresh each call)
+  — so every spawn/rebuild re-reads each diffuse DDS from the
+  BSA and re-decodes it into a NEW `Image` asset, duplicating
+  whatever copy the world texture cache holds, and uploads it as
+  a new GPU texture. Old parts' assets are dropped on despawn
+  (GPU freed ~1–2 frames later). This is a real cost, but
+  BOUNDED (one small item) and on open/selection change only,
+  not per frame.
+- Per-frame allocations: the cluster buffers only, plus Bevy's
+  normal per-view uniform updates.
+
+### GPU work — CONFIRMED (app side); submission mechanics are Bevy internals
+
+- Per frame while open: one 3D pass set for the item view, the
+  target written every frame, then sampled by the UI pass. One
+  command-buffer submission per view per frame.
+- Uploads only on open/rebuild (new mesh buffers, material
+  uniforms, decoded diffuse textures). No texture/mesh uploads
+  per frame.
+- Cluster buffers are re-created every frame (fresh
+  `ViewClusterBindings` per view per frame; `write_buffers`
+  → `create_buffer_init` on first write). For the item view
+  ~13 KB index lists + ~115 KB offsets/counts per frame. This
+  is the same per-frame creation §104 identified, and the exact
+  call that fails DOWNSTREAM of a device loss (mapped-range
+  panic) — a victim of the loss, not evidence it caused it.
+- No explicit barriers, fences, or `queue.submit` calls in app
+  code. No feedback loop (camera writes the target; UI reads it
+  in a later pass; the camera never samples its own target). No
+  unbounded queue.
+
+### The cluster-diag jump — CONFIRMED, with exact arithmetic
+
+These numbers are LIGHT-CLUSTERING data, not geometry.
+`n_indices` counts light-index entries (one `u32` per light per
+cluster it touches); `n_offsets` counts one entry per cluster.
+UI entities and mesh counts contribute nothing.
+
+- Death #24: 501 → 3,342 indices (delta 2,841). T1 repeat:
+  616 → 3,356 (delta 2,740); offsets 3,888 → 7,560 (delta
+  3,672).
+- **The offsets delta is EXACTLY Bevy's default cluster grid
+  for a 740×410 target:** default `ClusterConfig::FixedZ
+  { total: 4096, z_slices: 24 }`; per-layer 4096/24 = 170.67;
+  aspect 740/410 = 1.805; y = ⌊√(170.67/1.805)⌋ = 9; x =
+  ⌊9.72 × 1.805⌋ = 17; **17 × 9 × 24 = 3,672 clusters**.
+  Exact match.
+- The indices delta (~2,740–2,841) is the single item
+  PointLight touching ~75–77% of those 3,672 clusters —
+  plausible (range 6.0 m, ~1.6 m from the model). Run-to-run
+  variation is the different selected item.
+- Sizes: ~13 KB index lists + ~115 KB offsets/counts per frame;
+  `MAX_INDICES` is 16,384; the item view uses ~2,841 (17% of
+  the cap). Bounded by construction; §104's size ruling stands.
+- Side note (SUSPECTED, not load-bearing): the main view's
+  3,888 offsets = 18×9×24 — one more X column than the formula
+  gives for 1280×720 (17×9×24 = 3,672). 18×9×24 is what the
+  formula gives for a 1440×720 screen. The main view's exact
+  screen size was not verified; it does not affect the item-view
+  conclusion.
+
+**The jump is the expected signature of one additional small 3D
+view with one point light. Nothing in the numbers is out of
+range.**
+
+### Could the second view plausibly hang the GPU? — SUSPECTED: no mechanism visible
+
+- (a) Cluster buffer size — RULED OUT (bounded, 17% of cap).
+- (b) Render-target size — RULED OUT (740×410, ~1.2 MB).
+- (c) Per-frame pass cost — no mechanism. A few sub-meshes + 1
+  light; the T1-repeat inventory window's render-phase maxes
+  were ≤133.6 ms. In death #24 the 10,408.2 ms stall came 11.4 s
+  AFTER open (+274.715s vs +263.340s), with no selection change
+  or interaction logged in between — if the item view's own
+  rendering were the hang, the stall would be expected at/near
+  open or on a rebuild, not 11 s later with the view already
+  rendering normally.
+- (d) Texture duplication on open/rebuild — no delayed-hang
+  mechanism (bounded, one small item, on open only).
+- (e) Light intensity up to 460,000 — no mechanism (a uniform
+  float; worst case over-bright pixels, not a hang).
+- (f) Feedback loop / barrier cycle — none in the code.
+- (g) Unbounded queue — none.
+- (h) The one thing that cannot be ruled out from code (weak,
+  SUSPECTED): the second view doubles the views the render
+  thread drives per frame, each adding its own command-buffer
+  submission. If the GPU were already marginal late in a
+  full-route session (death #24: 1,483 evictions, 1,205
+  re-decodes, ~2,430 MB estimated GPU images), the extra
+  submission could be the one that crosses a threshold — but
+  that is a load argument, not a mechanism, and it predicts the
+  stall at open, which death #24 does not show.
+
+**Bottom line:** the second view correlates with the inventory
+crashes (present in both inventory device losses, absent in all
+four pause crashes) but the pause crashes prove a device loss
+can occur without it, and the code shows nothing pathological
+about it. The initiating submission remains unidentified and
+cannot be identified from this code read. The earlier
+inventory-close Bevy error cannot be a necessary cause of death
+#24 either — CONFIRMED (the inventory never closed in that run).
+
+### Smallest useful GPU-submission diagnostic (Church)
+
+The Android bug report from death #24 itself — no code change,
+no build, no new run. It would show, exactly as it did for
+death #23, whether a kernel GPU timeout / fence wait preceded
+THIS loss, discriminating the two readings of death #24's
+10,408.2 ms CPU stall: a timeout confirms the GPU-side
+mechanism again (and narrows the search to WHICH submission);
+no timeout means the 10.4 s CPU stall has a different
+explanation (the render thread blocked elsewhere) and the stall
+is not a GPU hang at all. Nothing smaller answers that question.
+**But Dylan has already said there is NO bug report for this
+crash ("No bug crash", 2026-11-24 ~22:06 EST) — so that
+diagnostic is UNAVAILABLE for death #24.** The next step is a
+measurement-only build that logs per-view render-graph node
+completion across the inventory window. That build needs Dylan's
+authorization (it is a new APK + a phone run); it is NOT
+authorized by GPT's review alone.
