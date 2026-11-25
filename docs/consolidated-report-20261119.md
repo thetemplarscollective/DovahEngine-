@@ -10072,3 +10072,93 @@ dir). Awaiting Dylan's full-route run: the first rejection
 record (if any) decides between the statvfs and
 reservation explanations of the nk7n guard trip, and C1
 proceeds or not on that evidence (§122).
+
+## §124. v0.4.32 run (vxab): C0 evidence DECISIVE — C1 condition met; death #25, kernel GPU timeout #2 — crash investigation REOPENED (2026-11-25)
+
+Dylan's full-route run on v0.4.32 (pid 16876, started
+~18:01:27 EST). Log `gameplay/dovahengine-startup-v0432-
+vxab-20261125.log`; bug report 18:08 (tombstone_02).
+
+### Part A — the guard question is ANSWERED (C0's purpose)
+
+- Volume line at open: path = the cache dir under
+  getExternalCacheDir; **free 44,515,565,568 B (~44.5 GB),
+  total 492,935,577,600 B (~492.9 GB — not 512), floor
+  49,293,557,760 B (total/10)**. Free was BELOW the floor
+  before the first write.
+- **254 reserve decisions, ALL `reject reason=guard_floor`,
+  `reserved=0` on every line.** First rejection +70.331s:
+  size 22,369,744, free_raw 44,731,260,928, effective_free
+  = free_raw, floor 49,293,557,760 — shortfall
+  4,562,296,832 B (~4.56 GB). The reservation suspect is
+  EXONERATED (reserved stayed 0 — nothing was ever
+  granted); the volume was measurable (statvfs suspect
+  exonerated as a mechanism — the numbers are real, they
+  are simply below the floor). The "~93 GB free" figure
+  (2026-11-21) does not match statvfs on this volume.
+- **Bytes written: 0 MB in all 10 builds; entries frozen
+  at 431 / 3,475 MB for the whole run.** The persistent
+  cache was read-only in effect.
+- **Repeat decompressions, printed directly by C0:
+  0,0,0,19,25,21,25,21,5,18 = 134** — EXACTLY the figure
+  §121 derived by arithmetic for nk7n. The C0 derived
+  counter is validated against the known answer.
+- Bake hits 0 / bake misses 45: every exterior build
+  re-blended its terrain (blend 4,780–10,846 ms each)
+  because the bake writes were rejected too.
+- **Verdict: §122's condition for C1 is MET.** The guard
+  problem is established by direct measurement: the 10%
+  percentage floor (~49.3 GB on this volume) exceeds the
+  phone's actual free space (~44.5 GB), so no write can
+  ever be accepted. Under C1's floor — max(2 GiB,
+  min(10%, 4 GiB)) = 4 GiB here — all 254 rejected writes
+  would have been accepted (effective free ~44.7 GB).
+  C1 proceeds as the next separately reviewed change.
+
+### Part B — death #25 (the crash investigation reopens)
+
+- The route COMPLETED: 10 builds, accumulation identical
+  to the baselines (499 distinct / 1,704 jobs / 1,205
+  re-decodes / 1,483 evictions; 221 ready / 2,338 MB).
+  Peak RSS 2,025 MB (warm cache; cf. nk7n 1,801 survived,
+  #24 1,716 died — peak RSS still does not separate
+  survivor from crasher).
+- **Inventory opened +350.186s** (6.0s after the final
+  build). **At frame 4022, an 11.019s stall inside
+  `window.present()`** (+351.389 → +362.408; diag brackets
+  it exactly between `node_exit graph` and `node_exit
+  render`/`present` — the §11 fence wait). Kernel fence
+  dumps during the stall show the display waiting on OUR
+  unsignaled fence (kgsl-3d0_61-hengine.inntest, queued
+  27986 / retired 27972). The stall ended as the kernel
+  logged a **Preemption Fault (Fault id:2) on ctx 61
+  ts 27973** — the first un-retired submission — and
+  suspended the GMU. Present returned; rendering
+  recovered (~20 fps in-menu, frames 4023–4350).
+- **~16s later the GPU stopped retiring again**: fence
+  dumps (queued 30268 / retired 30254, unsignaled), then
+  kernel **`gpu timeout ctx 61 ts 30255`** — again the
+  first un-retired submission. wgpu device lost
+  +378.221s (28.0s after inventory opened; callback fired
+  mid-frame-4349; one further frame rendered CPU-side),
+  the 3-panic cascade, **SIGABRT 18:07:47.363 EST,
+  tombstone_02, uptime 380s**.
+- **This is the SECOND kernel-confirmed GPU timeout**
+  (after #23). Same signature both times: retirement
+  stalls, the timing-out submission is retired+1, the
+  display waits on our fence, device lost, cascade. The
+  initiating submission's CONTENT remains unidentified.
+  The stall and the loss remain separable events (the
+  stall recovered; the loss came later) — neither is
+  necessary or sufficient for the other.
+- Tallies: inventory on the full route **3/4 crash**;
+  death tally **25**. NOT a C0 regression: v0.4.32's
+  only delta from v0.4.31 is disk-cache logging + print
+  lines; no rendering code changed.
+- The exit-info Dylan sent predates this run (its [0] is
+  a separate 17:56:52 USER_REQUESTED launch, pid 16688);
+  this run's CRASH_NATIVE record will head the next one.
+- Per §122 ("if a new build crashes, reopen that
+  investigation immediately"), the GPU-timeout
+  investigation is REOPENED. No speculative fixes; the
+  C1 build's run is the next data point for both lines.
