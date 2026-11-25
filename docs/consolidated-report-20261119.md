@@ -9858,3 +9858,91 @@ re-decode figure conflates the three categories.) Investigation
 assigned to Cortana (read-only); Jarvis reviews before anything
 is proposed to Dylan, and no code changes before Dylan approves
 the optimization.
+
+## §121. Stage 2 investigation — the 1,205 "re-decodes" decomposed: 1,071 disk retrievals, 134 real repeat decompressions, one guard trip (2026-11-25)
+
+Investigation by Cortana (read-only), doc
+`docs/stage2-redecode-investigation-draft.md`. **Jarvis
+personally re-verified every load-bearing claim** against
+source and the nk7n log (all checks below are Jarvis's own
+greps/sums, 2026-11-25):
+
+- **"Re-decodes" is a misnomer (CONFIRMED, source).** The
+  counter counts re-JOBS: `stats()` computes
+  `re_decodes = misses − distinct` and `jobs = misses`
+  (texdecode.rs:1090-1092, read directly). There is no
+  independent decompression measurement in the counter.
+- **Decomposition of the 1,205 (CONFIRMED, Jarvis's sums from
+  the nk7n per-build lines):** (b) **1,071 (88.9%) were
+  served by the persistent disk cache** — the stored decoded
+  RGBA mip chain, hash-verified, NO decompression; (a)
+  **134 (11.1%) were actual repeated BCn decompressions**;
+  (c) **0** were repeated requests that never decompressed
+  (an in-flight request submits no job by construction; the
+  request-level class is the 52,628 get-hits). The per-build
+  identity (disk hits + misses) − jobs = bake lookups (0
+  interior / 9 exterior) holds for all 10 builds — every job
+  performed exactly one disk lookup.
+- **Root cause of the 134 (CONFIRMED mechanism): the disk
+  cache's free-space guard tripped at +116.747 s (build 2)**
+  and no disk write succeeded for the rest of the run
+  (builds 1–2 wrote 1,872 + 1,572 MB; builds 3–10 wrote
+  **0 bytes** — Jarvis verified in the log). The guard's
+  floor is `max(2 GiB, total/10)` (diskcache.rs:116, :493 —
+  read directly): on a 512 GB volume it demands ≈ 51.2 GB
+  free forever, to protect a cache whose own budget is
+  8,192 MB. Every key first decoded after the trip (Sven's
+  26, Trader's 27, the (5,-12) set's tail) was never
+  persisted, so each re-request re-decompressed it — the
+  same ~25 Sven's keys on every visit — and the (5,-12)
+  terrain bakes were never written, so all three re-visits
+  re-blended (7.5–10.4 s main-thread blend each). WHY the
+  guard tripped with ~93 GB reported free (2026-11-21) is
+  INFERRED (real free-space drop vs statvfs on emulated
+  storage); the trip line logs no numbers — an
+  instrumentation gap C0 closes.
+- **Eviction attribution (CONFIRMED):** fire-frame
+  `evict_in_set` **864** (Jarvis summed the log lines:
+  256 + 248 + 139 + 221), receipt `evict_not_in_set`
+  **619** (1,483 total − 864), budget LRU 0, Finish pass 0.
+  Every re-job implies an eviction of that key between its
+  two jobs: 1,483 = 1,205 re-jobs + 278 evictions never
+  re-requested. Terrain decodes appear in NONE of the
+  counters (synchronous, vtxt.rs).
+- **The dominant cost of the 1,205 is NOT decompression:**
+  every re-job pays a BSA read + xxhash (extract+hash Σ
+  142 s of worker time per run) and a fresh GPU upload
+  (~10.65 GB re-uploaded per run) — the accepted cost of
+  the P1 eviction design (§103: preserve P1).
+
+**Candidates (smallest first):** **C0** — instrumentation
+only: split the disk counters by entry type in
+`DiskCache::read` + put the guard's measured (free, total,
+floor) in its trip line. Zero behavior change; makes the
+(a)/(b) split exact in warm runs too and decides the guard
+question on the next run. **C1 — the smallest real
+optimization:** cap the guard's percentage term (e.g.
+floor = max(2 GiB, min(total/10, 4 GiB)); final value from
+C0's measured numbers). **RAM: zero change.** Disk: growth
+bounded by the existing 8,192 MB budget (+ ≤ ~4.8 GB).
+Appearance/compatibility risk: **zero by construction** —
+a disk entry IS a previous decode's exact bytes,
+hash-verified against the source DDS on every read; a
+mismatch is a miss, never wrong pixels. Predicted effect:
+the 134 repeat decompressions → ~0 (~35–40 s of worker
+time per run), the (5,-12) re-blends → bake hits.
+**Validation (same full route, existing counters):** no
+guard-trip line; bytes written > 0 in every build; re-visit
+disk hits ≈ re-decodes (86/86 Sven's vs today's 61/86);
+BCn ms in re-visit builds → ~first-time-only; bake blend
+≈ 0 on (5,-12) re-visits; in-memory counters UNCHANGED
+(499 / 1,704 / 1,205 / 1,483; 52,628 hits) proving no
+behavior change; peak RSS ≤ 1,801 MB. **C3 (targeted
+eviction to cut the 1,205 itself) is documented but NOT
+recommended first** — it spends the transition-peak
+headroom P1/M-7 validated while the GPU-timeout question
+is parked, not closed.
+
+**Status:** proposal delivered to Dylan 2026-11-25; his
+decision (C0+C1 in one build vs C0 measurement first) is
+the gate. No code changed.
