@@ -10052,3 +10052,23 @@ nk7n trip cannot be explained by the percentage floor at
 93 GB free; the measured free at trip time must have been
 far lower. The v0.4.32 run's record lines will show which
 term (raw free vs reservations) made it so.
+
+**§123 delivery (2026-11-25):** v0.4.32 APK built from
+cb41fcd (worktree, −j 1 under lock). `dovahengine-v0.4.32.
+apk`, 523,512,481 B, sha256 `c474b94466b10f9ab68f193215f79
+b01de316f2bc8086cd5fe23c51d37db992b`, versionCode
+16778272, versionName 0.4.32, package
+`com.dovahengine.inntest`, min SDK 26 / target 34.
+Verified: aapt badging + xmltree (isGame true,
+appCategory 0), apksigner (1 signer), .so strings carry
+every C0 marker (reserve / volume path / repeat
+decompressions / remaining budget / reason tokens) with
+the diag, Step 0, and P1 markers intact; lockfile
+byte-identical post-build in both repos (2cbea20d…). Drive
+file **1gPEA34LtMLO1vmEeOHPW7AmdfZ96NNQn**. Suite at the
+build: 514/0/1, zero warnings. Run procedure:
+`dovahengine-v0432-c0-procedure-20261125.md` (goal files
+dir). Awaiting Dylan's full-route run: the first rejection
+record (if any) decides between the statvfs and
+reservation explanations of the nk7n guard trip, and C1
+proceeds or not on that evidence (§122).
