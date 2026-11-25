@@ -2399,3 +2399,75 @@ that diagnostic is UNAVAILABLE. The next step is a
 measurement-only build logging per-view render-graph node
 completion across the inventory window. That build needs Dylan's
 authorization; it is NOT authorized by GPT's review alone.
+
+## 19. The v0.4.31 diagnostic build — per-view render-step logging across the menu window (2026-11-25)
+
+§18 closed by noting the next step was a measurement-only build
+logging per-view render-graph node completion across the
+inventory window, needing Dylan's authorization. Dylan
+authorized it 2026-11-24 ~22:26 EST, with the binding caveat:
+CPU completion of a render node only establishes CPU-side
+recording/scheduling — it does NOT prove the associated GPU
+work finished; if the APIs cannot identify the exact in-flight
+Vulkan submission, that limitation must be documented. Full
+record: consolidated report §118.
+
+Built by Ultron (renderer side) + Cortana (resource side),
+reviewed and re-verified by Jarvis (suite 509/0/1, zero
+warnings, re-run on the committed tree; desktop run 6,925
+`diag:` lines with the inventory open, 0 in the control run).
+Commit `aca5f3b`. A new `diag` module keeps a bounded ring
+buffer (4,096 events) of lines in the format
+`[+<t>s] diag: frame <N> view <main|item|none> <kind> <detail>`,
+stamped at record time, active ONLY while a menu (inventory or
+pause) is open; flushed every 5 s, from the wgpu device-lost
+callback, and from the panic hook. Observers bracket the
+per-view Core3d passes (prepass, opaque, transparent,
+tonemapping), the RenderGraph submit set, and `present()`. A
+window-gated sampler logs texture-cache counter changes
+(expected: none during a menu). No GPU waits, no render-order
+change, no budget/feature/quality change.
+
+Reading rule (from the desktop run): the `node_enter` lines
+for one camera cluster within a millisecond in arbitrary order
+and do NOT localize a hang; the `node_exit` lines fire in true
+schedule order (prepass → opaque → transparent →
+tonemapping), so a hang is in the step AFTER the last
+`node_exit` before the stall gap (or the prepass region, if
+only the enter cluster precedes it). Frame numbers are the
+same in the main world and the render world (no offset).
+
+## 20. First diagnostic phone run — BOTH menus survived the full route; no stall; intermittency confirmed (2026-11-25)
+
+Full record: consolidated report §119. Log:
+`gameplay/dovahengine-startup-v0431-diag-nk7n-20261125.log`
+(51,274 lines). v0.4.31, commit aca5f3b, full 9-transition
+route (10 builds, texture counts identical to the baselines),
+accumulation IDENTICAL to T1 and death #24 (1,483 evictions,
+1,205 re-decodes, 2,338 MB cache, 499 distinct). Inventory
+opened +371.350s, held **50.3 s — SURVIVED** (T1 crashed at
+23 s, death #24 at 16.9 s). Pause opened +423.907s, held
+**47.9 s — SURVIVED**, still open at the clean exit
+(+471.789s). Zero device losses, zero panics, zero wgpu
+errors.
+
+The diag stream (48,263 lines) shows NO stall in either
+window: the maximum gap between consecutive lines in the
+whole log is 1.953 s, and it falls BETWEEN the menus, when
+logging is off by design; render maxes in the windows are
+≤ ~45 ms. Resource lines: 0, as predicted. View separation
+(main + item) works on the phone. The device-lost flush path
+was not exercised (no loss).
+
+Updated tallies: inventory on the full route 2/3 crash; pause
+in the late exterior 4/5 crash. The failure is INTERMITTENT
+at identical accumulation — accumulation may contribute
+(every crash is late in a full session) but is not sufficient
+and has no sharp threshold. One survival does not prove the
+bug is gone. This run's diag stream is the healthy baseline;
+a future crashing run's stream will name the step after its
+last `node_exit`. The initiating submission remains
+unidentified. Death #24's exit-info record has rotated out of
+the 5-record window (this log's head holds 1 SIGKILL + 4
+AL_Kills, none CRASH_NATIVE, none counted), so its kernel-RSS
+figure is unavailable.

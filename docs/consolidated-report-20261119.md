@@ -9715,3 +9715,107 @@ if a crash occurs; the log is the result either way).
 **Next:** Dylan runs the diagnostic phone test. The `diag:`
 lines in that log are what will discriminate the readings of
 death #24's 10.4 s stall and the pause losses.
+
+## §119. The v0.4.31 diagnostic run — BOTH menus SURVIVED the full route at identical accumulation; no stall; the failure is intermittent (2026-11-25 ~06:49 EST)
+
+**Run (log archived
+`gameplay/dovahengine-startup-v0431-diag-nk7n-20261125.log`,
+51,274 lines, 4,257,124 B; uploaded as
+dovahengine-startup_54_nk7n.log; Jarvis verified every number
+below against the raw log):** v0.4.31, commit `aca5f3b`, config
+budget 4096 / aniso 4 / persistent ON 8192 / shadows ON, display
+120 Hz. Disk cache at start: 7 entries, 30 MB used — NEAR-COLD
+(the baselines were warm, 511/4,135 MB). Route: **10 builds, 9
+transitions**, texture counts 256/249/139/222/86/169/86/169/178/
+155 — IDENTICAL to the three baselines; Trader exited, final
+exterior build done +362.380s (898 real meshes, 155 textures).
+**Accumulation at the +467.870s snapshot: 221 ready, 2,338 MB,
+1,483 evictions, 499 distinct / 1,704 jobs / 1,205 re-decodes —
+IDENTICAL to T1 and to the Trader-leg run (death #24).** Peak
+RSS 1,801 MB (Trader-leg 1,716; T1 repeat 1,980; T1 2,246 —
+peak RSS does not separate survivor from crasher, consistent
+with §116). Thermal 66.4–66.8 C in the menu windows; GPU image
+estimate 2,409 MB (death #24: ~2,430 MB — essentially the same).
+
+**Inventory — SURVIVED.** Opened +371.350s (9.0 s after the
+final build); `window_start inventory` +371.645s, frame 4802;
+closed +421.940s; `window_end inventory` +421.953s, frame 6123.
+**Open 50.3 s** (procedure target 30 s), 1,321 frames (~26 fps).
+Cluster diag in the window: 2 views, 7,560 offsets (3,888 main
++ 3,672 item — §117's arithmetic confirmed on the phone); after
+close, back to 1 view / 3,888 offsets at +422.062s (rig
+despawned on close, as designed).
+
+**Pause — SURVIVED.** Opened +423.907s; `window_start pause`
++423.906s, frame 6162; NO `window_end` — pause was still open
+at the clean exit. **Open 47.9 s** (procedure target 10 s).
+FPS in pause 32.9–34.8.
+
+**Clean exit** +471.789s (`app.run() returned (clean exit)`).
+ZERO `wgpu device lost`, ZERO panics, ZERO `wgpu error:` lines
+(the only grep hit is the benign "wgpu error handlers
+installed" startup line).
+
+**The diagnostic stream — the point of the build.** 48,263
+`diag:` lines. **Maximum gap between consecutive diag lines in
+the whole log: 1.953 s — and that gap is BETWEEN the menus**
+(`window_end inventory` +421.953 → `window_start pause`
++423.906), when logging is off by design. Inside either menu
+window, no gap approaches a stall; render maxes in the menu
+windows are 34.8–44.6 ms (one update max 100.8 ms). **NO STALL
+in either window.** (Death #24: a 10,408.2 ms render stall.
+T1: 10,990.7 ms.) `resource` diag lines during the windows:
+**0** — as predicted (no texture activity while a menu is
+open). View separation works on the phone (main + item lines
+both present; the desktop screenshot-path conflation does not
+occur). The device-lost flush path is UNTESTED by this run —
+no loss occurred, so there was nothing to flush.
+
+**Exit-info head (this run's log):** [0] SIGNALED (2), status
+9 (SIGKILL), rss 0, pid 6597, 2026-11-25 03:56:03 EST; [1]
+OTHER (13) AL_Kill, pid 3021, 01:16:31 EST; [2] OTHER (13)
+AL_Kill, rss 84,160 kB, pid 15096, 2026-11-24 22:05:41 EST;
+[3] OTHER (13) AL_Kill, pid 673, 21:47:01 EST; [4] OTHER (13)
+AL_Kill, pid 32438, 21:45:49 EST. **Death #24's CRASH_NATIVE
+record is NOT in the window — it has rotated out through
+intervening exits, so the kernel-RSS figure for death #24 is
+UNAVAILABLE.** None of the five is a CRASH_NATIVE; no new
+panic/wgpu death is recorded. The SIGKILL and the four
+AL_Kills are NOT counted (contexts unknown; no evidence Dylan
+was playing).
+
+### Verdicts
+
+- **The diagnostic instrumentation is PROVEN on the phone:**
+  48,263 lines, correct menu-window gating, correct view
+  separation, zero resource lines as predicted, frame numbers
+  consistent between the main world and the render world.
+- **The crash did NOT reproduce.** Updated tallies: inventory
+  on the full route **2/3 crash** (T1, Trader-leg crashed;
+  this run survived); inventory in the late exterior overall
+  2/4 (T2 also survived); pause in the late exterior **4/5
+  crash** (this run survived).
+- **The failure is INTERMITTENT at identical accumulation.**
+  The same eviction / re-decode / cache numbers that crashed
+  twice survived here, with BOTH menus held open far longer
+  than any previous crash took (inventory 50.3 s vs 23 s and
+  16.9 s to crash; pause 47.9 s vs 10.8 s). Accumulation
+  remains a plausible CONTRIBUTING condition — every crash
+  has happened late in a full session, none ever early — but
+  it is NOT sufficient, and no sharp threshold exists. One
+  survival does NOT prove the bug is gone (n=1 against two
+  prior crashes on the same route).
+- **Differences observed in this run (recorded, NOT claimed
+  causal):** disk cache near-cold at start (30 MB vs warm
+  511/4,135 MB); inventory opened 9.0 s after the final build
+  (Trader-leg: 4.351 s); thermal 66.4–66.8 C; peak RSS
+  1,801 MB (between the two nearest comparison runs).
+- **This run is the HEALTHY diag baseline:** the per-step
+  pattern with no gaps. Any future crashing run's diag stream
+  compares directly against it — the last `node_exit` before
+  that run's gap names the step the hang sits in.
+- The initiating submission remains UNIDENTIFIED. The
+  diagnostic build stays the current build; no fix is
+  indicated by a survival. If a future full-route run
+  crashes, preserve the log (and a bug report) — the diag
+  stream is the discriminator §117 said was needed.
