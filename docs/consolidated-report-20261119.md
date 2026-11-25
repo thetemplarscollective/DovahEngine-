@@ -9132,3 +9132,51 @@ independently verified GPT's line references for this run.
    downstream reliability issue, not the originating timeout.
 
 ### Death tally: 24 (PANIC/WGPU now 6: 4 pause + 2 inventory).
+
+### Verification — the log is now in hand (2026-11-24 ~22:06 EST)
+
+Dylan sent the 2,613-line log (`dovahengine-startup_45_3tbq.log`,
+archived `gameplay/dovahengine-startup-v0430-t1trader-20261124.log`).
+Jarvis verified EVERY one of GPT's claims against the raw log:
+9 door transitions; 10 scene builds done; Trader entered via
+0x0001341f (+227.040s) and exited via the GROUND-FLOOR door
+0x000133e9 (+238.574s) to Exterior (5,-12) spawn (21950.0,
+-45679.8, -118.3); final exterior build done +258.989s (898
+objects, 155 textures); inventory opened +263.340s; bag event
++263.628s; render-phase max 10,408.2 ms at +274.715s (mean
+2,633.7 ms); cluster diag 1 view (501 indices) at +262.228 →
+2 views (3,342 indices) at +275.758; perf window at +280.248:
+render max 1,996.2 ms; device loss +280.264s; ZERO "inventory
+closed" / "pause opened" lines in the whole log; cache 221 ready
+/ 2,338 MB / 1,483 evictions / 499 distinct / 1,704 jobs / 1,205
+re-decodes; RSS 879 MB at +280.262.
+
+New findings from this log:
+- **Death #23's exit-info record (this log's head):**
+  CRASH_NATIVE (5), status 6, rss **4,256,868 kB (4.06 GB)**,
+  pid 14913, ts 1795561732322 (~18:08:52 EST). Sampled RSS at
+  the loss was 429 MB → divergence **~9.9×, the largest yet**
+  (death #22 was 5.1×). The divergence mechanism remains
+  UNKNOWN.
+- **Fifth uncounted AL_Kill:** pid 32131, ts 1795569064673
+  (~20:11:04 EST), rss 0. Context unknown, NOT counted.
+- [1] USER_REQUESTED pid 9449 (~18:09:18) — Dylan force-stopped
+  / removed the task ~26 s after death #23. Not a death.
+- **The phone is now at 120 Hz — FIRST TIME.** Display
+  refresh_rate=120.0 Hz, current mode id=1 1440x3120@120.0Hz,
+  "already at 120 Hz — no request needed". All previous runs
+  were 60 Hz max. Dylan must have set Motion smoothness to
+  Adaptive and/or power saving off (the §71 gates). The app
+  still renders at ~26 fps in the last window (94 frames, avg
+  38.2 ms) — 120 Hz display does not mean 120 fps. This is a
+  NEW variable differing between the T1 repeat (survived
+  inventory, 60 Hz) and the Trader-leg repeat (crashed
+  inventory, 120 Hz). NO causation is claimed — there is no
+  evidence 120 Hz caused the crash. Recorded as a variable.
+- **Peak RSS 1,716 MB** — the LOWEST of the three late-exterior
+  runs (T1: 2,246 MB; T1 repeat: 1,980 MB; Trader-leg: 1,716
+  MB), yet the inventory crashed. Peak RSS does NOT predict the
+  crash.
+- **No bug report for this crash** (Dylan, ~22:06 EST: "No bug
+  crash"). A kernel GPU timeout for this run cannot be
+  confirmed. The bug-report item is CLOSED as unavailable.

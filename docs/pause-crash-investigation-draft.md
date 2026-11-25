@@ -2308,11 +2308,26 @@ measured CPU stall does not predict the loss either way.
 point): the earlier inventory-close Bevy error cannot be
 necessary because Inventory never closed in this run.
 
-**The startup log itself is NOT in hand** — only GPT's
-line-referenced review. Jarvis has not independently verified
-GPT's line references for this run. The bug report for THIS exact
-crash is still owed (a kernel GPU timeout for this run cannot be
-confirmed from the startup log).
+**The startup log itself is NOW in hand and verified**
+(2026-11-24 ~22:06 EST): Dylan sent the 2,613-line log; Jarvis
+verified every one of GPT's claims (9 transitions, 10 builds,
+Trader ground-floor exit 0x000133e9, inventory +263.340s, stall
+10,408.2 ms, cluster 1→2 views, device loss +280.264s, cache
+1,483/1,205, RSS 879 MB, zero close/pause lines). New from this
+log: **death #23's exit-info record — CRASH_NATIVE, rss 4,256,868
+kB (4.06 GB), pid 14913** — sampled RSS was 429 MB, divergence
+~9.9×, the largest yet (death #22 was 5.1×); mechanism UNKNOWN.
+**Fifth uncounted AL_Kill:** pid 32131, ~20:11:04 EST. **The
+phone is now at 120 Hz — FIRST TIME** (all previous runs 60 Hz
+max; Dylan must have set Adaptive/power saving off). The app
+still renders ~26 fps — 120 Hz display does not mean 120 fps.
+New variable differing between the T1 repeat (survived, 60 Hz)
+and the Trader-leg repeat (crashed, 120 Hz); NO causation
+claimed. **Peak RSS 1,716 MB** — lowest of the three
+late-exterior runs, yet the inventory crashed; peak RSS does NOT
+predict the crash. **No bug report for this crash** (Dylan:
+"No bug crash") — a kernel GPU timeout for this run cannot be
+confirmed; the bug-report item is CLOSED as unavailable.
 
 **Church's targeted source investigation is underway** (spawned
 2026-11-24 ~22:01 EST): the additional render view while
