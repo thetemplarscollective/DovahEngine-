@@ -9683,3 +9683,35 @@ discriminate the readings of death #24's 10.4 s stall and the
 pause losses: the LAST EXIT before the stall gap names the
 pass the hang sits in (or the prepass region, if only the enter
 cluster precedes it).
+
+### Delivery (2026-11-25 ~06:07 EST)
+
+APK built from the worktree at `aca5f3b` (42 min, `-j 1`, under
+the build lock; the run started under host memory pressure and
+completed after the host recovered). Verification ALL PASS:
+aapt — `com.dovahengine.inntest`, versionCode **16778271**,
+versionName **0.4.31**, min SDK 26 / target SDK 34; apksigner —
+v2 + v3 verified, 1 signer; xmltree — `isGame=true`,
+`appCategory=0`; `.so` strings — `diag: frame` present, all
+kind tokens present (`window_start`, `window_end`, `node_enter`,
+`submit_enter`, `submit_exit`, `present`, `device_lost`), Step 0
+markers `m7a`/`m7b` present, `evict_in_set` present (P1 intact).
+Lockfile byte-identical post-build: sha256
+`a717b1148273cd03af90bb37251d6c9034fca3ec0746356c9a2164fec9b7fd2d`
+in both the main repo and the build worktree.
+
+**APK:** `dovahengine-v0.4.31-diag.apk`, 523,504,289 B, sha256
+`0729d4fb42ff816eb2bbbf7803d00bcc020ee31c01bf27b2c6257ec513c291f5`,
+Drive file ID `1WXGIGcTVvUQqicp4UuEzSskxWbjDarY8`, local copy
+`~/workspace/dovahengine-v0.4.31-diag.apk`. Instrumentation
+summary:
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0431-diag-summary-20261125.md`.
+Phone-test procedure:
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0431-diag-procedure-20261125.md`
+(full 9-transition route, late-exterior inventory 30 s hold,
+then pause 10 s; log preserved before relaunching; bug report
+if a crash occurs; the log is the result either way).
+
+**Next:** Dylan runs the diagnostic phone test. The `diag:`
+lines in that log are what will discriminate the readings of
+death #24's 10.4 s stall and the pause losses.
