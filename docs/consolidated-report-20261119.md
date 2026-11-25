@@ -9353,3 +9353,333 @@ measurement-only build that logs per-view render-graph node
 completion across the inventory window. That build needs Dylan's
 authorization (it is a new APK + a phone run); it is NOT
 authorized by GPT's review alone.
+
+## §118. The v0.4.31 measurement-only diagnostic build — Dylan authorized it; both sides built, desktop-verified; the phone test is next (2026-11-25 ~01:44 EST)
+
+**Authorization (Dylan, 2026-11-24 ~22:26 EST).** ONE measurement-only
+diagnostic build, instrumenting BOTH the main camera and the
+inventory item-preview camera: (1) log per-frame CPU progress
+through important Bevy render-graph nodes, identifying camera/view
+and frame ID; (2) record timestamps and frame IDs around GPU queue
+submissions and presentation wherever the existing APIs allow; (3)
+record significant GPU resource creation, upload, and destruction
+activity during the menu window; (4) preserve recent diagnostic
+information across device loss as reliably as practical; (5)
+include the existing wgpu device-lost callback in the diagnostic
+sequence. His framing of Church's audit: "Church's item-model
+camera investigation is accepted as evidence that its cluster count
+and configured resources are bounded. However, lack of an obvious
+source-level defect does not conclusively exclude GPU
+synchronization or driver interactions." His caveat, binding on
+all wording: CPU completion of a render node only establishes that
+CPU-side recording or scheduling completed — it does NOT prove the
+associated GPU work finished. If the existing APIs cannot identify
+the exact in-flight Vulkan submission, that limitation must be
+documented explicitly. Keep logging bounded and low-overhead. Do
+NOT introduce GPU waits, alter render ordering, enable new graphics
+features, change the texture budget, remove assets, or reduce visual
+quality. Run source checks before packaging. Deliver ONE clearly
+identified diagnostic APK, a summary of the instrumentation, and a
+controlled phone-test procedure. No speculative fixes, no changes
+to combat or forge, no unrelated feature work. The goal is to
+isolate the operation associated with the Qualcomm GPU timeout, not
+to hide the downstream panic cascade. Scope doc:
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0431-diag-scope-20261124.md`.
+
+### The design (shared contract, both builders)
+
+A new shared module `crates/dovah-app/src/diag.rs` (Ultron). One
+bounded ring buffer (capacity 4096 events, overwrite-oldest,
+`dropped` counter; each event's detail truncated to 128 chars,
+~600 KB worst case). Every event is stamped with the ENGINE CLOCK
+at record time (not flush time — a stall still shows as a gap
+between consecutive lines). Line format, exact:
+`[+<t>s] diag: frame <N> view <main|item|none> <kind> <detail>`.
+`event()` is a no-op while the menu window is inactive (except
+`device_lost` / `flush`), so the per-frame volume is zero outside
+a menu. The menu window is set by Cortana's open/close watchers
+(flag FIRST, then `window_start`; `window_end` FIRST, then clear
+the flag — the order is load-bearing). Flush points: (a)
+periodically, at most every 5 s, from a main-world system; (b)
+from the wgpu device-lost callback; (c) from the panic hook
+(chained AFTER the startup-log hook, catch_unwind-guarded).
+`flush()` releases the lock before file I/O and writes the batch
+with ONE file open (`startup_log::log_batch`); a poisoned lock is
+recovered rather than panicking. `device_lost()` records the loss
+bypassing the window rule, includes "last frame N last main
+<node> last item <node>" (tracked on `node_exit`), mirrors ONE
+line to stderr (logcat), and flushes at once. Frame ID: Bevy's
+`FrameCount` as seen by the calling world; the render world's
+count is extracted from the main world each frame and EQUALS the
+main world's count for the frame being rendered — no offset
+applied (verified in the desktop log: main-world `window_start`
+frame 240, render lines for frames 240/241 follow with the same
+numbering).
+
+### What Ultron built (renderer side, 5 files)
+
+- NEW `crates/dovah-app/src/diag.rs` (19,087 B) — the module
+  above. 7 unit tests (no-op-while-inactive, ring overwrite +
+  dropped count, window ordering contract, exact format,
+  truncation, per-view last-node tracking, kind/view
+  normalization).
+- `crates/dovah-app/src/render_diag.rs` (+324) — `DiagPlugin` +
+  observers. Main world: `diag_periodic_flush` in `Update`.
+  Render world (`finish`, via `RenderApp`): `render_system`
+  enter/exit in `Render` (the `present` line records only that
+  `window.present()` RETURNED, CPU-side); `RenderGraph`
+  Begin/Render/Finish observers (`node_enter graph`,
+  `submit_enter` after `camera_driver`, `submit_exit` +
+  `node_exit graph` in Finish); per-view Core3d observers for
+  the prepass region, `main_opaque_pass_3d`,
+  `main_transparent_pass_3d`, `tonemapping` (skipped when the
+  view has no `Tonemapping` component). All use
+  `Option<Res<FrameCount>>` (frame 0 fallback). Existing
+  material-override modes untouched.
+- `crates/dovah-app/src/startup_log.rs` (+46/−1) — new
+  `elapsed() -> Duration` and `log_batch(&[String])` (one file
+  open per flush). `write_line` untouched.
+- `crates/dovah-app/src/lib.rs` (+16) — `mod diag;`;
+  `install_panic_hook_chain()` immediately after
+  `install_panic_hook()` in `main()`; `.add_plugins(DiagPlugin)`
+  next to BOTH `RenderDiagnosticsPlugin` sites (desktop + phone).
+- `crates/dovah-app/src/ruffle.rs` (+7) — ONE line inside the
+  EXISTING device-lost callback:
+  `crate::diag::device_lost(...)` after the `startup_log::log`
+  line, before `DEVICE_ERROR.store`. No existing line changed.
+  (File-ownership deviation, justified: the callback lives in
+  ruffle.rs, not lib.rs as the scope assumed; a second
+  `set_device_lost_callback` would have REPLACED the handler
+  and broken clean exit.)
+
+### What Cortana built (resource side, 3 files, +408/−0)
+
+- `crates/dovah-app/src/inventory.rs` (+149) —
+  `diag_window_action(prev, now, other)` (pure transition fn:
+  `None` / `Start` / `End { deactivate }`; `deactivate` false
+  when the other menu is still open) + `diag_inventory_window`
+  (watcher system in `InventoryPlugin`'s Update tuple after
+  `apply_inventory_requests`; watches the `InventoryOpen`
+  resource, so it covers EVERY open/close path — B toggle,
+  cross-menu requests, seeds, close/load buttons; observer
+  pattern because `toggle_inventory` is at Bevy's 16-param
+  limit). Ordering as the contract requires. 2 tests.
+- `crates/dovah-app/src/pause.rs` (+79) — `diag_pause_window`
+  (same watcher, kind `"pause"`, after
+  `log_menu_press_outcome`; watches `PauseOpen`). 1 test.
+- `crates/dovah-app/src/texdecode.rs` (+180) —
+  `texture_activity_detail` (pure: `None` when quiet, else a
+  `resource` line with RAW counter deltas only — no derived
+  "created" count) + `diag_texture_activity` (sampler,
+  registered ONCE from `InventoryPlugin`, window-gated so it
+  covers pause too; baseline recorded silently on the first
+  active frame, reset when inactive). Expected output during a
+  menu: ZERO lines. 2 tests.
+- `crates/dovah-app/src/scene.rs`: NO CHANGES. No
+  mesh/material creation or destruction occurs in the menu
+  window (`begin_spawning` / `spawn_chunk` run only in
+  `AppState::Spawning`; menus only open in `InGame`). The only
+  asset creation during a menu is the item-model parts
+  (item_model.rs, Church: re-reads/re-decodes DDS directly,
+  bypassing the TextureCache) and the UI entities.
+- `lib.rs`: no change of Cortana's remains (her temporary
+  `mod diag;` was subsumed by Ultron's lib.rs edits).
+
+### Verification — suite green, zero warnings (both builders)
+
+`CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p
+dovah-app --lib -j 1` under `with_lock.sh`: **509 passed; 0
+failed; 1 ignored** (v0.4.30 baseline 497/0/1; +12 = Ultron's 7
++ Cortana's 5). **Zero warnings.** Dev lib build exit 0, 0
+warnings (92m 44s under heavy box load). Fresh binary
+`target/debug/dovah-app`, Nov 25 06:27 UTC, 2,173,182,224 B.
+
+### Desktop verification — the end-to-end `diag:` emission is PROVEN (Ultron)
+
+Run: `./target/debug/dovah-app --screenshot
+/tmp/diag-inventory.png --inventory --give 12eb7 --frames 300`
+→ clean exit, screenshot saved, **6,925 `diag: frame …` lines**
+in the contract format. Log:
+`~/workspace/dovahengine-startup-v0431-diag-inventory-20261125.log`.
+Screenshot:
+`~/workspace/dovahengine-diag-inventory-20261125.png`. Negative
+control (same run without `--inventory`): **0 `diag: frame`
+lines** (only the 3 pre-existing `cluster diag:` lines,
+unrelated). Log:
+`~/workspace/dovahengine-startup-v0431-diag-control-20261125.log`.
+The window gate works end-to-end. (Lines stopping mid-run on
+menu close was NOT verified — no CLI path closes the menu
+mid-run; the unit tests prove `event()` is a no-op while
+inactive.)
+
+Cortana's own desktop attempt was BLOCKED (four consecutive
+windowed runs under Xvfb SIGKILLed during the inn build, no
+panic, no app error, log just stops: +218s/RSS 3.7 GB,
++264s/3.1 GB, +174s/2.7 GB, +259s/3.1 GB — the 6 GB cell under
+heavy load, load avg ~8.5–9.75, a frozen competing cargo build
+holding the lock; kill mechanism inferred memory pressure, not
+proven — no dmesg OOM record, no cgroup visibility). Ultron's
+later run, on the same binary, closes that gap: the emission
+is verified. Along the way Cortana repaired the wiped VM
+environment (`libxkbcommon-x11-0` + `mesa-vulkan-drivers`
+25.2.8, lavapipe) — both are system packages and will be wiped
+again on the next VM replacement.
+
+### Desktop-run findings — read before the phone test (Ultron)
+
+1. **Enter observers cluster; exits are tight (SCHEDULER
+   behavior, not a bug).** Per camera, all four Core3d
+   `node_enter` lines fire within the same millisecond at the
+   start of the camera's Core3d schedule, in arbitrary order
+   (often `tonemapping` first) — Bevy places each
+   `.before(pass)` observer at its earliest valid position. The
+   `node_exit` lines fire immediately after their pass, **in
+   true schedule order** (prepass → opaque → transparent →
+   tonemapping). **Hang localization therefore reads off the
+   LAST EXIT before the stall gap** — the hang is in the next
+   pass after it. If the hang is in the prepass, the last events
+   are the enter cluster → "prepass region" (consistent with the
+   scope's prepass imprecision note). The enter lines do not
+   localize.
+2. **Screenshot-path view conflation.** On desktop the world
+   camera renders to the screenshot image, so it classifies as
+   `item` — the run logged 0 `main` lines and 16 item
+   lines/frame (2 cameras × 8). On the phone the world camera
+   targets the window → `main`, so they separate there. Both
+   cameras logged `tonemapping` lines every frame, so the "skip
+   when no Tonemapping" branch never fired in this run — both
+   views carry a `Tonemapping` component in practice despite
+   `item_model.rs` not adding one explicitly (likely a Bevy
+   camera default; provenance not fully verified — Church's "no
+   tonemapping" audit referred to the item camera having no
+   EXPLICIT component). The render_diag.rs doc comment that said
+   the item camera "logs no tonemapping lines" was corrected by
+   Jarvis in review to state the skip is a guard and both views
+   carried Tonemapping in the desktop run.
+3. **First-frame artifact, not a defect:** frame 241's
+   `render_enter`→`graph_enter` gap was 9.2 s (Iron Sword load
+   on the first inventory frame); steady state is tens of ms.
+   Frame 241's `node_enter render` at +80.662s, `node_exit
+   render` at +102.108s.
+4. **Per-frame line count (steady state): 23** = 7 `none` lines
+   (render enter/exit, graph enter/exit, submit enter/exit,
+   present) + 16 item lines (2 cameras × 4 enters + 4 exits).
+   Example (frame 242): `[+102.190s] diag: frame 242 view item
+   node_enter tonemapping` … `[+102.196s] diag: frame 242 view
+   none submit_enter RenderGraphSystems::Submit follows
+   (queue.submit of pending command buffers)` …
+   `[+102.207s] diag: frame 242 view none submit_exit …` …
+   `[+103.361s] diag: frame 242 view none present
+   window.present() returned (CPU-side only; GPU presentation
+   not confirmed)`. Only window event in the run:
+   `[+79.647s] diag: frame 240 view none window_start
+   inventory`.
+5. **`auxiliary_views` not separately bracketed** (sub-phase
+   inside `camera_driver`, no system boundary) — documented in
+   render_diag.rs; the `camera_driver` span is already in the
+   DiagnosticsStore.
+
+### Deviations from the scope doc's literal wording (documented in code)
+
+1. Event-time stamping + `log_batch()` instead of flush-time
+   stamping via `log()` — `log()` would bunch 5 s of events
+   under one timestamp and destroy stall visibility; one open
+   per flush instead of ~2,100 opens.
+2. Device-lost `diag:` line mirrored to stderr (one line only);
+   the periodic batch is file-only (avoids flooding logcat at
+   ~400 lines/s).
+3. `window_start`/`window_end` helpers REMOVED after Cortana's
+   call sites landed using `set_window_active` + `event`
+   directly — the helpers were dead code (the lib build warned
+   once: `DiagRing::len` never used in non-test builds; removed
+   it and rewrote the 3 affected test assertions to
+   `is_empty()`/drain-length — tests still 10/10, lib build now
+   0 warnings).
+4. The ruffle.rs 1-line hook instead of a lib.rs device-lost
+   callback (see the file list above).
+
+### CRITICAL LIMITATION (for the summary and the phone test)
+
+CPU completion of a render node only establishes that CPU-side
+recording/scheduling completed. It does NOT prove the associated
+GPU work finished. The existing APIs cannot identify the exact
+in-flight Vulkan submission. The `present` event records only
+that `window.present()` RETURNED on the CPU, not that the GPU
+presented the frame. The submit bracket records CPU timestamps
+around the set that performs `queue.submit` of pending command
+buffers; it does not name the Vulkan submission or prove GPU
+execution.
+
+### Jarvis review (this section)
+
+Jarvis re-read both handoffs and every changed file, and
+re-verified the load-bearing claims against the on-disk
+evidence:
+- Cortana's diff (inventory.rs +149, pause.rs +79,
+  texdecode.rs +180): the watcher ordering contract is
+  implemented exactly as specified (flag first, then
+  `window_start`; `window_end` first, then clear flag); the
+  `deactivate: false` case keeps the flag up while the other
+  menu is open; the sampler reads counters only. CONFIRMED.
+- Ultron's diff (diag.rs NEW, render_diag.rs +324,
+  startup_log.rs +46/−1, lib.rs +16, ruffle.rs +7): all
+  observers are pure `diag::event()` calls — no render state
+  is mutated, no system is reordered or replaced, the passes
+  are untouched. The `DiagPlugin` is added on BOTH paths
+  (desktop + phone). The panic-hook chain order is correct
+  (`install_panic_hook_chain()` after
+  `install_panic_hook()`). CONFIRMED.
+- The desktop diag log, grepped directly by Jarvis: **6,925**
+  `diag: frame` lines in the inventory run, **0** in the
+  control run; one `window_start inventory` at +79.647s frame
+  240; frame 242 shows the enter cluster, the exits in true
+  order, `submit_enter` +102.196s, `submit_exit` +102.207s,
+  `node_exit render` +103.361s, `present` +103.361s; views
+  4,816 item / 2,109 none / 0 main. CONFIRMED — matches
+  Ultron's report exactly.
+- No behavior change: a grep of the whole diff for
+  `queue.submit` / `device.poll` / `.wait(` / `budget` /
+  `aniso` / `no_shadows` / `texture_cache_budget` finds
+  exactly one `queue.submit` hit — the literal detail string
+  in render_diag.rs (documentation text, not a call) — and the
+  `evict` hits are all reads of the existing cache counters
+  in `texture_activity_detail` and its tests. No budget,
+  anisotropy, shadow, eviction, or feature change. CONFIRMED.
+- Test count: 7 diag tests (diag.rs, read directly) + 2
+  inventory + 1 pause + 2 texdecode = 12 new tests;
+  497 + 12 = 509. CONFIRMED by reading.
+- Version is still 0.4.30 in Cargo.toml (no premature bump).
+  CONFIRMED.
+- One correction made in review: the `diag_tonemapping_enter`
+  doc comment claimed the item camera "logs no tonemapping
+  lines" — contradicted by Ultron's own desktop run (both
+  cameras logged tonemapping lines). Fixed to state the skip
+  is a guard and both views carried Tonemapping in the desktop
+  run. Comment-only; the suite re-run below covers it.
+- Suite re-run (Jarvis, after the comment fix):
+  `CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test -p
+  dovah-app --lib -j 1` under `with_lock.sh`, log
+  `~/workspace/jarvis-v0431-suite-20261125.log` — **509 passed; 0
+  failed; 1 ignored; 0 measured; 0 filtered out; finished in
+  9.84 s. Zero warnings. Zero errors.** Exit 0. The run started
+  at MemAvailable ~0.45 GB (host memory pressure, no cargo
+  running, load ~0.12 — the pressure was other tenants on the
+  shared host, not a build) and completed after the host
+  recovered to ~1.28 GB; the compile finished in ~2.5 min
+  total (deps cached, only the dovah-app crate recompiled for
+  the test profile). The 12 new diagnostic tests all pass.
+  The tree as committed below is verified green by Jarvis's
+  own run, not only by the builders'.
+
+### What §118 does NOT do
+
+No fix is implemented. No behavior is changed. The initiating
+submission is still unidentified. The phone test is the next
+step: the v0.4.31 diagnostic APK + the controlled procedure
+(full 9-transition route, late-exterior inventory, 30 s hold;
+log preserved before relaunching; bug report if a crash
+occurs). The `diag:` lines in a phone run are what will
+discriminate the readings of death #24's 10.4 s stall and the
+pause losses: the LAST EXIT before the stall gap names the
+pass the hang sits in (or the prepass region, if only the enter
+cluster precedes it).

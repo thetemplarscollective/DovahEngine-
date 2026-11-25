@@ -55,6 +55,7 @@
 //! panels use the inventory's flat 60% black + grey border.
 
 use bevy::app::{App, Plugin, Startup, Update};
+use bevy::diagnostic::FrameCount;
 use bevy::ecs::prelude::*;
 use bevy::input::keyboard::KeyCode;
 use bevy::input::ButtonInput;
@@ -2433,6 +2434,55 @@ fn log_menu_press_outcome(
     }
 }
 
+/// Diagnostic menu-window watcher (v0.4.31, measurement-only):
+/// watches `PauseOpen` for transitions and marks the diag menu
+/// window. Follows the `log_menu_press_outcome` observer pattern
+/// — `pause_keys` is at Bevy's 16-parameter limit, so the
+/// transition is observed here instead of logged there, and this
+/// covers EVERY open/close path (keys, close button, load
+/// button, settings quit, cross-menu requests) because it watches
+/// the resource, not the call sites. Runs after `pause_keys` +
+/// `apply_open_pause_request`, so it sees the transition in the
+/// frame it happens. The transition decision is shared with the
+/// inventory watcher (`crate::inventory::diag_window_action`);
+/// the ordering contract is the same: `window_start` AFTER
+/// `set_window_active(true)`, `window_end` BEFORE
+/// `set_window_active(false)`.
+/// CRITICAL LIMITATION: CPU completion of a render node only
+/// establishes CPU-side recording/scheduling; it does NOT prove
+/// the associated GPU work finished.
+fn diag_pause_window(
+    open: Res<PauseOpen>,
+    inventory_open: Option<Res<crate::inventory::InventoryOpen>>,
+    frame: Option<Res<FrameCount>>,
+    mut prev: Local<bool>,
+) {
+    use crate::inventory::{diag_window_action, DiagWindowAction};
+    let action = diag_window_action(
+        *prev,
+        open.0,
+        inventory_open.map(|o| o.0).unwrap_or(false),
+    );
+    if action == DiagWindowAction::None {
+        return;
+    }
+    let frame_id = frame.map(|f| f.0).unwrap_or(0);
+    match action {
+        DiagWindowAction::None => unreachable!(),
+        DiagWindowAction::Start => {
+            crate::diag::set_window_active(true);
+            crate::diag::event("none", frame_id, "window_start", "pause");
+        }
+        DiagWindowAction::End { deactivate } => {
+            crate::diag::event("none", frame_id, "window_end", "pause");
+            if deactivate {
+                crate::diag::set_window_active(false);
+            }
+        }
+    }
+    *prev = open.0;
+}
+
 impl Plugin for PausePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PauseOpen>()
@@ -2449,6 +2499,7 @@ impl Plugin for PausePlugin {
                     pause_keys.run_if(character_closed),
                     apply_open_pause_request,
                     log_menu_press_outcome,
+                    diag_pause_window,
                     refresh_pause_ui,
                     persist_settings,
                 ),
@@ -2568,5 +2619,33 @@ mod tests {
             PauseState::default().settings_view,
             SettingsView::Categories
         );
+    }
+
+    /// The pause diag watcher toggles the window flag on
+    /// open/close (v0.4.31). Minimal app: only the watcher
+    /// system, no plugins — so `FrameCount` is absent and the
+    /// frame falls back to 0. (The diag flag is process-global;
+    /// this test resets it first and asserts immediately after
+    /// each update.)
+    #[test]
+    fn diag_pause_window_toggles_the_flag() {
+        use bevy::app::Update;
+        // Serialize with the other flag-touching tests (the
+        // diag flag is process-global).
+        let _diag_guard = crate::inventory::DIAG_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::diag::set_window_active(false);
+        let mut app = App::new();
+        app.insert_resource(PauseOpen(false))
+            .add_systems(Update, diag_pause_window);
+        app.update();
+        assert!(!crate::diag::is_window_active());
+        app.world_mut().resource_mut::<PauseOpen>().0 = true;
+        app.update();
+        assert!(crate::diag::is_window_active());
+        app.world_mut().resource_mut::<PauseOpen>().0 = false;
+        app.update();
+        assert!(!crate::diag::is_window_active());
     }
 }

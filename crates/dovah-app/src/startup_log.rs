@@ -29,7 +29,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The log file name (current run).
 pub const LOG_FILE_NAME: &str = "dovahengine-startup.log";
@@ -153,6 +153,50 @@ pub fn log(message: &str) {
         .map(|g| g.start.elapsed())
         .unwrap_or_default();
     write_line(&format!("[+{:.3}s] {message}", elapsed.as_secs_f32()));
+}
+
+/// Engine clock (time since [`init`], or since process start
+/// before `init`). The diagnostic module (`diag`) stamps each
+/// buffered event with this clock at record time, so a stall
+/// still shows as a gap between consecutive `diag:` lines even
+/// though the lines are written later by a flush. Zero before
+/// the logger is initialized or when the state lock fails.
+pub fn elapsed() -> Duration {
+    state()
+        .lock()
+        .map(|g| g.start.elapsed())
+        .unwrap_or_default()
+}
+
+/// Write pre-formatted lines (already timestamped by the caller)
+/// to the log with ONE file open. The diagnostic module
+/// (`diag::flush`) uses this: a 5 s flush can hold ~2,100 lines,
+/// and one open per line (as in [`log`]) would be ~2,100
+/// open/append/close syscalls in a burst — a periodic hitch on
+/// the phone. One open per flush keeps the flush cheap. File
+/// only, no stderr mirror: ~400 lines/s would flood logcat's ring
+/// buffer and evict other diagnostics (the single `device_lost`
+/// line IS mirrored, by `diag::device_lost`, for that reason).
+/// Never panics; silently drops the batch when the logger is not
+/// initialized or the write fails.
+pub fn log_batch(lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    let path = match state().lock() {
+        Ok(guard) => guard.path.clone(),
+        Err(_) => return,
+    };
+    let Some(path) = path else {
+        return;
+    };
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        for line in lines {
+            let _ = writeln!(file, "{line}");
+        }
+        // The handle drops here: the batch is on disk before
+        // this returns (append + close per flush).
+    }
 }
 
 /// Like [`log`], with the process's current resident memory

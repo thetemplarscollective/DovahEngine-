@@ -81,6 +81,7 @@ use crate::npc;
 use bevy::app::{App, Plugin, Startup, Update};
 use bevy::asset::{Assets, Handle};
 use bevy::color::Color;
+use bevy::diagnostic::FrameCount;
 use bevy::ecs::prelude::*;
 use bevy::image::Image;
 use bevy::input::keyboard::KeyCode;
@@ -1459,6 +1460,8 @@ impl Plugin for InventoryPlugin {
                     toggle_inventory.run_if(pause_closed),
                     apply_inventory_requests,
                     log_bag_press_outcome,
+                    diag_inventory_window,
+                    crate::texdecode::diag_texture_activity,
                     refresh_inventory_ui,
                     inventory_keys,
                     inventory_drop_key,
@@ -1764,6 +1767,103 @@ fn log_bag_press_outcome(
             Some(outcome),
         ));
     }
+}
+
+/// What the diag menu-window watcher should do on a frame.
+/// Pure (no diag calls) so the transition logic is unit-testable
+/// without the process-global diag flag.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DiagWindowAction {
+    /// No transition.
+    None,
+    /// Menu opened: activate the window, then emit window_start.
+    Start,
+    /// Menu closed: emit window_end, then deactivate unless the
+    /// other menu is still open.
+    End {
+        deactivate: bool,
+    },
+}
+
+/// Pure transition decision for a diag menu-window watcher.
+/// `prev_open` / `now_open` are this menu's state last frame /
+/// this frame; `other_open` is the other menu's state this
+/// frame. Shared by the inventory and pause watchers (pause.rs
+/// calls this).
+pub(crate) fn diag_window_action(
+    prev_open: bool,
+    now_open: bool,
+    other_open: bool,
+) -> DiagWindowAction {
+    if now_open == prev_open {
+        DiagWindowAction::None
+    } else if now_open {
+        DiagWindowAction::Start
+    } else {
+        DiagWindowAction::End {
+            deactivate: !other_open,
+        }
+    }
+}
+
+/// Serializes the diag flag-touching tests (v0.4.31). The diag
+/// flag is process-global, so the watcher/smoke tests that flip
+/// it must not run concurrently — Rust runs tests in parallel
+/// by default, and a concurrent flip between another test's
+/// `update()` and its flag assert is a flake (seen once:
+/// `diag_inventory_window_toggles_the_flag` failed in parallel,
+/// passed in isolation). Ultron's diag tests use `DiagState`
+/// directly and never touch the global, so they need no lock.
+/// Hold the guard for the whole test.
+#[cfg(test)]
+pub(crate) static DIAG_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Diagnostic menu-window watcher (v0.4.31, measurement-only):
+/// watches `InventoryOpen` for transitions and marks the diag
+/// menu window. Follows the `log_bag_press_outcome` observer
+/// pattern — `toggle_inventory` is at Bevy's 16-parameter limit,
+/// so the transition is observed here instead of logged there,
+/// and this covers EVERY open/close path (toggle, cross-menu
+/// requests, seeds) because it watches the resource, not the
+/// call sites. Runs after `toggle_inventory` +
+/// `apply_inventory_requests`, so it sees the transition in the
+/// frame it happens.
+/// Ordering contract with `diag::event`: `window_start` is
+/// emitted AFTER `set_window_active(true)` and `window_end`
+/// BEFORE `set_window_active(false)`, so both lines are recorded
+/// even though `event()` is a no-op while the window is inactive.
+/// CRITICAL LIMITATION: CPU completion of a render node only
+/// establishes CPU-side recording/scheduling; it does NOT prove
+/// the associated GPU work finished.
+fn diag_inventory_window(
+    open: Res<InventoryOpen>,
+    pause_open: Option<Res<crate::pause::PauseOpen>>,
+    frame: Option<Res<FrameCount>>,
+    mut prev: Local<bool>,
+) {
+    let action = diag_window_action(
+        *prev,
+        open.0,
+        pause_open.map(|o| o.0).unwrap_or(false),
+    );
+    if action == DiagWindowAction::None {
+        return;
+    }
+    let frame_id = frame.map(|f| f.0).unwrap_or(0);
+    match action {
+        DiagWindowAction::None => unreachable!(),
+        DiagWindowAction::Start => {
+            crate::diag::set_window_active(true);
+            crate::diag::event("none", frame_id, "window_start", "inventory");
+        }
+        DiagWindowAction::End { deactivate } => {
+            crate::diag::event("none", frame_id, "window_end", "inventory");
+            if deactivate {
+                crate::diag::set_window_active(false);
+            }
+        }
+    }
+    *prev = open.0;
 }
 
 /// Consume a cross-menu open/close request (UI milestone 2):
@@ -4362,5 +4462,54 @@ mod tests {
             .resource::<crate::interact::Pickupables>()
             .items
             .is_empty());
+    }
+
+    /// The diag window transition decision (v0.4.31): pure logic,
+    /// all six cases.
+    #[test]
+    fn diag_window_action_covers_all_transitions() {
+        use DiagWindowAction::*;
+        assert_eq!(diag_window_action(false, false, false), None);
+        assert_eq!(diag_window_action(true, true, false), None);
+        assert_eq!(diag_window_action(false, true, false), Start);
+        assert_eq!(diag_window_action(false, true, true), Start);
+        assert_eq!(
+            diag_window_action(true, false, false),
+            End { deactivate: true }
+        );
+        // The other menu still open: emit window_end but keep
+        // the flag on.
+        assert_eq!(
+            diag_window_action(true, false, true),
+            End { deactivate: false }
+        );
+    }
+
+    /// The inventory diag watcher toggles the window flag on
+    /// open/close (v0.4.31). Minimal app: only the watcher
+    /// system, no plugins — so `FrameCount` is absent and the
+    /// frame falls back to 0. (The diag flag is process-global;
+    /// this test resets it first and asserts immediately after
+    /// each update.)
+    #[test]
+    fn diag_inventory_window_toggles_the_flag() {
+        use bevy::app::Update;
+        // Serialize with the other flag-touching tests (the
+        // diag flag is process-global).
+        let _diag_guard = DIAG_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::diag::set_window_active(false);
+        let mut app = App::new();
+        app.insert_resource(InventoryOpen(false))
+            .add_systems(Update, diag_inventory_window);
+        app.update();
+        assert!(!crate::diag::is_window_active());
+        app.world_mut().resource_mut::<InventoryOpen>().0 = true;
+        app.update();
+        assert!(crate::diag::is_window_active());
+        app.world_mut().resource_mut::<InventoryOpen>().0 = false;
+        app.update();
+        assert!(!crate::diag::is_window_active());
     }
 }

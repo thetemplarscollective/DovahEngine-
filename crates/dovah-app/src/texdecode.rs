@@ -64,6 +64,7 @@
 //! works, just slowly. Tests never insert the pool, so they
 //! exercise the synchronous path.
 
+use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use std::collections::HashMap;
@@ -1504,6 +1505,86 @@ impl CacheSnapshotTimer {
 /// separates these lines from the build-done `texture cache:`
 /// line in greps; the counters after it are
 /// [`CacheStats::summary`], identical in format.
+/// Pure delta rendering for the texture-activity sampler: `None`
+/// when nothing changed (the expected case during a menu
+/// window — no scene builds, no boundary evictions), else the
+/// `resource` detail line with the raw counter deltas (kind,
+/// size, count). Raw deltas only — no derived "created" count
+/// (a Ready entry can also leave via `mark_missing`, which is
+/// not an eviction, so `ready` delta + evictions would
+/// underestimate creations). The actual GPU upload is NOT
+/// observable from the cache (it happens in Bevy's render world
+/// when the `Image` asset is extracted, ~1–2 frames after
+/// `mark_ready`); the creation event here is the closest
+/// observable.
+fn texture_activity_detail(old: &CacheStats, now: &CacheStats) -> Option<String> {
+    if now.ready == old.ready
+        && now.bytes == old.bytes
+        && now.evictions == old.evictions
+        && now.evicted_bytes == old.evicted_bytes
+        && now.jobs == old.jobs
+        && now.re_decodes == old.re_decodes
+        && now.hits == old.hits
+        && now.misses == old.misses
+    {
+        return None;
+    }
+    Some(format!(
+        "textures ready={:+} bytes={:+}B evicted={} evicted_bytes={}B jobs={:+} re_decodes={:+} hits={:+} misses={:+}",
+        now.ready as i64 - old.ready as i64,
+        now.bytes as i64 - old.bytes as i64,
+        now.evictions - old.evictions,
+        now.evicted_bytes - old.evicted_bytes,
+        now.jobs as i64 - old.jobs as i64,
+        now.re_decodes as i64 - old.re_decodes as i64,
+        now.hits as i64 - old.hits as i64,
+        now.misses as i64 - old.misses as i64,
+    ))
+}
+
+/// Diagnostic texture-activity sampler (v0.4.31,
+/// measurement-only): while a menu window is active, watches
+/// the texture cache's cumulative counters and emits one `diag:`
+/// `resource` event per change. The cache is quiet during a
+/// menu window (all `mark_ready` / eviction calls live in the
+/// scene-build path, which runs only in `AppState::Spawning`),
+/// so the expected output is ZERO lines — a line here means a
+/// delayed decode landed or an eviction fired while the menu
+/// was open. The baseline is recorded silently on the first
+/// active frame and reset whenever the window is inactive, so
+/// inter-window scene-build activity never produces a spurious
+/// delta. Registered from `InventoryPlugin` (the only plugin
+/// this file's owner can register from — it is window-gated, so
+/// it covers the pause window too; do NOT also register it from
+/// `lib.rs` or it will run twice per frame).
+/// CRITICAL LIMITATION: CPU completion of a render node only
+/// establishes CPU-side recording/scheduling; it does NOT prove
+/// the associated GPU work finished.
+pub fn diag_texture_activity(
+    cache: Option<Res<TextureCache>>,
+    frame: Option<Res<FrameCount>>,
+    mut prev: Local<Option<CacheStats>>,
+) {
+    if !crate::diag::is_window_active() {
+        *prev = None;
+        return;
+    }
+    let Some(cache) = cache else {
+        *prev = None;
+        return;
+    };
+    let now = cache.stats();
+    let Some(old) = prev.as_ref() else {
+        *prev = Some(now);
+        return;
+    };
+    if let Some(detail) = texture_activity_detail(old, &now) {
+        let frame_id = frame.map(|f| f.0).unwrap_or(0);
+        crate::diag::event("none", frame_id, "resource", &detail);
+    }
+    *prev = Some(now);
+}
+
 pub fn log_cache_snapshot(
     mut timer: ResMut<CacheSnapshotTimer>,
     cache: Option<Res<TextureCache>>,
@@ -2424,5 +2505,104 @@ mod tests {
         cache.mark_missing(b);
         assert_eq!(cache.scene_set_bytes(0x1), (2, mib));
         assert_eq!(cache.scene_set_bytes(0x9999), (0, 0));
+    }
+
+    fn diag_stats(
+        ready: usize,
+        bytes: u64,
+        evictions: u64,
+        evicted_bytes: u64,
+        jobs: u64,
+        re_decodes: u64,
+        hits: u64,
+        misses: u64,
+    ) -> CacheStats {
+        CacheStats {
+            ready,
+            bytes,
+            evictions,
+            evicted_bytes,
+            distinct: 0,
+            jobs,
+            re_decodes,
+            hits,
+            misses,
+        }
+    }
+
+    /// The texture-activity delta (v0.4.31): quiet when nothing
+    /// changed, a `resource` detail line otherwise, with signed
+    /// deltas.
+    #[test]
+    fn texture_activity_detail_quiet_and_deltas() {
+        let base = diag_stats(221, 2338 * 1024 * 1024, 1483, 10_000, 1704, 1205, 53061, 1704);
+        assert_eq!(texture_activity_detail(&base, &base), None);
+        // Two creations: ready +2, bytes +3 MiB, jobs +2.
+        let created = diag_stats(
+            223,
+            2341 * 1024 * 1024,
+            1483,
+            10_000,
+            1706,
+            1205,
+            53061,
+            1706,
+        );
+        let line = texture_activity_detail(&base, &created).expect("a change");
+        assert!(line.contains("ready=+2"), "line: {line}");
+        assert!(line.contains("bytes=+3145728B"), "line: {line}");
+        assert!(line.contains("jobs=+2"), "line: {line}");
+        // One eviction: ready -1, bytes -1 MiB, evicted +1.
+        let evicted = diag_stats(
+            220,
+            2337 * 1024 * 1024,
+            1484,
+            10_000 + 1024 * 1024,
+            1704,
+            1205,
+            53061,
+            1704,
+        );
+        let line = texture_activity_detail(&base, &evicted).expect("a change");
+        assert!(line.contains("ready=-1"), "line: {line}");
+        assert!(line.contains("evicted=1"), "line: {line}");
+        assert!(line.contains("evicted_bytes=1048576B"), "line: {line}");
+    }
+
+    /// The texture-activity system runs without panicking and
+    /// stays silent while the window is inactive (v0.4.31).
+    /// Minimal app: only the sampler system + a cache resource.
+    /// (Emission is not observable through the scope-doc diag
+    /// interface — the pure `texture_activity_detail` test above
+    /// carries the delta coverage.)
+    #[test]
+    fn diag_texture_activity_smoke() {
+        use bevy::app::Update;
+        // Serialize with the other flag-touching tests (the
+        // diag flag is process-global).
+        let _diag_guard = crate::inventory::DIAG_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::diag::set_window_active(false);
+        let mut app = App::new();
+        app.insert_resource(TextureCache::new(4096u64 * 1024 * 1024))
+            .add_systems(Update, diag_texture_activity);
+        app.update();
+        crate::diag::set_window_active(true);
+        app.update(); // Baseline recorded silently.
+        app.update(); // Quiet: no change, no event.
+        let mib = 1024 * 1024;
+        app.world_mut()
+            .resource_mut::<TextureCache>()
+            .mark_ready(
+                TextureKey::Normal {
+                    path: "smoke.dds".to_string(),
+                },
+                Handle::default(),
+                mib,
+            );
+        app.update(); // Change: one `resource` event emitted.
+        crate::diag::set_window_active(false);
+        app.update(); // Inactive: baseline reset, no event.
     }
 }

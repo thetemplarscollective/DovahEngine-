@@ -1275,6 +1275,13 @@ fn install_wgpu_error_handlers(render_device: Res<RenderDevice>) {
     }));
     device.set_device_lost_callback(|reason, message| {
         crate::startup_log::log(&format!("wgpu device lost: {reason:?} — {message}"));
+        // v0.4.31 diagnostic (Ultron): record the loss in the
+        // diag sequence (last frame + last completed node per
+        // view) and flush the ring at once — the process may exit
+        // within milliseconds. This is the ONLY hook point: a
+        // second set_device_lost_callback would REPLACE this
+        // handler and break the clean-exit behaviour below.
+        crate::diag::device_lost(&format!("{reason:?} — {message}"));
         DEVICE_ERROR.store(true, Ordering::SeqCst);
     });
     crate::startup_log::log("wgpu error handlers installed (forwarding to startup log)");

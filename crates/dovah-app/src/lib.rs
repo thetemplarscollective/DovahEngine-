@@ -84,6 +84,7 @@ pub mod config;
 /// conversion path instead of a copy that drifts (pine_light_test).
 pub mod convert;
 pub mod coords;
+mod diag; // v0.4.31 measurement-only GPU-submission diagnostic (Ultron).
 mod dialogue;
 mod diskcache;
 pub mod doors;
@@ -1257,6 +1258,13 @@ fn run() -> Result<(), String> {
                 // Vulkan/DX12 record GPU time; other backends
                 // record CPU time only. Added on both paths.
                 .add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
+                // v0.4.31 measurement-only GPU-submission
+                // diagnostic (Ultron): per-frame CPU progress
+                // through the render-graph nodes while a menu is
+                // open, into the `diag` ring buffer. Observation
+                // only — no node is reordered, wrapped, or
+                // replaced. Added on both paths.
+                .add_plugins(crate::render_diag::DiagPlugin)
                 // The state machine (Loading -> Spawning ->
                 // InGame) is shared with the windowed path —
                 // the screenshot runner pumps Spawning until the
@@ -1610,6 +1618,9 @@ fn build_windowed_app(
         // time (same plugin as the screenshot branch — both
         // paths, so the phone log carries the `gpu:` line).
         .add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
+        // v0.4.31 measurement-only GPU-submission diagnostic
+        // (Ultron) — same plugin as the screenshot branch.
+        .add_plugins(crate::render_diag::DiagPlugin)
         .init_state::<AppState>()
         .init_resource::<DoorState>()
         .init_resource::<doors::DoorMemory>()
@@ -3012,6 +3023,11 @@ pub fn main() {
     // app's files folder when permission is denied) as
     // `dovahengine-startup.log`; Dylan sends that file to Jarvis.
     startup_log::install_panic_hook();
+    // v0.4.31 diagnostic: flush the diag ring buffer before the
+    // startup-log hook runs, so a panic's diagnostic record is
+    // preserved. MUST come after install_panic_hook() (it chains
+    // onto that hook); the flush is guarded and cannot abort.
+    crate::diag::install_panic_hook_chain();
     let log_path = startup_log::init();
     startup_log::log_rss(&format!(
         "main entry (dovah-app v{}), log at {}",

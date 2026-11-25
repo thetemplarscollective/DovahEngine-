@@ -236,6 +236,334 @@ fn apply_flame_mode(
     ));
 }
 
+/// ---------------------------------------------------------------------------
+/// v0.4.31 measurement-only GPU-submission diagnostic (Ultron).
+///
+/// Observation-only per-frame CPU progress through the Bevy
+/// render-graph nodes, per view/camera (main + item), written to
+/// the shared `diag` ring buffer (see `diag.rs`) while a menu is
+/// open. Nothing here reorders, wraps, or replaces any node: the
+/// observers are ordinary systems ordered immediately before /
+/// after the pass systems they bracket, in the same schedules.
+/// The passes themselves are untouched.
+///
+/// # What is bracketed (and what is not)
+///
+/// - Render schedule: `render_system` enter/exit (the whole
+///   graph + submit + present, CPU-side) and `present` (the
+///   `window.present()` call inside `render_system` returning —
+///   CPU-side only; it does NOT prove the GPU presented).
+/// - RenderGraph schedule: graph enter/exit, and the
+///   `RenderGraphSystems::Submit` set enter/exit — the pending
+///   command buffers are submitted to the queue inside that set
+///   (`submit_pending_command_buffers` is `pub(crate)` in
+///   bevy_core_pipeline, so the set is bracketed, not the
+///   function: enter runs after `camera_driver`, exit runs in
+///   the `Finish` set).
+/// - Core3d schedule, per view: the Prepass region
+///   (`.before` / `.after` `Core3dSystems::Prepass` — this
+///   brackets `early_gpu_preprocess` plus the depth prepasses;
+///   `early_gpu_preprocess` itself is NOT publicly importable
+///   (bevy_pbr's `render` module is private), so the prepass
+///   enter may fall just after it — the bracket localizes a
+///   stall to the prepass region either way), `main_opaque_pass_3d`,
+///   `main_transparent_pass_3d`, and `tonemapping` (skipped when
+///   the current view has no `Tonemapping` component — the item
+///   camera has none, so it logs no tonemapping lines).
+/// - `auxiliary_views` is NOT separately bracketed: it is a
+///   sub-phase inside `camera_driver` (the auxiliary view
+///   schedules run before the first root camera, within that one
+///   system), so no system boundary exists around it. The
+///   `camera_driver` span is already in the DiagnosticsStore
+///   (perf.rs reads it as the `auxiliary_views` `gpu:` span).
+/// - The shadow pass is NOT bracketed (out of scope).
+///
+/// # Frame IDs
+///
+/// Render-world systems read `Res<FrameCount>` — extracted from
+/// the main world each frame (`bevy_render` globals) — so the
+/// value equals the main world's count for the frame being
+/// rendered; no offset is applied. `Option<Res<..>>` on purpose
+/// (the v0.2.0 lesson): a minimal app without the resource must
+/// not panic; absent == frame 0.
+///
+/// # The CRITICAL limitation, restated
+///
+/// These lines record CPU progress only. A `node_exit` line
+/// proves the CPU finished recording/scheduling that pass — it
+/// does NOT prove the GPU executed it. See `diag.rs`.
+/// ---------------------------------------------------------------------------
+
+use bevy::diagnostic::FrameCount;
+use bevy::render::camera::ExtractedCamera;
+use bevy::render::renderer::{
+    render_system, RenderGraph, RenderGraphSystems, ViewQuery,
+};
+use bevy::render::view::Tonemapping;
+use bevy::render::{Render, RenderApp};
+use bevy::camera::NormalizedRenderTarget;
+use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
+use bevy::core_pipeline::schedule::{camera_driver, Core3d, Core3dSystems};
+use bevy::core_pipeline::tonemapping::tonemapping;
+
+/// The diagnostic plugin (v0.4.31). Main-world: the periodic
+/// flush system. Render world (`finish`, after `RenderPlugin`
+/// created the `RenderApp`): the node-bracketing observers.
+pub struct DiagPlugin;
+
+impl Plugin for DiagPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, diag_periodic_flush);
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+            return;
+        };
+        render_app
+            .add_systems(
+                Render,
+                (
+                    diag_render_enter.before(render_system),
+                    diag_render_exit.after(render_system),
+                ),
+            )
+            .add_systems(
+                RenderGraph,
+                (
+                    diag_graph_begin.in_set(RenderGraphSystems::Begin),
+                    // Submit-set enter: after camera_driver (the
+                    // last work of the Render set), so the Submit
+                    // set — which submits the pending command
+                    // buffers — has not started yet.
+                    diag_submit_enter
+                        .in_set(RenderGraphSystems::Render)
+                        .after(camera_driver),
+                    // Submit-set exit + graph exit: the Finish set
+                    // runs after the Submit set (sets are chained).
+                    diag_graph_finish.in_set(RenderGraphSystems::Finish),
+                ),
+            )
+            .add_systems(
+                Core3d,
+                (
+                    diag_prepass_enter.before(Core3dSystems::Prepass),
+                    diag_prepass_exit.after(Core3dSystems::Prepass),
+                    diag_opaque_enter.before(main_opaque_pass_3d),
+                    diag_opaque_exit.after(main_opaque_pass_3d),
+                    diag_transparent_enter.before(main_transparent_pass_3d),
+                    diag_transparent_exit.after(main_transparent_pass_3d),
+                    diag_tonemapping_enter.before(tonemapping),
+                    diag_tonemapping_exit.after(tonemapping),
+                ),
+            );
+    }
+}
+
+/// `FrameCount` as seen by the calling (render) world, or 0 when
+/// the resource is absent (minimal apps).
+fn diag_frame(frame_count: Option<Res<FrameCount>>) -> u32 {
+    frame_count.map(|f| f.0).unwrap_or(0)
+}
+
+/// Classify the current view by its render target: the world
+/// camera targets the window (`main`), the item-preview camera
+/// targets an image (`item`). Anything else is `none`.
+fn classify_view(camera: &ExtractedCamera) -> &'static str {
+    match &camera.target {
+        Some(NormalizedRenderTarget::Window(_)) => "main",
+        Some(NormalizedRenderTarget::Image(_)) => "item",
+        _ => "none",
+    }
+}
+
+/// Flush the diagnostic ring at most every 5 s (main world).
+/// The check is a single `Instant` comparison per frame; the
+/// flush itself is a no-op when the buffer is empty, so this
+/// costs nothing outside a menu window.
+fn diag_periodic_flush(mut timer: Local<DiagFlushTimer>) {
+    let now = std::time::Instant::now();
+    match timer.last {
+        None => timer.last = Some(now),
+        Some(last) if now.duration_since(last) >= std::time::Duration::from_secs(5) => {
+            timer.last = Some(now);
+            crate::diag::flush();
+        }
+        _ => {}
+    }
+}
+
+/// Per-plugin state for [`diag_periodic_flush`]: when the last
+/// flush happened (`None` until the first frame).
+#[derive(Default)]
+struct DiagFlushTimer {
+    last: Option<std::time::Instant>,
+}
+
+// --- Render-schedule brackets (view "none": one frame, all views) ---
+
+/// `render_system` is about to run: the graph, the post-graph
+/// submit, and present all follow (CPU-side).
+fn diag_render_enter(frame_count: Option<Res<FrameCount>>) {
+    crate::diag::event("none", diag_frame(frame_count), "node_enter", "render");
+}
+
+/// `render_system` returned: the graph ran, the post-graph
+/// submit ran, and `window.present()` returned — all CPU-side.
+/// The `present` line marks the CPU return of present, NOT GPU
+/// presentation (see the module docs).
+fn diag_render_exit(frame_count: Option<Res<FrameCount>>) {
+    let frame = diag_frame(frame_count);
+    crate::diag::event("none", frame, "node_exit", "render");
+    crate::diag::event(
+        "none",
+        frame,
+        "present",
+        "window.present() returned (CPU-side only; GPU presentation not confirmed)",
+    );
+}
+
+// --- RenderGraph-schedule brackets (view "none") ---
+
+/// The RenderGraph schedule is starting (Begin set).
+fn diag_graph_begin(frame_count: Option<Res<FrameCount>>) {
+    crate::diag::event("none", diag_frame(frame_count), "node_enter", "graph");
+}
+
+/// `camera_driver` finished; the Submit set (which submits the
+/// pending command buffers to the queue) is about to run.
+fn diag_submit_enter(frame_count: Option<Res<FrameCount>>) {
+    crate::diag::event(
+        "none",
+        diag_frame(frame_count),
+        "submit_enter",
+        "RenderGraphSystems::Submit follows (queue.submit of pending command buffers)",
+    );
+}
+
+/// The Submit set finished (Finish set runs after it), so the
+/// pending command buffers were submitted (CPU-side), and the
+/// RenderGraph schedule is done.
+fn diag_graph_finish(frame_count: Option<Res<FrameCount>>) {
+    let frame = diag_frame(frame_count);
+    crate::diag::event(
+        "none",
+        frame,
+        "submit_exit",
+        "RenderGraphSystems::Submit done (pending command buffers submitted, CPU-side)",
+    );
+    crate::diag::event("none", frame, "node_exit", "graph");
+}
+
+// --- Core3d-schedule brackets (per view, via ViewQuery) ---
+
+/// Prepass region enter. Brackets `early_gpu_preprocess` plus
+/// the depth prepasses; see the module docs for the one
+/// bracketing imprecision (the enter may fall just after
+/// `early_gpu_preprocess`, whose function is not importable).
+fn diag_prepass_enter(
+    view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>,
+    frame_count: Option<Res<FrameCount>>,
+) {
+    let (camera, _) = view.into_inner();
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_enter",
+        "prepass",
+    );
+}
+
+/// Prepass region exit.
+fn diag_prepass_exit(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, _) = view.into_inner();
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_exit",
+        "prepass",
+    );
+}
+
+/// `main_opaque_pass_3d` enter (this view).
+fn diag_opaque_enter(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, _) = view.into_inner();
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_enter",
+        "main_opaque_pass_3d",
+    );
+}
+
+/// `main_opaque_pass_3d` exit (this view).
+fn diag_opaque_exit(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, _) = view.into_inner();
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_exit",
+        "main_opaque_pass_3d",
+    );
+}
+
+/// `main_transparent_pass_3d` enter (this view).
+fn diag_transparent_enter(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, _) = view.into_inner();
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_enter",
+        "main_transparent_pass_3d",
+    );
+}
+
+/// `main_transparent_pass_3d` exit (this view).
+fn diag_transparent_exit(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, _) = view.into_inner();
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_exit",
+        "main_transparent_pass_3d",
+    );
+}
+
+/// `tonemapping` enter (this view). Skipped when the view has no
+/// `Tonemapping` component ("tonemapping if present"). NOTE: in
+/// the v0.4.31 desktop verification BOTH views carried a
+/// `Tonemapping` component (likely a Bevy camera default), so
+/// this branch did not fire there and both views logged
+/// tonemapping lines; the skip is a guard, not a claim about
+/// which views have the component.
+fn diag_tonemapping_enter(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, tonemapping) = view.into_inner();
+    if tonemapping.is_none() {
+        return;
+    }
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_enter",
+        "tonemapping",
+    );
+}
+
+/// `tonemapping` exit (this view). Skipped when the view has no
+/// `Tonemapping` component.
+fn diag_tonemapping_exit(view: ViewQuery<(&ExtractedCamera, Option<&Tonemapping>)>, frame_count: Option<Res<FrameCount>>) {
+    let (camera, tonemapping) = view.into_inner();
+    if tonemapping.is_none() {
+        return;
+    }
+    crate::diag::event(
+        classify_view(camera),
+        diag_frame(frame_count),
+        "node_exit",
+        "tonemapping",
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
