@@ -10208,3 +10208,34 @@ Jarvis** (suite re-run on the reviewed tree: **516 passed /
   floor assertion, 20 GiB → 4 GiB). T22, the test_cache
   helper, and the split/token tests verified unaffected
   with per-test reasoning.
+
+**§125 delivery (2026-11-25):** v0.4.33 APK built from
+782fcc1 (worktree, −j 1 under lock, ~31 min).
+`dovahengine-v0.4.33.apk`, 523,512,481 B, sha256
+`b4d54bc44051ec51b84e485ec2a6d060ab6ec370451a52282635b
+ba40f830670`, versionCode 16778273, versionName 0.4.33,
+package `com.dovahengine.inntest`, min SDK 26 / target
+34. Verified: aapt badging + xmltree (isGame true,
+appCategory 0), apksigner (1 signer), .so strings carry
+the C0/C1 markers (reserve / volume path / repeat
+decompressions / guard_floor) with diag, Step 0, and P1
+markers intact; lockfile byte-identical post-build in
+both repos (ca7ada84…). Drive file
+**1yb8d1ovc57kHSijNsWVOscUzDXPyJgXC**. Suite at the
+build: 516/0/1, zero warnings. Run procedure:
+`dovahengine-v0433-c1-procedure-20261125.md` (goal files
+dir) — validation criteria fixed in advance there and in
+GPT report #5 §8. Phase B (Dylan's orders, 2026-11-25):
+Ultron's Vulkan diagnostic capability assessment is
+COMPLETE and Jarvis-verified on its load-bearing claims
+(zero device-fault support in the pinned wgpu stack —
+grep-confirmed; DeviceLostReason = Unknown/Destroyed
+only, wgpu-types lib.rs:554; debug-utils gated on
+InstanceFlags::DEBUG; per-pass GPU spans live and ~0.0 ms
+in the death #25 menu window) — headline: identifying
+the timing-out submission's CONTENT is a hard limit of
+this stack + environment (no host PC for AGI/Snapdragon
+Profiler); retired+1 does not discriminate between cause
+families. Church's failure analysis still running at
+this delivery. Phase D integration review follows
+Church + the v0.4.33 phone run.
