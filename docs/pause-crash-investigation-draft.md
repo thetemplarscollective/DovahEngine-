@@ -2285,3 +2285,49 @@ claim the numeric context/timestamp uniquely identifies a Bevy
 pass. Preserve P1; abstain from speculative fixes until a
 controlled test ties one mechanism to this timeout. The
 Trader-leg repeat (§114) remains the standing proposed phone test.
+
+## 17. The Trader-leg repeat — the inventory CRASHED on the full route; death #24 (2026-11-24 ~22:00 EST)
+
+**The decisive test answered.** The exact original route (9
+transitions, Trader included): inventory opened +263.340s, a
+10,408.2 ms CPU render-phase stall at +274.715s, device lost
++280.264s (16.924 s after open), Inventory still open, no pause
+interaction. **Death #24.** Inventory on the full route: **2/2
+crash** (T1 + this run). Inventory on the shortened 7-transition
+route: **1/1 survive** (T1 repeat). This supports the
+accumulation interpretation — but a sharp 7-vs-9 threshold is NOT
+proven (other variables differ; n=1 per condition). Cache at the
+crash: 1,483 evictions / 1,205 re-decodes — identical counts to
+T1. Inventory in the late exterior: 2/3 crash. Pause: 4/4 crash.
+
+**The stall is neither necessary nor sufficient.** This run HAS
+a 10.4 s stall (like T1); death #23 had NO stall. A large
+measured CPU stall does not predict the loss either way.
+
+**The ECS warning is RULED OUT as a necessary cause** (Dylan's
+point): the earlier inventory-close Bevy error cannot be
+necessary because Inventory never closed in this run.
+
+**The startup log itself is NOT in hand** — only GPT's
+line-referenced review. Jarvis has not independently verified
+GPT's line references for this run. The bug report for THIS exact
+crash is still owed (a kernel GPU timeout for this run cannot be
+confirmed from the startup log).
+
+**Church's targeted source investigation is underway** (spawned
+2026-11-24 ~22:01 EST): the additional render view while
+Inventory is open — its camera, rendering passes, resources,
+lifetime, and upload/barrier implications. Read-only; exact
+file:line references, CONFIRMED vs SUSPECTED. (§18 when it
+lands.)
+
+**The smallest useful GPU-submission diagnostic** (after
+Church's audit): cheapest is the bug report for this exact crash
+(no build — confirms or denies a kernel GPU timeout and shows
+the fence state). Next-cheapest is a measurement-only
+instrumentation build recording GPU submission/fence progress
+(GPU timestamp queries bracketing the inventory's render passes,
+or a per-frame submission log) to identify the hanging
+submission. No source changes or APK build authorized by GPT's
+review alone. The wgpu-hal swapchain cleanup panic remains a
+separate downstream issue, not the originating timeout.

@@ -9043,3 +9043,92 @@ timestamp uniquely identify a Bevy pass. Preserve P1 behavior;
 abstain from speculative fixes until a controlled test ties one
 mechanism to this timeout. The Trader-leg repeat (§114) remains
 the standing proposed phone test.
+
+## §116. The Trader-leg repeat — the inventory CRASHED on the full route; death #24 (2026-11-24 ~22:00 EST)
+
+Dylan ran the proposed decisive test (the exact original route,
+Trader included) and sent GPT's review
+(`dovahengine_v0430_full_route_inventory_crash_review_44_7tlk.md`).
+**The startup log itself (2,613 lines) was uploaded to GPT, not
+to Jarvis** — the numbers below are from GPT's line-referenced
+review + Dylan's message, pending the log. Jarvis has NOT
+independently verified GPT's line references for this run.
+
+### The run (GPT's review)
+
+- The original route is FULLY present: inn → exterior → Sven's
+  enter/exit ×3 → Trader enter/ground-floor exit → Riverwood
+  exterior. **Nine `door transition: door` entries, ten finished
+  scene builds** including the initial inn.
+- Final exterior build completed +258.989s. **Inventory opened
+  +263.340s** (4.351 s after the build); bag event +263.628s.
+- Render-phase window at +274.715s: **max 10,408.2 ms, mean
+  2,633.7 ms** — a CPU render-schedule measurement, NOT a GPU
+  timestamp; it does not by itself establish a GPU stall or its
+  cause.
+- Cluster diagnostics: **1 view, 501 indices at +262.228** →
+  **2 views, 3,342 indices at +275.758**. The log alone does not
+  say what created the second view (Church's investigation,
+  §117, is underway).
+- Perf window at +280.248s: max render-phase 1,996.2 ms.
+- **`wgpu device lost: Unknown` at +280.264s — 16.924 s after
+  Inventory opened.** No `inventory closed`, no `pause opened`.
+- Downstream: AppExit::error +280.283; mapped-range panic
+  +280.287; swapchain semaphore panic +280.668; destructor panic
+  +280.708 — familiar downstream symptoms, not evidence the
+  cluster buffer initiated the loss.
+- Cache at the crash window: **221 ready textures, 2,338 MB
+  decoded/uploaded, 1,483 evictions, 499 distinct / 1,704 jobs /
+  1,205 re-decodes** — IDENTICAL eviction/re-decode counts to T1
+  (1,483 / 1,205). GPU image estimate ~2,430 MB, RSS sample
+  879 MB at +280.262 (both estimates, not measured GPU memory).
+  Config: budget 4096, aniso 4, disk cache ON, shadows ON.
+
+### The verdict
+
+- **The decisive test answered:** the inventory CRASHED on the
+  full route. Inventory on the full route (9 transitions): **2/2
+  crash** (T1 + this run). Inventory on the shortened route (7
+  transitions): **1/1 survive** (T1 repeat). This supports the
+  accumulation interpretation — but a sharp 7-vs-9 threshold is
+  NOT proven (GPT's caution: other duration/cache/driver
+  variables differ; n=1 per condition).
+- **Inventory in the late exterior: 2/3 crash** (T1, Trader-leg
+  repeat crashed; T1 repeat survived). **Pause in the late
+  exterior: 4/4 crash** (unchanged).
+- **The stall is neither necessary nor sufficient.** This run HAS
+  a 10.4 s CPU render-phase stall (like T1's 11.0 s); death #23
+  had NO stall. A large measured CPU stall does not predict the
+  loss either way.
+- **The ECS warning is RULED OUT as a necessary cause** (Dylan's
+  point, accepted): the earlier inventory-close Bevy error cannot
+  be necessary for this crash because Inventory never closed. The
+  correlation check (§115) is now moot for necessity.
+- **A kernel GPU timeout for THIS run cannot be confirmed from
+  the startup log.** The bug report from this exact crash is
+  still owed — it would show whether a GPU timeout occurred
+  (like death #23) and the fence state. Do NOT assume the death
+  #23 report describes this run.
+
+### Next steps (Dylan's direction)
+
+1. **Church's targeted source investigation** (spawned 2026-11-24
+   ~22:01 EST): the additional render view while Inventory is
+   open — its camera, rendering passes, resources, lifetime, and
+   upload/barrier implications. Read-only; report with exact
+   file:line references, CONFIRMED vs SUSPECTED. (§117 when it
+   lands.)
+2. **The smallest useful GPU-submission diagnostic** (after
+   Church's audit): the cheapest is the bug report for THIS exact
+   crash (no build — it would confirm or deny a kernel GPU
+   timeout and show the fence state). The next-cheapest is a
+   measurement-only instrumentation build that records GPU
+   submission/fence progress (e.g., GPU timestamp queries
+   bracketing the inventory's render passes, or a per-frame
+   submission log) — to identify the hanging submission. No
+   source changes or APK build are authorized by GPT's review
+   alone.
+3. The wgpu-hal swapchain cleanup panic remains a separate
+   downstream reliability issue, not the originating timeout.
+
+### Death tally: 24 (PANIC/WGPU now 6: 4 pause + 2 inventory).
