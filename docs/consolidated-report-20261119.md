@@ -9991,3 +9991,64 @@ eviction policies, Skyrim assets, rendering quality,
 combat, or forge. The unresolved GPU timeout remains
 parked; **if a new build crashes, that investigation
 reopens immediately.**
+
+## §123. C0 implemented + reviewed — disk-cache instrumentation, zero behavior change (2026-11-25)
+
+Implemented by Cortana per §122's specification (2 files,
++562/−31), **reviewed line-by-line and re-tested by Jarvis**
+(suite re-run on the reviewed tree: **514 passed / 0 failed /
+1 ignored, zero warnings** = the 509 baseline + exactly the
+5 new C0 tests; diskcache filter 30/0).
+
+**diskcache.rs:**
+- **Per-decision record line** for every write reservation:
+  `disk cache: reserve type=<texture|bake>
+  decision=<accept|reject> reason=<token> size=<bytes>
+  free_raw=<bytes|none> total=<bytes|none> reserved=<bytes>
+  effective_free=<bytes|none> floor=<bytes|none>` — emitted
+  by `reserve` OUTSIDE the accounting lock. Reason tokens:
+  `ok`, `guard_floor`, `volume_unmeasurable`, `budget_full`,
+  `oversize`, `budget_zero`, `key_in_flight`. Rejections
+  carry raw statvfs free, total, and outstanding
+  reservations, so `raw − reserved = effective` is checkable
+  from the log — the reservation suspect and the statvfs
+  suspect are now separable.
+- **Volume line at cache open:** the exact statvfs path (the
+  cache dir), raw (free, total), and the implied floor.
+- **Trip line** keeps its historical wording as a prefix
+  (old greps match) with the first trip's measured numbers
+  appended.
+- **Counter split:** `texture_hits/texture_misses/
+  bake_hits/bake_misses` incremented alongside the combined
+  counters at all five `read` sites via `note_hit`/
+  `note_miss`; the invariant (combined == sum of split) is
+  test-pinned.
+- **Zero-behavior-change evidence:** `free_space_guard_
+  allows` is NOT modified; the budget, atomic writes, hash
+  verification, and invalidation paths are untouched. The
+  only refactor is outcome-preserving: `reserve`'s combined
+  pre-check condition became three named checks in the SAME
+  order with the SAME outcomes, and `reserve_decide` builds
+  its record from the guard's own inputs before any
+  accounting mutation (the record feeds only the log).
+  Deviations (2, documented in the handoff): `write()`'s
+  pre-validation refusals (caller-bug guards that return
+  before any reservation) emit no decision line — they are
+  not reservation decisions; the defensive pre-check paths
+  perform one measurement purely to complete their record.
+
+**scene.rs:** build-start snapshot of the in-memory
+`distinct` count beside the existing disk snapshot; the
+build-done lines gain `remaining budget <n> MB` and the
+appended split deltas + derived **repeat decompressions**
+(texture-misses delta − distinct delta, floored at 0; exact
+under the nk7n conditions; in a warm-start run a first-time
+key hitting a persisted entry can only push it toward the
+floor — documented).
+
+**The pinning test** (`c0_guard_at_phone_volume_scale`):
+at 93 GB free of a 512 GB volume the guard ADMITS — so the
+nk7n trip cannot be explained by the percentage floor at
+93 GB free; the measured free at trip time must have been
+far lower. The v0.4.32 run's record lines will show which
+term (raw free vs reservations) made it so.

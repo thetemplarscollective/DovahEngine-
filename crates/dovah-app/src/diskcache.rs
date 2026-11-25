@@ -564,6 +564,38 @@ pub struct CacheStats {
     pub bytes_saved: u64,
     pub corrupt: u64,
     pub stale: u64,
+    /// C0 (§122): the per-entry-type split of `hits`/`misses`.
+    /// The combined counters cannot separate texture lookups
+    /// from terrain-bake lookups (both go through `read`); the
+    /// split can. Incremented alongside the combined counters
+    /// at every site in `read` — `hits == texture_hits +
+    /// bake_hits` and `misses == texture_misses + bake_misses`
+    /// hold at all times. Instrumentation only: no decision
+    /// reads these.
+    pub texture_hits: u64,
+    pub texture_misses: u64,
+    pub bake_hits: u64,
+    pub bake_misses: u64,
+}
+
+impl CacheStats {
+    /// Count one read hit, combined and per-type (C0, §122).
+    fn note_hit(&mut self, entry_type: EntryType) {
+        self.hits += 1;
+        match entry_type {
+            EntryType::Texture => self.texture_hits += 1,
+            EntryType::Bake => self.bake_hits += 1,
+        }
+    }
+
+    /// Count one read miss, combined and per-type (C0, §122).
+    fn note_miss(&mut self, entry_type: EntryType) {
+        self.misses += 1;
+        match entry_type {
+            EntryType::Texture => self.texture_misses += 1,
+            EntryType::Bake => self.bake_misses += 1,
+        }
+    }
 }
 
 /// What a cache read expects the entry to be (rev2 §2.1, §2.4).
@@ -782,20 +814,104 @@ enum InvalidKind {
     Stale,
 }
 
+/// Why a reservation was refused (C0, §122): the distinct
+/// refusal causes the decision path can produce, each with a
+/// stable log token. This only NAMES the decision — the
+/// decision itself (grant vs refuse, and when) is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReserveRefusal {
+    /// The free-space guard refused: effective free minus the
+    /// write size would land below the floor (§2.10).
+    GuardFloor,
+    /// statvfs could not measure the volume — fail closed
+    /// (§2.10).
+    VolumeUnmeasurable,
+    /// The entry alone exceeds the whole disk budget.
+    Oversize,
+    /// The cache was constructed with a zero budget
+    /// (defensive; production always passes a positive one).
+    BudgetZero,
+    /// Another writer already owns this key (defensive; the
+    /// worker dedup makes it unreachable in production).
+    KeyInFlight,
+    /// Even after evicting everything evictable, the write
+    /// does not fit — outstanding reservations hold the
+    /// budget.
+    BudgetFull,
+}
+
+impl ReserveRefusal {
+    /// The stable token for the decision log line.
+    fn token(self) -> &'static str {
+        match self {
+            ReserveRefusal::GuardFloor => "guard_floor",
+            ReserveRefusal::VolumeUnmeasurable => "volume_unmeasurable",
+            ReserveRefusal::Oversize => "oversize",
+            ReserveRefusal::BudgetZero => "budget_zero",
+            ReserveRefusal::KeyInFlight => "key_in_flight",
+            ReserveRefusal::BudgetFull => "budget_full",
+        }
+    }
+}
+
+/// The measured numbers behind one reservation decision
+/// (C0, §122): captured under the accounting lock, logged by
+/// `reserve` outside it (logging is I/O). The free-space
+/// fields are `None` only when the volume could not be
+/// measured — the fail-closed path — and then `effective_free`
+/// and `floor` are `None` too. Nothing in the decision path
+/// reads this record; it exists for the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReserveRecord {
+    /// The pending write size the decision was about.
+    size: u64,
+    /// Raw statvfs free bytes (`f_bavail`), when measured.
+    free_raw: Option<u64>,
+    /// Total volume bytes, when measured.
+    total: Option<u64>,
+    /// Outstanding reservation bytes at decision time.
+    reserved: u64,
+    /// `free_raw − reserved` (saturating) — the guard's input.
+    effective_free: Option<u64>,
+    /// `max(2 GiB, total / 10)` for the measured total.
+    floor: Option<u64>,
+}
+
+/// The log token for an entry type (C0 decision line, §122).
+fn entry_type_token(entry_type: EntryType) -> &'static str {
+    match entry_type {
+        EntryType::Texture => "texture",
+        EntryType::Bake => "bake",
+    }
+}
+
+/// Format an optional byte count for a C0 log line (§122):
+/// the number, or `none` when the volume was unmeasurable.
+fn opt_u64(value: Option<u64>) -> String {
+    value
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "none".to_string())
+}
+
 /// The outcome of a reservation attempt, decided under the
 /// accounting lock and acted on outside it (file deletion and
 /// logging are I/O — they never happen while the lock is held).
+/// Every variant carries the C0 decision record (§122).
 enum ReserveOutcome {
     Granted {
         superseded: Option<EntryMeta>,
         evicted_paths: Vec<PathBuf>,
+        record: ReserveRecord,
     },
     /// The free-space guard refused (§2.10) — logged once per
     /// run by the caller.
-    GuardTripped,
+    GuardTripped { record: ReserveRecord },
     /// Refused for any other reason (over budget, oversize
     /// entry, unmeasurable free space, key already in flight).
-    Refused,
+    Refused {
+        reason: ReserveRefusal,
+        record: ReserveRecord,
+    },
 }
 
 /// The persistent disk cache (rev2 §1.3, §2.1–§2.12): entry
@@ -900,6 +1016,26 @@ impl DiskCache {
             logged_write_failure: AtomicBool::new(false),
         };
         cache.rebuild_manifest();
+        // C0 (§122): record the volume the free-space guard
+        // will measure — the exact path every reservation
+        // passes to `volume_free_space` (this cache dir), the
+        // raw (free, total) it measures now, and the floor
+        // those numbers imply. One line per cache open
+        // (production opens exactly one cache). Purely
+        // observational: the measurement feeds nothing.
+        match volume_free_space(&cache.dir) {
+            Some((free, total)) => crate::startup_log::log(&format!(
+                "disk cache: volume path {}, free {} bytes, total {} bytes, guard floor {} bytes",
+                cache.dir.display(),
+                free,
+                total,
+                FREE_SPACE_FLOOR_BYTES.max(total / 10)
+            )),
+            None => crate::startup_log::log(&format!(
+                "disk cache: volume path {}, free space unmeasurable — guard will fail closed",
+                cache.dir.display()
+            )),
+        }
         cache
     }
 
@@ -1140,7 +1276,7 @@ impl DiskCache {
                 _ => {
                     // Absent, or InFlight (a writer owns it —
                     // never touch its file): a miss.
-                    accounting.stats.misses += 1;
+                    accounting.stats.note_miss(expected.entry_type);
                     None
                 }
             }
@@ -1155,7 +1291,7 @@ impl DiskCache {
                     .accounting
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                accounting.stats.hits += 1;
+                accounting.stats.note_hit(expected.entry_type);
                 accounting.stats.bytes_read += entry.data.len() as u64;
                 accounting.stats.bytes_saved += entry.data.len() as u64;
                 Some(entry)
@@ -1169,7 +1305,7 @@ impl DiskCache {
                     .accounting
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                accounting.stats.misses += 1;
+                accounting.stats.note_miss(expected.entry_type);
                 None
             }
             Err(ReadFailure::Invalid(kind)) => {
@@ -1178,7 +1314,7 @@ impl DiskCache {
                     .accounting
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                accounting.stats.misses += 1;
+                accounting.stats.note_miss(expected.entry_type);
                 match kind {
                     InvalidKind::Corrupt => accounting.stats.corrupt += 1,
                     InvalidKind::Stale => accounting.stats.stale += 1,
@@ -1194,7 +1330,7 @@ impl DiskCache {
                     .accounting
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                accounting.stats.misses += 1;
+                accounting.stats.note_miss(expected.entry_type);
                 None
             }
         }
@@ -1394,7 +1530,7 @@ impl DiskCache {
             return false;
         }
         let file_size = HEADER_SIZE as u64 + payload_len;
-        let Some(reservation) = self.reserve(entry.key_hash, file_size) else {
+        let Some(reservation) = self.reserve(entry.entry_type, entry.key_hash, file_size) else {
             return false;
         };
         let header = EntryHeader {
@@ -1469,7 +1605,12 @@ impl DiskCache {
     /// Returns `None` when the write must not proceed (over
     /// budget, oversize entry, guard tripped, free space
     /// unmeasurable, or the key already in flight).
-    pub fn reserve(&self, key_hash: u64, size: u64) -> Option<Reservation<'_>> {
+    pub fn reserve(
+        &self,
+        entry_type: EntryType,
+        key_hash: u64,
+        size: u64,
+    ) -> Option<Reservation<'_>> {
         // Recreate the directory if needed (§2.9 — a mid-run
         // purge must not break the next write, and statvfs
         // needs the path to exist). Best-effort, outside the
@@ -1492,8 +1633,26 @@ impl DiskCache {
                 accounting.entries.get(&key_hash),
                 Some(meta) if meta.state == EntryState::InFlight
             );
-            if size > self.budget_bytes || self.budget_bytes == 0 || in_flight {
-                ReserveOutcome::Refused
+            // C0 (§122): the pre-checks refuse in the same
+            // order and with the same outcome as before; each
+            // now names its reason and carries a measured
+            // record for the decision line. The measurement
+            // feeds only the record — never the decision.
+            if size > self.budget_bytes {
+                ReserveOutcome::Refused {
+                    reason: ReserveRefusal::Oversize,
+                    record: self.measure_record(&accounting, size),
+                }
+            } else if self.budget_bytes == 0 {
+                ReserveOutcome::Refused {
+                    reason: ReserveRefusal::BudgetZero,
+                    record: self.measure_record(&accounting, size),
+                }
+            } else if in_flight {
+                ReserveOutcome::Refused {
+                    reason: ReserveRefusal::KeyInFlight,
+                    record: self.measure_record(&accounting, size),
+                }
             } else {
                 self.reserve_decide(&mut accounting, key_hash, size)
             }
@@ -1502,6 +1661,7 @@ impl DiskCache {
             ReserveOutcome::Granted {
                 superseded,
                 evicted_paths,
+                record,
             } => {
                 // Delete the evicted files OUTSIDE the lock
                 // (§2.12 — file deletion is I/O). The map
@@ -1510,6 +1670,7 @@ impl DiskCache {
                 for path in evicted_paths {
                     let _ = fs::remove_file(path);
                 }
+                self.log_reserve_decision(entry_type, "accept", "ok", &record);
                 Some(Reservation {
                     cache: self,
                     key_hash,
@@ -1518,12 +1679,81 @@ impl DiskCache {
                     consumed: false,
                 })
             }
-            ReserveOutcome::GuardTripped => {
-                self.note_guard_trip();
+            ReserveOutcome::GuardTripped { record } => {
+                self.log_reserve_decision(
+                    entry_type,
+                    "reject",
+                    ReserveRefusal::GuardFloor.token(),
+                    &record,
+                );
+                self.note_guard_trip(&record);
                 None
             }
-            ReserveOutcome::Refused => None,
+            ReserveOutcome::Refused { reason, record } => {
+                self.log_reserve_decision(entry_type, "reject", reason.token(), &record);
+                None
+            }
         }
+    }
+
+    /// Measure the volume exactly as the guard does (test
+    /// override first, else statvfs) and build the C0 decision
+    /// record for a decision taken at this point (§122). The
+    /// numbers feed only the log line — no decision reads the
+    /// record. Called under the accounting lock (statvfs under
+    /// this lock is the guard's own existing pattern).
+    fn measure_record(&self, accounting: &Accounting, size: u64) -> ReserveRecord {
+        let measured = match accounting.free_space_override {
+            Some((free, total)) => Some((free, total)),
+            None => volume_free_space(&self.dir),
+        };
+        match measured {
+            Some((free, total)) => ReserveRecord {
+                size,
+                free_raw: Some(free),
+                total: Some(total),
+                reserved: accounting.reserved_bytes,
+                effective_free: Some(free.saturating_sub(accounting.reserved_bytes)),
+                floor: Some(FREE_SPACE_FLOOR_BYTES.max(total / 10)),
+            },
+            None => ReserveRecord {
+                size,
+                free_raw: None,
+                total: None,
+                reserved: accounting.reserved_bytes,
+                effective_free: None,
+                floor: None,
+            },
+        }
+    }
+
+    /// Emit the C0 per-decision record line (§122): one
+    /// compact line per reservation decision, carrying the
+    /// entry type, the decision, the reason token, the
+    /// pending write size, and the guard arithmetic — raw
+    /// free, total, outstanding reservations, effective free
+    /// (raw − reserved), and the floor — so the guard's
+    /// behaviour is fully checkable from the log. Called by
+    /// `reserve` OUTSIDE the accounting lock (logging is I/O).
+    fn log_reserve_decision(
+        &self,
+        entry_type: EntryType,
+        decision: &str,
+        reason: &str,
+        record: &ReserveRecord,
+    ) {
+        crate::startup_log::log(&format!(
+            "disk cache: reserve type={} decision={} reason={} size={} free_raw={} total={} reserved={} effective_free={} floor={}",
+            entry_type_token(entry_type),
+            decision,
+            reason,
+            record.size,
+            opt_u64(record.free_raw),
+            opt_u64(record.total),
+            record.reserved,
+            opt_u64(record.effective_free),
+            opt_u64(record.floor),
+        ));
     }
 
     /// The reservation decision, under the accounting lock: the
@@ -1545,12 +1775,37 @@ impl DiskCache {
             Some((free, total)) => (free, total),
             None => match volume_free_space(&self.dir) {
                 Some(v) => v,
-                None => return ReserveOutcome::Refused,
+                None => {
+                    return ReserveOutcome::Refused {
+                        reason: ReserveRefusal::VolumeUnmeasurable,
+                        record: ReserveRecord {
+                            size,
+                            free_raw: None,
+                            total: None,
+                            reserved: accounting.reserved_bytes,
+                            effective_free: None,
+                            floor: None,
+                        },
+                    }
+                }
             },
         };
         let effective_free = free.saturating_sub(accounting.reserved_bytes);
+        // C0 (§122): the decision record, captured at the
+        // guard's own numbers before any accounting mutation —
+        // `reserved` here is the outstanding total the guard
+        // actually charged against the raw free space. The
+        // record feeds only the log; no decision reads it.
+        let record = ReserveRecord {
+            size,
+            free_raw: Some(free),
+            total: Some(total),
+            reserved: accounting.reserved_bytes,
+            effective_free: Some(effective_free),
+            floor: Some(FREE_SPACE_FLOOR_BYTES.max(total / 10)),
+        };
         if !free_space_guard_allows(effective_free, total, size) {
-            return ReserveOutcome::GuardTripped;
+            return ReserveOutcome::GuardTripped { record };
         }
         // Budget check, with lazy writer-driven eviction
         // (§2.12): compute the eviction set first, and apply it
@@ -1587,7 +1842,10 @@ impl DiskCache {
                 // Still does not fit (outstanding reservations
                 // hold the budget) — refuse without evicting
                 // anything.
-                return ReserveOutcome::Refused;
+                return ReserveOutcome::Refused {
+                    reason: ReserveRefusal::BudgetFull,
+                    record,
+                };
             }
         }
         // Apply: evict, supersede, reserve — all under this one
@@ -1622,6 +1880,7 @@ impl DiskCache {
         ReserveOutcome::Granted {
             superseded,
             evicted_paths,
+            record,
         }
     }
 
@@ -1629,12 +1888,23 @@ impl DiskCache {
 
     /// Log a free-space guard trip at most once per run — a
     /// tripped guard must not spam the log with one line per
-    /// refused write.
-    fn note_guard_trip(&self) {
+    /// refused write. C0 (§122): the historical wording is
+    /// kept as the prefix (old greps still match); the first
+    /// trip's measured numbers are appended — the refused
+    /// write size, raw free, total, outstanding reservations,
+    /// effective free, and the floor — so the trip is
+    /// checkable against the volume line from cache open.
+    fn note_guard_trip(&self, record: &ReserveRecord) {
         if !self.logged_guard_trip.swap(true, Ordering::SeqCst) {
-            crate::startup_log::log(
-                "disk cache: free-space guard tripped; cache writes suspended for this run",
-            );
+            crate::startup_log::log(&format!(
+                "disk cache: free-space guard tripped; cache writes suspended for this run (first trip: size={}, free_raw={}, total={}, reserved={}, effective_free={}, floor={})",
+                record.size,
+                opt_u64(record.free_raw),
+                opt_u64(record.total),
+                record.reserved,
+                opt_u64(record.effective_free),
+                opt_u64(record.floor),
+            ));
         }
     }
 
@@ -2692,7 +2962,9 @@ mod tests {
         // evicts the LRU entry to fit, then sits InFlight
         // while 8 threads force eviction around it.
         let held_key = test_key_hash(999);
-        let held = cache.reserve(held_key, 1152).expect("held reservation granted");
+        let held = cache
+            .reserve(EntryType::Texture, held_key, 1152)
+            .expect("held reservation granted");
         let mut handles = Vec::new();
         for t in 0..8u64 {
             let cache = Arc::clone(&cache);
@@ -2779,7 +3051,8 @@ mod tests {
                 // All 8 attempt at once, so every reservation
                 // is outstanding while the others decide.
                 attempt.wait();
-                let reservation = cache.reserve(test_key_hash(500 + t), entry_size);
+                let reservation =
+                    cache.reserve(EntryType::Texture, test_key_hash(500 + t), entry_size);
                 if reservation.is_some() {
                     granted.fetch_add(1, Ordering::SeqCst);
                 }
@@ -2852,5 +3125,215 @@ mod tests {
             "miss at bake N+1"
         );
         assert_eq!(cache.stats().stale, 2);
+    }
+
+    /// C0 (§122): the per-type split counters in `read` —
+    /// texture hits/misses and bake hits/misses increment
+    /// independently (absent, stale, and hit paths), and the
+    /// combined counters stay their exact sum. Instrumentation
+    /// only: the reads behave exactly as before.
+    #[test]
+    fn c0_split_counters_track_entry_types() {
+        let dir = test_dir("c0-split-counters");
+        let cache = test_cache(dir, 64 * 1024 * 1024);
+        // Texture: one hit, one absent miss, one stale miss.
+        let tex_payload = vec![0x42u8; 1024];
+        let tex_key = test_key_hash(700);
+        assert!(write_texture(
+            &cache,
+            tex_key,
+            0x1111,
+            0,
+            &tex_payload,
+            16,
+            16,
+            1
+        ));
+        assert!(
+            cache.read(&expect_texture(tex_key, 0x1111, 0)).is_some(),
+            "texture hit"
+        );
+        assert!(
+            cache
+                .read(&expect_texture(test_key_hash(701), 0x2222, 0))
+                .is_none(),
+            "absent texture miss"
+        );
+        assert!(
+            cache.read(&expect_texture(tex_key, 0x9999, 0)).is_none(),
+            "stale texture miss (source hash moved on)"
+        );
+        // Bake: one hit, one absent miss.
+        let bake_payload = vec![0x24u8; 1024 * 1024 * 4];
+        let bake_key = test_key_hash(702);
+        assert!(write_bake(
+            &cache,
+            bake_key,
+            0x3333,
+            TEXTURE_CACHE_FORMAT_VERSION,
+            &bake_payload
+        ));
+        assert!(
+            cache.read(&expect_bake(bake_key, 0x3333)).is_some(),
+            "bake hit"
+        );
+        assert!(
+            cache
+                .read(&expect_bake(test_key_hash(703), 0x4444))
+                .is_none(),
+            "absent bake miss"
+        );
+        let stats = cache.stats();
+        assert_eq!(stats.texture_hits, 1);
+        assert_eq!(stats.texture_misses, 2, "absent + stale both count");
+        assert_eq!(stats.bake_hits, 1);
+        assert_eq!(stats.bake_misses, 1);
+        // The combined counters are the exact sum of the split.
+        assert_eq!(stats.hits, stats.texture_hits + stats.bake_hits);
+        assert_eq!(stats.misses, stats.texture_misses + stats.bake_misses);
+        assert_eq!(stats.hits, 2);
+        assert_eq!(stats.misses, 3);
+        assert_eq!(stats.stale, 1, "the stale texture miss counted stale");
+    }
+
+    /// C0 (§122): a guard rejection decided by `reserve_decide`
+    /// carries the full measured record — raw free, total,
+    /// outstanding reservations, effective free (raw −
+    /// reserved), and the floor — so the decision line's
+    /// arithmetic is checkable from the log. Pure decision
+    /// path; no log I/O involved. The fake volume has the
+    /// nk7n shape: 512 GB total makes the floor 51.2 GB, above
+    /// the 40 GB actually free.
+    #[test]
+    fn c0_guard_rejection_record_carries_numbers() {
+        let dir = test_dir("c0-guard-record");
+        let cache = DiskCache::open(dir, 4 * 1024 * 1024 * 1024);
+        let gb = 1024 * 1024 * 1024u64;
+        cache.set_free_space_override(40 * gb, 512 * gb);
+        let mut accounting = cache
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // 5 GB already reserved by other writers: the guard
+        // charges it against the raw free space.
+        accounting.reserved_bytes = 5 * gb;
+        let outcome = cache.reserve_decide(&mut accounting, test_key_hash(800), gb);
+        match outcome {
+            ReserveOutcome::GuardTripped { record } => {
+                assert_eq!(record.size, gb);
+                assert_eq!(record.free_raw, Some(40 * gb));
+                assert_eq!(record.total, Some(512 * gb));
+                assert_eq!(record.reserved, 5 * gb);
+                assert_eq!(record.effective_free, Some(35 * gb));
+                assert_eq!(record.floor, Some(512 * gb / 10));
+            }
+            _ => panic!("expected GuardTripped"),
+        }
+        // The refused decision mutated nothing: the outstanding
+        // reservations are as they were, and no entry appeared.
+        assert_eq!(accounting.reserved_bytes, 5 * gb);
+        assert!(accounting.entries.is_empty());
+    }
+
+    /// C0 (§122): the other two `reserve_decide` refusals
+    /// carry their reasons and records — budget_full (the
+    /// guard passes; eviction cannot help because outstanding
+    /// reservations hold the accounted bytes) and
+    /// volume_unmeasurable (fail closed, no numbers).
+    #[test]
+    fn c0_budget_full_and_unmeasurable_records() {
+        let gb = 1024 * 1024 * 1024u64;
+        // Budget-full: budget 1,000 bytes, all of it held by an
+        // outstanding reservation (accounted, no entries to
+        // evict); the guard's fake volume is generous.
+        let dir = test_dir("c0-budget-full");
+        let cache = DiskCache::open(dir, 1000);
+        cache.set_free_space_override(100 * gb, 200 * gb);
+        let mut accounting = cache
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        accounting.accounted_bytes = 1000;
+        accounting.reserved_bytes = 1000;
+        let outcome = cache.reserve_decide(&mut accounting, test_key_hash(801), 100);
+        match outcome {
+            ReserveOutcome::Refused { reason, record } => {
+                assert_eq!(reason, ReserveRefusal::BudgetFull);
+                assert_eq!(record.size, 100);
+                assert_eq!(record.free_raw, Some(100 * gb));
+                assert_eq!(record.total, Some(200 * gb));
+                assert_eq!(record.reserved, 1000);
+                assert_eq!(record.effective_free, Some(100 * gb - 1000));
+                assert_eq!(record.floor, Some(20 * gb));
+            }
+            _ => panic!("expected Refused (budget_full)"),
+        }
+        drop(accounting);
+
+        // Volume-unmeasurable: no override, and the cache dir
+        // deleted after open so statvfs fails — fail closed
+        // with an unmeasured record. (`reserve_decide` is
+        // called directly: `reserve` would recreate the
+        // directory first, §2.9.)
+        let dir2 = test_dir("c0-unmeasurable");
+        let cache2 = DiskCache::open(dir2.clone(), 64 * 1024 * 1024);
+        std::fs::remove_dir_all(&dir2).expect("remove cache dir");
+        let mut accounting2 = cache2
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let outcome2 = cache2.reserve_decide(&mut accounting2, test_key_hash(802), 100);
+        match outcome2 {
+            ReserveOutcome::Refused { reason, record } => {
+                assert_eq!(reason, ReserveRefusal::VolumeUnmeasurable);
+                assert_eq!(record.size, 100);
+                assert_eq!(record.free_raw, None);
+                assert_eq!(record.total, None);
+                assert_eq!(record.reserved, 0);
+                assert_eq!(record.effective_free, None);
+                assert_eq!(record.floor, None);
+            }
+            _ => panic!("expected Refused (volume_unmeasurable)"),
+        }
+    }
+
+    /// C0 (§122): every refusal reason and entry type has its
+    /// stable log token — the decision lines are grepped by
+    /// these strings.
+    #[test]
+    fn c0_refusal_reason_tokens_are_stable() {
+        assert_eq!(ReserveRefusal::GuardFloor.token(), "guard_floor");
+        assert_eq!(
+            ReserveRefusal::VolumeUnmeasurable.token(),
+            "volume_unmeasurable"
+        );
+        assert_eq!(ReserveRefusal::Oversize.token(), "oversize");
+        assert_eq!(ReserveRefusal::BudgetZero.token(), "budget_zero");
+        assert_eq!(ReserveRefusal::KeyInFlight.token(), "key_in_flight");
+        assert_eq!(ReserveRefusal::BudgetFull.token(), "budget_full");
+        assert_eq!(entry_type_token(EntryType::Texture), "texture");
+        assert_eq!(entry_type_token(EntryType::Bake), "bake");
+    }
+
+    /// C0 (§122) pin: the guard's arithmetic at the nk7n
+    /// volume scale. 512 GB total makes the floor 51.2 GB, so
+    /// 93 GB free ADMITS a write — the nk7n trip therefore
+    /// cannot be explained by the percentage floor at 93 GB
+    /// free; the free space the guard measured in that run
+    /// must have been far lower (which is what the C0 record
+    /// lines now surface). The guard function itself is
+    /// unchanged — T11 pins its general behaviour.
+    #[test]
+    fn c0_guard_at_phone_volume_scale() {
+        let gb = 1024 * 1024 * 1024u64;
+        // 93 GB free of 512 GB: admits even a large write.
+        assert!(free_space_guard_allows(93 * gb, 512 * gb, gb));
+        // Landing exactly on the floor after the write: admitted.
+        assert!(free_space_guard_allows(512 * gb / 10 + gb, 512 * gb, gb));
+        // One byte under the floor after the write: refused.
+        assert!(!free_space_guard_allows(512 * gb / 10 + gb - 1, 512 * gb, gb));
+        // 40 GB free: refused despite being far above the 2 GB
+        // absolute floor — the percentage term binds.
+        assert!(!free_space_guard_allows(40 * gb, 512 * gb, gb));
     }
 }

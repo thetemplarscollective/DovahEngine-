@@ -1316,6 +1316,14 @@ pub struct SpawnProgress {
     /// when the cache is off (or when the progress was built
     /// directly by a test, bypassing `begin_spawning`).
     disk_cache_start: Option<crate::diskcache::CacheStats>,
+    /// In-memory texture-cache `distinct` at build start
+    /// (C0, §122): the build-done disk line derives this
+    /// build's repeat decompressions as (disk texture-miss
+    /// delta) − (distinct delta), floored at 0 — a texture
+    /// miss for a key this process has never submitted is a
+    /// first decode, not a repeat. Set by `begin_spawning`
+    /// from the cache; 0 when the cache is absent (tests).
+    tex_distinct_start: u64,
     /// Runtime-texture-cache LRU sequence at build start (P3
     /// part 2): the Finish hook evicts cache entries untouched
     /// since this watermark — textures only the OLD scene
@@ -1457,6 +1465,7 @@ impl SpawnProgress {
             bake_load_us: 0,
             bake_blend_us: 0,
             disk_cache_start: None,
+            tex_distinct_start: 0,
             cache_seq_at_build_start: 0,
             // Step 0 M-1/M-6: measurement fields, zeroed per build.
             m1_build_start: Instant::now(),
@@ -4379,6 +4388,13 @@ pub fn begin_spawning(
     // this), so the reset is clean.
     crate::texdecode::reset_decode_timers();
     progress.disk_cache_start = crate::diskcache::disk_cache().map(|c| c.stats());
+    // C0 (§122): snapshot the in-memory distinct count with
+    // the disk counters — the build-done line derives this
+    // build's repeat decompressions from the two deltas.
+    progress.tex_distinct_start = tex_cache
+        .as_ref()
+        .map(|c| c.stats().distinct)
+        .unwrap_or(0);
     // P3 part 2: the build-start LRU watermark for the second
     // eviction pass — the Finish hook evicts cache entries
     // untouched since this sequence (textures only the OLD
@@ -5209,15 +5225,37 @@ pub(crate) fn spawn_chunk(
                 let start = progress.disk_cache_start.unwrap_or_default();
                 let (extract_us, cache_read_us, bcn_us) =
                     crate::texdecode::decode_timers_snapshot();
+                let used_bytes = cache.accounted_bytes();
                 crate::startup_log::log(&format!(
-                    "disk cache: enabled, budget {} MB, used {} MB, entries {}",
+                    "disk cache: enabled, budget {} MB, used {} MB, entries {}, remaining budget {} MB",
                     cache.budget_bytes() / (1024 * 1024),
-                    cache.accounted_bytes() / (1024 * 1024),
-                    cache.entry_count()
+                    used_bytes / (1024 * 1024),
+                    cache.entry_count(),
+                    cache.budget_bytes().saturating_sub(used_bytes) / (1024 * 1024)
                 ));
+                // C0 (§122): the per-entry-type split deltas
+                // and the derived repeat-decompression count —
+                // this build's disk texture misses that were
+                // NOT first-time keys (first-time keys are the
+                // in-memory distinct delta, snapshotted in
+                // `begin_spawning`). Exact when every job
+                // performed a lookup and no first-time key hit
+                // a warm entry persisted by a previous run;
+                // floored at 0.
+                let texture_hits_d = stats.texture_hits.saturating_sub(start.texture_hits);
+                let texture_misses_d =
+                    stats.texture_misses.saturating_sub(start.texture_misses);
+                let bake_hits_d = stats.bake_hits.saturating_sub(start.bake_hits);
+                let bake_misses_d = stats.bake_misses.saturating_sub(start.bake_misses);
+                let distinct_d = tex_cache
+                    .as_ref()
+                    .map(|c| c.stats().distinct)
+                    .unwrap_or(0)
+                    .saturating_sub(progress.tex_distinct_start);
+                let repeat_decompressions = texture_misses_d.saturating_sub(distinct_d);
                 if summary.terrain_cells > 0 {
                     crate::startup_log::log(&format!(
-                        "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, extract+hash {} ms, cache read {} ms, BCn decode {} ms, bake load {} ms / blend {} ms, evictions {}, corrupt {}, stale {}",
+                        "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, extract+hash {} ms, cache read {} ms, BCn decode {} ms, bake load {} ms / blend {} ms, evictions {}, corrupt {}, stale {}, texture hits {}, texture misses {}, bake hits {}, bake misses {}, repeat decompressions {}",
                         stats.hits.saturating_sub(start.hits),
                         stats.misses.saturating_sub(start.misses),
                         stats.bytes_read.saturating_sub(start.bytes_read) / (1024 * 1024),
@@ -5230,11 +5268,16 @@ pub(crate) fn spawn_chunk(
                         progress.bake_blend_us / 1000,
                         stats.evictions.saturating_sub(start.evictions),
                         stats.corrupt.saturating_sub(start.corrupt),
-                        stats.stale.saturating_sub(start.stale)
+                        stats.stale.saturating_sub(start.stale),
+                        texture_hits_d,
+                        texture_misses_d,
+                        bake_hits_d,
+                        bake_misses_d,
+                        repeat_decompressions
                     ));
                 } else {
                     crate::startup_log::log(&format!(
-                        "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, extract+hash {} ms, cache read {} ms, BCn decode {} ms, evictions {}, corrupt {}, stale {}",
+                        "disk cache: hits {}, misses {}, bytes read {} MB, bytes written {} MB, extract+hash {} ms, cache read {} ms, BCn decode {} ms, evictions {}, corrupt {}, stale {}, texture hits {}, texture misses {}, bake hits {}, bake misses {}, repeat decompressions {}",
                         stats.hits.saturating_sub(start.hits),
                         stats.misses.saturating_sub(start.misses),
                         stats.bytes_read.saturating_sub(start.bytes_read) / (1024 * 1024),
@@ -5245,7 +5288,12 @@ pub(crate) fn spawn_chunk(
                         bcn_us / 1000,
                         stats.evictions.saturating_sub(start.evictions),
                         stats.corrupt.saturating_sub(start.corrupt),
-                        stats.stale.saturating_sub(start.stale)
+                        stats.stale.saturating_sub(start.stale),
+                        texture_hits_d,
+                        texture_misses_d,
+                        bake_hits_d,
+                        bake_misses_d,
+                        repeat_decompressions
                     ));
                 }
             }
