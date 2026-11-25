@@ -110,10 +110,29 @@ pub const MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 /// (`BAKE_SIZE = 1024`, `vtxt.rs:35`), single mip level.
 pub const BAKE_PAYLOAD_BYTES: u64 = 1024 * 1024 * 4;
 
-/// Free-space guard floor (rev2 §2.10, owner §2B): never write
-/// if doing so would leave less than 2 GB free, or less than
-/// 10% of the volume free, whichever is greater.
+/// Free-space guard floor MINIMUM (rev2 §2.10, owner §2B):
+/// the floor never drops below 2 GiB. It is the minimum term
+/// of the C1 floor formula — see `guard_floor_bytes`.
 pub const FREE_SPACE_FLOOR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Free-space guard floor CAP (C1, §122): the percentage term
+/// of the floor never exceeds 4 GiB. Dylan's C1 formula is
+/// `max(2 GiB, min(total / 10, 4 GiB))` — the uncapped 10%
+/// term demanded 49.3 GB free on the phone's 492.9 GB volume
+/// to protect an 8 GiB cache, and the v0.4.32 run (vxab,
+/// §124) refused all 254 writes with ~44.7 GB actually free
+/// and reserved = 0 on every rejection.
+pub const FREE_SPACE_FLOOR_CAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// The free-space guard floor for a volume of `total` bytes
+/// (C1, §122): `max(2 GiB, min(total / 10, 4 GiB))`. The
+/// SINGLE computation of the floor: the guard decision
+/// (`free_space_guard_allows`), the cache-open volume line,
+/// and every C0 decision record all call this, so the
+/// decision and the logged floor can never disagree.
+fn guard_floor_bytes(total: u64) -> u64 {
+    FREE_SPACE_FLOOR_BYTES.max((total / 10).min(FREE_SPACE_FLOOR_CAP_BYTES))
+}
 
 /// xxhash64 of `data` with the format seed (0). The single hash
 /// primitive for the whole module: key hashes, source hashes,
@@ -485,12 +504,14 @@ pub const MAX_MIP_LEVELS: u32 = 15;
 
 /// The free-space guard decision, pure (rev2 §2.10, T11): given
 /// the volume's free and total bytes and the entry size, may we
-/// write? Refuses when writing would leave less than max(2 GB,
-/// 10% of the volume) free. The caller passes the EFFECTIVE free
-/// space (filesystem free minus outstanding reservations,
-/// §2.12) — this function decides on the numbers it is given.
+/// write? Refuses when writing would leave less than the guard
+/// floor free — C1 (§122): max(2 GiB, min(10% of the volume,
+/// 4 GiB)), computed by `guard_floor_bytes`. The caller passes
+/// the EFFECTIVE free space (filesystem free minus outstanding
+/// reservations, §2.12) — this function decides on the numbers
+/// it is given.
 pub fn free_space_guard_allows(free_bytes: u64, total_bytes: u64, size: u64) -> bool {
-    let floor = FREE_SPACE_FLOOR_BYTES.max(total_bytes / 10);
+    let floor = guard_floor_bytes(total_bytes);
     match free_bytes.checked_sub(size) {
         Some(remaining) => remaining >= floor,
         None => false,
@@ -873,7 +894,9 @@ struct ReserveRecord {
     reserved: u64,
     /// `free_raw − reserved` (saturating) — the guard's input.
     effective_free: Option<u64>,
-    /// `max(2 GiB, total / 10)` for the measured total.
+    /// The guard floor for the measured total (C1, §122):
+    /// `guard_floor_bytes(total)` = max(2 GiB, min(total / 10,
+    /// 4 GiB)).
     floor: Option<u64>,
 }
 
@@ -1029,7 +1052,7 @@ impl DiskCache {
                 cache.dir.display(),
                 free,
                 total,
-                FREE_SPACE_FLOOR_BYTES.max(total / 10)
+                guard_floor_bytes(total)
             )),
             None => crate::startup_log::log(&format!(
                 "disk cache: volume path {}, free space unmeasurable — guard will fail closed",
@@ -1714,7 +1737,7 @@ impl DiskCache {
                 total: Some(total),
                 reserved: accounting.reserved_bytes,
                 effective_free: Some(free.saturating_sub(accounting.reserved_bytes)),
-                floor: Some(FREE_SPACE_FLOOR_BYTES.max(total / 10)),
+                floor: Some(guard_floor_bytes(total)),
             },
             None => ReserveRecord {
                 size,
@@ -1802,7 +1825,7 @@ impl DiskCache {
             total: Some(total),
             reserved: accounting.reserved_bytes,
             effective_free: Some(effective_free),
-            floor: Some(FREE_SPACE_FLOOR_BYTES.max(total / 10)),
+            floor: Some(guard_floor_bytes(total)),
         };
         if !free_space_guard_allows(effective_free, total, size) {
             return ReserveOutcome::GuardTripped { record };
@@ -2618,22 +2641,30 @@ mod tests {
 
     /// T11 `free_space_guard_blocks_writes`: the guard function
     /// directly, with injected free-space values (§2.10).
+    /// REWORKED for C1 (§122): the floor is now max(2 GiB,
+    /// min(total/10, 4 GiB)) — on a 100 GB volume the floor is
+    /// the 4 GiB cap, not the pre-C1 10 GB, so the 9 GB case
+    /// and the boundary cases moved to the capped floor.
     #[test]
     fn free_space_guard_blocks_writes() {
         let gb = 1024 * 1024 * 1024u64;
         let mb = 1024 * 1024u64;
         // Available 1 GB → refuse (below the 2 GB floor).
         assert!(!free_space_guard_allows(gb, 100 * gb, mb));
-        // Available 50 GB on a 100 GB volume → allow (floor 10 GB).
+        // Available 50 GB on a 100 GB volume → allow.
         assert!(free_space_guard_allows(50 * gb, 100 * gb, mb));
         // Volume 20 GB with 1.5 GB free → refuse (below the 2 GB floor).
         assert!(!free_space_guard_allows(3 * gb / 2, 20 * gb, mb));
-        // Volume 100 GB with 9 GB free → refuse (below 10%).
-        assert!(!free_space_guard_allows(9 * gb, 100 * gb, mb));
-        // Boundary: exactly floor + size free → allow.
-        assert!(free_space_guard_allows(10 * gb + mb, 100 * gb, mb));
+        // Volume 100 GB with 9 GB free → ALLOW under C1: the
+        // percentage term is capped, so the floor is 4 GiB,
+        // not 10 GB. (Pre-C1 this refused — the vxab run,
+        // §124, is the phone-scale version of this case.)
+        assert!(free_space_guard_allows(9 * gb, 100 * gb, mb));
+        // Boundary at the capped floor: exactly floor + size
+        // free → allow.
+        assert!(free_space_guard_allows(4 * gb + mb, 100 * gb, mb));
         // One byte short of the boundary → refuse.
-        assert!(!free_space_guard_allows(10 * gb + mb - 1, 100 * gb, mb));
+        assert!(!free_space_guard_allows(4 * gb + mb - 1, 100 * gb, mb));
         // The entry itself is bigger than the free space → refuse.
         assert!(!free_space_guard_allows(gb, 100 * gb, 2 * gb));
     }
@@ -3201,15 +3232,23 @@ mod tests {
     /// outstanding reservations, effective free (raw −
     /// reserved), and the floor — so the decision line's
     /// arithmetic is checkable from the log. Pure decision
-    /// path; no log I/O involved. The fake volume has the
-    /// nk7n shape: 512 GB total makes the floor 51.2 GB, above
-    /// the 40 GB actually free.
+    /// path; no log I/O involved.
+    /// REWORKED for C1 (§122): the original numbers (40 GB
+    /// free of 512 GB) only rejected under the pre-C1 floor
+    /// (51.2 GB); under C1's 4 GiB cap they admit. The fake
+    /// volume keeps the phone's 512 GB shape, but raw free is
+    /// now 8 GiB with 5 GiB reserved: effective free is 3 GiB
+    /// and the 1 GiB write would leave 2 GiB — below the
+    /// 4 GiB floor. The reservation term is what trips the
+    /// guard here (8 GiB raw alone would admit), which makes
+    /// the record's raw − reserved = effective arithmetic the
+    /// point of the test, as before.
     #[test]
     fn c0_guard_rejection_record_carries_numbers() {
         let dir = test_dir("c0-guard-record");
         let cache = DiskCache::open(dir, 4 * 1024 * 1024 * 1024);
         let gb = 1024 * 1024 * 1024u64;
-        cache.set_free_space_override(40 * gb, 512 * gb);
+        cache.set_free_space_override(8 * gb, 512 * gb);
         let mut accounting = cache
             .accounting
             .lock()
@@ -3221,11 +3260,11 @@ mod tests {
         match outcome {
             ReserveOutcome::GuardTripped { record } => {
                 assert_eq!(record.size, gb);
-                assert_eq!(record.free_raw, Some(40 * gb));
+                assert_eq!(record.free_raw, Some(8 * gb));
                 assert_eq!(record.total, Some(512 * gb));
                 assert_eq!(record.reserved, 5 * gb);
-                assert_eq!(record.effective_free, Some(35 * gb));
-                assert_eq!(record.floor, Some(512 * gb / 10));
+                assert_eq!(record.effective_free, Some(3 * gb));
+                assert_eq!(record.floor, Some(4 * gb));
             }
             _ => panic!("expected GuardTripped"),
         }
@@ -3264,7 +3303,9 @@ mod tests {
                 assert_eq!(record.total, Some(200 * gb));
                 assert_eq!(record.reserved, 1000);
                 assert_eq!(record.effective_free, Some(100 * gb - 1000));
-                assert_eq!(record.floor, Some(20 * gb));
+                // C1 (§122): a 200 GB volume's floor is the
+                // 4 GiB cap (pre-C1 this asserted 20 GB).
+                assert_eq!(record.floor, Some(4 * gb));
             }
             _ => panic!("expected Refused (budget_full)"),
         }
@@ -3315,25 +3356,91 @@ mod tests {
         assert_eq!(entry_type_token(EntryType::Bake), "bake");
     }
 
-    /// C0 (§122) pin: the guard's arithmetic at the nk7n
-    /// volume scale. 512 GB total makes the floor 51.2 GB, so
-    /// 93 GB free ADMITS a write — the nk7n trip therefore
-    /// cannot be explained by the percentage floor at 93 GB
-    /// free; the free space the guard measured in that run
-    /// must have been far lower (which is what the C0 record
-    /// lines now surface). The guard function itself is
-    /// unchanged — T11 pins its general behaviour.
+    /// Guard behaviour at the phone's volume scale. Written
+    /// for C0 (§122) to pin that 93 GB free ADMITS at 512 GB
+    /// total — the nk7n trip could not be explained by the
+    /// percentage floor at 93 GB free. REWORKED for C1
+    /// (§122/§124): the vxab run then measured the real
+    /// condition — 44.7 GB free against the 49.3 GB floor
+    /// (total/10 on the phone's 492,935,577,600-byte volume),
+    /// reserved = 0 on all 254 rejections — and Dylan's C1
+    /// formula caps the floor at 4 GiB. The pre-C1 assertions
+    /// that pinned the 51.2 GB boundary and the 40 GB refusal
+    /// are replaced by the C1 boundary and the C1 admission
+    /// at the same volume scale; the 93 GB admission is
+    /// unchanged. The exact vxab bytes are pinned by
+    /// `c1_vxab_condition_admits`.
     #[test]
     fn c0_guard_at_phone_volume_scale() {
         let gb = 1024 * 1024 * 1024u64;
         // 93 GB free of 512 GB: admits even a large write.
         assert!(free_space_guard_allows(93 * gb, 512 * gb, gb));
-        // Landing exactly on the floor after the write: admitted.
-        assert!(free_space_guard_allows(512 * gb / 10 + gb, 512 * gb, gb));
+        // The C1 floor at this scale is the 4 GiB cap: landing
+        // exactly on the floor after the write is admitted.
+        assert!(free_space_guard_allows(4 * gb + gb, 512 * gb, gb));
         // One byte under the floor after the write: refused.
-        assert!(!free_space_guard_allows(512 * gb / 10 + gb - 1, 512 * gb, gb));
-        // 40 GB free: refused despite being far above the 2 GB
-        // absolute floor — the percentage term binds.
-        assert!(!free_space_guard_allows(40 * gb, 512 * gb, gb));
+        assert!(!free_space_guard_allows(4 * gb + gb - 1, 512 * gb, gb));
+        // 40 GB free: REFUSED pre-C1 (the percentage term
+        // bound at 51.2 GB); under C1 it admits — the vxab
+        // fix at round numbers.
+        assert!(free_space_guard_allows(40 * gb, 512 * gb, gb));
+    }
+
+    /// C1 (§122): the guard floor curve — Dylan's formula
+    /// max(2 GiB, min(total/10, 4 GiB)) pinned across the
+    /// volume range: the 2 GiB minimum binds on small
+    /// volumes, the percentage term rises through 30 GiB,
+    /// and the 4 GiB cap binds at 40 GiB and above —
+    /// including the phone's exact total from the vxab run
+    /// (§124), whose pre-C1 floor was 49,293,557,760.
+    #[test]
+    fn c1_guard_floor_curve() {
+        let gb = 1024 * 1024 * 1024u64;
+        assert_eq!(guard_floor_bytes(512 * gb), 4 * gb);
+        assert_eq!(guard_floor_bytes(492_935_577_600), 4 * gb);
+        assert_eq!(guard_floor_bytes(100 * gb), 4 * gb);
+        assert_eq!(guard_floor_bytes(40 * gb), 4 * gb);
+        assert_eq!(guard_floor_bytes(30 * gb), 3 * gb);
+        assert_eq!(guard_floor_bytes(20 * gb), 2 * gb);
+        assert_eq!(guard_floor_bytes(10 * gb), 2 * gb);
+    }
+
+    /// C1 (§122/§124): the vxab condition, behaviorally. The
+    /// v0.4.32 run measured free 44,731,260,928 of total
+    /// 492,935,577,600 on the cache volume and refused every
+    /// write (254/254 guard_floor, reserved = 0) — including
+    /// writes of 22,369,744 bytes — because the pre-C1 floor
+    /// was 49,293,557,760. Under C1 the same write is
+    /// ADMITTED through the real decision path, and the C0
+    /// decision record carries the new 4 GiB floor.
+    #[test]
+    fn c1_vxab_condition_admits() {
+        let free = 44_731_260_928u64;
+        let total = 492_935_577_600u64;
+        let size = 22_369_744u64;
+        // Pure guard: free − size is far above the 4 GiB
+        // floor (and was below the old total/10 floor).
+        assert!(free_space_guard_allows(free, total, size));
+        // The real decision path agrees, and its record
+        // carries the C1 floor with the run's exact numbers.
+        let dir = test_dir("c1-vxab-admits");
+        let cache = DiskCache::open(dir, 8 * 1024 * 1024 * 1024);
+        cache.set_free_space_override(free, total);
+        let mut accounting = cache
+            .accounting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let outcome = cache.reserve_decide(&mut accounting, test_key_hash(900), size);
+        match outcome {
+            ReserveOutcome::Granted { record, .. } => {
+                assert_eq!(record.size, size);
+                assert_eq!(record.free_raw, Some(free));
+                assert_eq!(record.total, Some(total));
+                assert_eq!(record.reserved, 0);
+                assert_eq!(record.effective_free, Some(free));
+                assert_eq!(record.floor, Some(4 * 1024 * 1024 * 1024));
+            }
+            _ => panic!("expected Granted under C1"),
+        }
     }
 }

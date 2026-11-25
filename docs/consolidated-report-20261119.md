@@ -10162,3 +10162,49 @@ vxab-20261125.log`; bug report 18:08 (tombstone_02).
   investigation immediately"), the GPU-timeout
   investigation is REOPENED. No speculative fixes; the
   C1 build's run is the next data point for both lines.
+
+## §125. C1 implemented + reviewed — guard floor capped at 4 GiB (2026-11-25)
+
+Implemented by Cortana per §122's formula (diskcache.rs
+only, +147/−40), **reviewed line-by-line and re-tested by
+Jarvis** (suite re-run on the reviewed tree: **516 passed /
+0 failed / 1 ignored, zero warnings** = the 514 C0 baseline
++ exactly the 2 new C1 tests; diskcache filter 32/0).
+
+- **The change:** one helper, `guard_floor_bytes(total) =
+  max(2 GiB, min(total / 10, 4 GiB))` (new constant
+  `FREE_SPACE_FLOOR_CAP_BYTES = 4 GiB`; the 2 GiB constant
+  kept as the minimum term), called at ALL FOUR sites that
+  previously computed the floor inline — the guard decision
+  in `free_space_guard_allows`, `reserve_decide`'s record,
+  `measure_record`, and the cache-open volume line — so the
+  decision and every logged floor can never disagree. The
+  only remaining `total / 10` in the file is inside the
+  helper.
+- **Preserved:** the guard still receives the pending
+  write size; fail-closed on an unmeasurable volume;
+  effective free = raw − reservations; the 8 GiB budget;
+  atomic writes; hash verification; invalidation; ALL C0
+  log formats byte-identical (only floor values change).
+  No eviction, asset, rendering, combat, or forge changes.
+  On volumes ≤ 40 GiB the floor is byte-for-byte the old
+  value; the behavior change exists only where total/10
+  exceeded 4 GiB.
+- **Tests:** 2 added — `c1_guard_floor_curve` (512 GiB →
+  4 GiB; the phone's exact 492,935,577,600 → 4 GiB;
+  100 → 4; 40 → 4 at the knee; 30 → 3; 20 → 2; 10 → 2)
+  and `c1_vxab_condition_admits` (the vxab numbers — free
+  44,731,260,928 / total 492,935,577,600, a 22,369,744 B
+  write — ADMITTED, on the pure guard and through
+  `reserve_decide`, record floor = 4 GiB). 4 pre-existing
+  tests changed, each documented in the handoff with its
+  justification: `c0_guard_rejection_record_carries_
+  numbers` (reworked so the reservation term trips the
+  guard under the capped floor — a stronger test),
+  `free_space_guard_blocks_writes` T11 (boundary moved
+  from 10 GiB to the 4 GiB cap), `c0_guard_at_phone_
+  volume_scale` (the 40 GiB case now admits — that is the
+  fix), `c0_budget_full_and_unmeasurable_records` (one
+  floor assertion, 20 GiB → 4 GiB). T22, the test_cache
+  helper, and the split/token tests verified unaffected
+  with per-test reasoning.
