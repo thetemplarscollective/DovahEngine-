@@ -10454,3 +10454,100 @@ no new queries, no blocking waits, no rendering
 changes), run on the same route, and hold P2 (no-shadow
 A/B) in reserve if P1 returns FLAT. No other change.
 Decision is Dylan's.
+
+## §129 — P1 implemented, reviewed, desktop-validated, delivered as v0.4.34 (2026-11-25)
+
+Authorization: Dylan, 2026-11-25 20:19 EST (P1 implementation;
+C1 preserved, no rollback, no additional cache changes; no
+P2/P3/C3/native-BC; no quality reductions). At 22:00 EST he
+further ordered packaging HELD until the desktop validation
+passed; it has now passed (below), and this delivery follows
+that order.
+
+IMPLEMENTATION (commit 80efdc7; Ultron; two files only).
+render_diag.rs +603: `diag_span_history` (DiagPlugin, Update,
+.before(perf::log_phase_time), InGame-gated) peeks
+DiagnosticsStore read-only (get + values only — never
+get_mut/clear_history; perf's consumer is undisturbed, proven
+by a dedicated non-consumption test). Six spans recorded once
+per menu-window frame as diag kind `span` (opq, trn, shd, clu,
+ton, aux): per-span VALID (0.0 ms is VALID — Dylan's caution
+is a test) / UNAVAILABLE / MISSING; per-batch ARRIVED
+(sequence = observed delivery order, §127.1) / PENDING /
+STALE (pending run >= 2 or inter-entry gap > 1 s); counts are
+recorded pass occurrences, never camera attributions
+(§127.2). diag.rs (79 lines): the "span" kind token, plus the
+§127.3 mechanism — DiagRing gained a `recorded` counter and
+flush() appends one trailer line per batch ("flush N events,
+dropped D total, recorded R total") on all three flush paths
+(periodic, device-lost, panic). Tests: 7 new; suite
+523 passed / 0 failed / 1 ignored, zero warnings (Jarvis
+re-ran the full suite independently).
+
+REVIEW (Cortana): FIT — all five of Dylan's checks PASS,
+independently reproduced: diskcache.rs sha256
+c9b06d761e209d04f0e7878947cd8f41eed4c2d0d864b92eee80619154fa6c30
+identical in tree and at HEAD (C1 untouched); diff is exactly
+the two authorized files; zero wgpu/RenderDevice/encoder/
+queue symbols in added lines (no new GPU allocations, no
+blocking waits); overhead bounded to 12 store lookups + one
+<=128-char entry per window frame; the peek-before-consume
+ordering proven load-bearing from perf.rs source.
+
+INTERPRETATION PROTOCOL (Church, committed in 80efdc7):
+preconditions A (reader reconciliation, average-vs-average,
+0.1 ms tolerance; clu/ton are UNRECONCILED spans — ton never
+appears in gpu: lines, clu in 0 of 215), B (ring integrity,
+four-part audit), C (run adequacy: >= 30 ARRIVED in window,
+>= 20 in the final episode for Class 2); Class 1 balloon
+(>= 10x tiered baseline, plus the absolute 1.0 ms form for
+near-zero baselines and a labelled late-ramp form), Class 2
+flat-then-cessation (explicitly NOT proof of a driver defect;
+does not discriminate H-C from H-A), Class 3 inconclusive
+with enumerated triggers; decision table for Dylan (Class 1
+via shd -> propose P2; via opq/trn/aux -> class-matched A/B;
+Class 2 -> T2-Long first, P2 second; Class 3 -> repair or
+repeat). Worked examples: #25 and #26 both read Class 3 at
+the old coarse resolution — P1 exists to do better.
+
+DESKTOP VALIDATION (required by Dylan before packaging;
+PASS). Two environment failures preceded it: the first
+desktop build was killed mid-link by a runtime restart that
+also wiped the graphics packages (reinstalled), and synthetic
+key input took four attempts — XSendEvent is ignored by
+winit's input path, XTest hit the wrong window, xdotool
+cannot activate windows without a window manager; openbox +
+activate + click delivered B (= bag, inventory.rs:1714) and
+Escape correctly. Validation run log preserved at
+gameplay/dovahengine-desktop-v0434-validation-20261125.log
+(lavapipe, inn): window_start/window_end recorded for BOTH
+inventory and pause; 10 ARRIVED batches (inventory seq=1;
+pause seq=1..9 in continuous delivery order, alternating with
+pending=1 at ~1.1 s/frame readback cadence); every ARRIVED
+entry stale-flagged by the > 1 s inter-entry rule — the
+designed behavior at desktop frame times, not expected at
+phone frame rates; span values reconcile with the gpu: line
+averages in magnitude (opq 666-930 vs 677-733; clu 1.6-1.9 vs
+1.7-1.8; aux 38-87 vs 48-53; shd 0.0x2; ton MISSING in every
+batch — the unreconciled span, exactly as the protocol
+predicts); flush trailers: dropped 0 in all four flushes,
+recorded cumulative 65 -> 130 -> 210 -> 290.
+
+DELIVERY. v0.4.34 (bump commit 47ddfe3): 523,582,113 B,
+sha256 294bcdb4cec400510ba7af887963814e09b7fe35b6102ae6cab8463adfd0cb9f,
+versionCode 16778274, package com.dovahengine.inntest,
+isGame true / appCategory game (aapt xmltree), signer
+Android Debug (SHA-256
+3841f76b6d8b98e7c734910b3f2b22b37823ef4feee9caa41e1ea5a7334ba7b3),
+.so strings confirm "0.4.34", the flush-trailer format and
+the C0/C1 decision tokens; worktree Cargo.lock byte-identical
+before and after the build (sha256
+6bc299db70f8649f2a6621db3ab6fe7efd3f4f1572967533f805237e473bfebe).
+Drive file 11TCd7StaEergejFqqRw0xJw0wxfQ2guR (folder
+1TQbqF9KwANoTs1cVULVySgof3rd-8HHc). Phone procedure:
+~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0434-p1-procedure-20261125.md
+— inn inventory window FIRST (reader self-validation while
+safe), then exterior, Trader ground door, exterior inventory,
+pause. After ONE properly validated P1 phone run, Jarvis
+brings Dylan the findings and the next evidence-backed
+recommendation before any further behavioral change.
