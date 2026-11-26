@@ -307,13 +307,20 @@ use bevy::core_pipeline::schedule::{camera_driver, Core3d, Core3dSystems};
 use bevy::core_pipeline::tonemapping::tonemapping;
 
 /// The diagnostic plugin (v0.4.31). Main-world: the periodic
-/// flush system. Render world (`finish`, after `RenderPlugin`
-/// created the `RenderApp`): the node-bracketing observers.
+/// flush system, plus (Stage 2 P1) the per-frame GPU span-history
+/// reader `diag_span_history`. Render world (`finish`, after
+/// `RenderPlugin` created the `RenderApp`): the node-bracketing
+/// observers.
 pub struct DiagPlugin;
 
 impl Plugin for DiagPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, diag_periodic_flush);
+        app.add_systems(Update, diag_periodic_flush).add_systems(
+            Update,
+            diag_span_history
+                .before(crate::perf::log_phase_time)
+                .run_if(in_state(crate::AppState::InGame)),
+        );
     }
 
     fn finish(&self, app: &mut App) {
@@ -398,6 +405,333 @@ fn diag_periodic_flush(mut timer: Local<DiagFlushTimer>) {
 #[derive(Default)]
 struct DiagFlushTimer {
     last: Option<std::time::Instant>,
+}
+
+/// ---------------------------------------------------------------------------
+/// Stage 2 P1: per-frame GPU span history in the diag ring.
+/// MEASUREMENT-ONLY — authorized by Dylan 2026-11-25 (§128)
+/// exactly as proposed in
+/// `docs/stage2-p1-proposal-ultron-handoff-draft.md` including
+/// the §127 owner's clarifications, which GOVERN the wording
+/// below and any reading of the produced record.
+///
+/// While a diag menu window is open, [`diag_span_history`]
+/// records ONE compact history entry per frame carrying the
+/// most recently resolved per-pass GPU durations from Bevy's
+/// existing timestamp machinery — the same `DiagnosticsStore`
+/// batches `perf::log_phase_time` already consumes for the 5 s
+/// `gpu:` line, PEEKED (never consumed, cleared, or reordered)
+/// immediately before that consumer runs. The history exists
+/// so a future death's log contains the GPU-duration trend of
+/// the frames leading up to the freeze.
+///
+/// What an entry is — and is not (§127):
+///
+/// - `seq` is the OBSERVED DELIVERY ORDER of arrived batches
+///   since the window opened. It is NOT a measured-frame
+///   identity and NOT a guaranteed GPU frame order:
+///   readbacks are asynchronous and Bevy's single-slot
+///   hand-off can overwrite a batch before the main world
+///   sees it, so the sequence can have gaps that are
+///   delivery artifacts, not missing GPU frames. No entry
+///   ever prints a claimed measured-frame number.
+/// - Span values are CROSS-VIEW SUMS and span counts are
+///   RECORDED PASS OCCURRENCES. Bevy's span paths carry no
+///   view identity, so a duration can NEVER be attributed
+///   to an individual camera from this record; per-view GPU
+///   durations do not exist in the delivered data.
+/// - A resolved duration describes an earlier, COMPLETED
+///   frame. A ~0.0 ms value is a fully VALID delivered
+///   measurement (the expected reading for the in-pass spans
+///   on this Adreno tiler); it is NOT evidence that
+///   unfinished GPU work completed successfully. The fatal
+///   frame's batch never arrives by construction — the
+///   history's content is the trend of completed frames
+///   plus the pattern of arrivals ceasing, never the fatal
+///   frame itself. P1 cannot identify the fatal Vulkan
+///   submission and does not claim to.
+///
+/// The reader adds no GPU queries, no blocking waits, no
+/// render-graph or synchronization changes: it reads only
+/// what PreUpdate's `sync_diagnostics` has already placed in
+/// the store, through the store's read-only accessors.
+/// ---------------------------------------------------------------------------
+
+use bevy::diagnostic::{DiagnosticPath, DiagnosticsStore};
+use std::time::{Duration, Instant};
+
+/// The six-span subset, as (log key, Bevy span name). Chosen
+/// from `perf.rs`'s `GPU_SPANS` (the names production already
+/// resolves): the encoder-level spans return real values on
+/// this tiler and are the expected discriminators; the two
+/// main in-pass spans are carried for count/completeness even
+/// though their GPU values read ~0.0 here. The list is
+/// DUPLICATED from `GPU_SPANS`, not shared — making that
+/// const `pub(crate)` would touch perf.rs for one token, and
+/// the names are literals in the pinned Bevy build (a miss
+/// shows as MISSING in every entry and is caught by the
+/// reader self-validation against the `gpu:` line).
+const SPAN_SUBSET: [(&str, &str); 6] = [
+    ("opq", "main_opaque_pass_3d"),
+    ("trn", "main_transparent_pass_3d"),
+    ("shd", "per_view_shadow_pass"),
+    ("clu", "clustering"),
+    ("ton", "tonemapping"),
+    ("aux", "auxiliary_views"),
+];
+
+/// A pending run of at least this many frames before an
+/// arrival flags that arrival STALE (lag >= 3 frames, beyond
+/// the documented steady-state readback lag of 1–2 frames —
+/// see perf.rs).
+const STALE_PENDING_RUN: u32 = 2;
+
+/// A wall-clock gap between entries longer than this, with
+/// the window open throughout, also flags the next arrival
+/// STALE — the present()-stall shape, where consumption
+/// frames themselves stop so the frame-count trigger cannot
+/// fire (death #25's 11.019 s stall is this case).
+const STALE_GAP: Duration = Duration::from_secs(1);
+
+/// One span's reading from a peeked batch. Pure data.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct SpanReading {
+    /// (summed GPU ms, GPU measurement count) when the batch
+    /// holds at least one `elapsed_gpu` measurement.
+    gpu: Option<(f64, u32)>,
+    /// Number of `elapsed_cpu` measurements in the batch
+    /// (0 when the path is absent or its history is empty).
+    cpu_count: u32,
+}
+
+/// One peeked batch: the per-span readings plus whether the
+/// batch counts as ARRIVED (at least one of the six spans'
+/// histories non-empty — subset-relative by necessity; during
+/// menu windows every render frame runs the tracked core
+/// passes, so a real batch always trips the detector).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PeekedBatch {
+    arrived: bool,
+    readings: [SpanReading; SPAN_SUBSET.len()],
+}
+
+/// The span-level result state within an ARRIVED batch
+/// (proposal §4). A state is a property of the RECORD,
+/// assigned from what was observed — never inferred from
+/// values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpanClass {
+    /// At least one `elapsed_gpu` measurement in this batch.
+    /// A value of 0.0 is fully VALID (see the section docs).
+    Valid,
+    /// The span ran (at least one `elapsed_cpu` measurement)
+    /// but the batch holds no `elapsed_gpu` for it: the
+    /// timestamp facility produced nothing for that span in
+    /// that frame (a normal, coded outcome — e.g. timestamp
+    /// budget exhausted, or the span's kind lacks the
+    /// inside-pass timestamp feature).
+    Unavailable,
+    /// Neither CPU nor GPU measurement in the batch: either
+    /// the pass did not run in the measured frame, or its
+    /// record was in a batch overwritten upstream — the two
+    /// are indistinguishable at the store.
+    Missing,
+}
+
+/// Classify one span's reading.
+fn classify(reading: &SpanReading) -> SpanClass {
+    if reading.gpu.is_some() {
+        SpanClass::Valid
+    } else if reading.cpu_count > 0 {
+        SpanClass::Unavailable
+    } else {
+        SpanClass::Missing
+    }
+}
+
+/// Format an ARRIVED batch's detail: `[stale ]seq=<n>` then
+/// one token per subset span — `<key>=<gpu>x<count>` (VALID,
+/// gpu = summed ms, one decimal; count = GPU measurements),
+/// `<key>=~x<count>` (UNAVAILABLE; count = CPU measurements),
+/// `<key>=--` (MISSING). Worst case (4-digit values, 2-digit
+/// counts, stale prefix) is ~100 chars, inside diag.rs's
+/// existing `DIAG_MAX_DETAIL_LEN` (128) — asserted by a test
+/// against that constant.
+fn format_batch_detail(seq: u64, stale: bool, batch: &PeekedBatch) -> String {
+    let mut out = String::new();
+    if stale {
+        out.push_str("stale ");
+    }
+    out.push_str(&format!("seq={seq}"));
+    for (i, (key, _)) in SPAN_SUBSET.iter().enumerate() {
+        let reading = &batch.readings[i];
+        match classify(reading) {
+            SpanClass::Valid => {
+                let (sum, count) = reading.gpu.unwrap_or((0.0, 0));
+                out.push_str(&format!(" {key}={sum:.1}x{count}"));
+            }
+            SpanClass::Unavailable => {
+                out.push_str(&format!(" {key}=~x{}", reading.cpu_count));
+            }
+            SpanClass::Missing => {
+                out.push_str(&format!(" {key}=--"));
+            }
+        }
+    }
+    out
+}
+
+/// The reader's sequence state machine. Pure — no Bevy
+/// types — so the whole discipline (priming, sequence,
+/// pending runs, stale triggers, window reset) is
+/// unit-testable without a GPU or an app.
+#[derive(Debug, Default)]
+struct SpanHistoryCore {
+    /// Batches ARRIVED since the window opened, in observed
+    /// delivery order (§127.1 — NOT a frame identity).
+    batch_seq: u64,
+    /// Consecutive window frames with no batch arrived.
+    pending_run: u32,
+    /// When the previous entry (or the priming frame)
+    /// happened; drives the wall-clock stale trigger.
+    last_entry_at: Option<Instant>,
+    /// False until the first active frame, which only primes:
+    /// it peeks and emits nothing, because that frame's
+    /// histories can hold pre-window leftovers that must not
+    /// be attributed to the window (mirrors `GpuStats`'
+    /// priming rule in perf.rs).
+    primed: bool,
+}
+
+impl SpanHistoryCore {
+    /// Reset all state. Called on every frame the window is
+    /// inactive, so the next activation starts clean and
+    /// primes — observably the window-edge reset of the
+    /// proposal, scoped to the frames the reader runs on.
+    fn window_inactive(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Advance one ACTIVE window frame. Returns the detail
+    /// string for the frame's diag event, or `None` on the
+    /// priming frame.
+    fn on_frame(&mut self, batch: &PeekedBatch, now: Instant) -> Option<String> {
+        if !self.primed {
+            self.primed = true;
+            self.last_entry_at = Some(now);
+            return None;
+        }
+        if batch.arrived {
+            // Batch-level STALE: the batch demonstrably sat
+            // across a discontinuity — a pending run beyond
+            // steady-state lag, or a >1 s wall-clock gap with
+            // the window open (the present()-stall shape).
+            // Its values describe work from before the
+            // discontinuity; the flag marks the region, it
+            // does not discard the data.
+            let stale = self.pending_run >= STALE_PENDING_RUN
+                || self
+                    .last_entry_at
+                    .map(|t| now.duration_since(t) > STALE_GAP)
+                    .unwrap_or(false);
+            self.batch_seq += 1;
+            self.pending_run = 0;
+            self.last_entry_at = Some(now);
+            Some(format_batch_detail(self.batch_seq, stale, batch))
+        } else {
+            // Batch-level PENDING: no batch at this frame.
+            // Normal in isolation (readback lag jitter); a
+            // lengthening run is the data-side signature of
+            // retirement slowing or stopping. The entry
+            // carries the run length so it is self-describing
+            // even if later excerpted alone.
+            self.pending_run += 1;
+            self.last_entry_at = Some(now);
+            Some(format!("pending={}", self.pending_run))
+        }
+    }
+}
+
+/// The reader system's `Local`: the sequence core plus the
+/// twelve precomputed `DiagnosticPath`s (built once on first
+/// use, ~1 KB — the only allocation beyond the one formatted
+/// `String` per event that the diag path already makes).
+#[derive(Default)]
+struct SpanHistoryState {
+    core: SpanHistoryCore,
+    paths: Vec<(DiagnosticPath, DiagnosticPath)>,
+}
+
+/// Peek the store's current histories for the six subset
+/// spans. READ-ONLY: `get` + `values()` — nothing is cleared,
+/// consumed, or reordered, so `perf::log_phase_time` (which
+/// runs after this system) consumes exactly as it does today.
+/// An absent store reads as a no-batch frame.
+fn peek_batch(store: Option<&DiagnosticsStore>, paths: &[(DiagnosticPath, DiagnosticPath)]) -> PeekedBatch {
+    let mut readings = [SpanReading::default(); SPAN_SUBSET.len()];
+    let mut arrived = false;
+    if let Some(store) = store {
+        for (i, (gpu_path, cpu_path)) in paths.iter().enumerate() {
+            let mut reading = SpanReading::default();
+            if let Some(diagnostic) = store.get(gpu_path) {
+                let mut sum = 0.0;
+                let mut count = 0u32;
+                for value in diagnostic.values() {
+                    sum += *value;
+                    count += 1;
+                }
+                if count > 0 {
+                    reading.gpu = Some((sum, count));
+                }
+            }
+            if let Some(diagnostic) = store.get(cpu_path) {
+                reading.cpu_count = diagnostic.values().count() as u32;
+            }
+            if reading.gpu.is_some() || reading.cpu_count > 0 {
+                arrived = true;
+            }
+            readings[i] = reading;
+        }
+    }
+    PeekedBatch { arrived, readings }
+}
+
+/// P1 reader: one span-history entry per diag menu-window
+/// frame. Registered in `DiagPlugin` in `Update`, ordered
+/// `.before(crate::perf::log_phase_time)` with gating
+/// IDENTICAL to that consumer (`in_state(AppState::InGame)`),
+/// so the two systems always run on the same frames: at this
+/// point PreUpdate's `sync_diagnostics` has appended any
+/// newly arrived batch and `log_phase_time` has not yet
+/// consumed it. Outside a menu window the cost is one mutex
+/// lock + flag read (`is_window_active`) per InGame frame and
+/// nothing is recorded. `Option<Res<..>>` throughout, per the
+/// v0.2.0 lesson: an absent store reads as a no-batch frame;
+/// an absent frame count reads as frame 0.
+fn diag_span_history(
+    mut state: Local<SpanHistoryState>,
+    store: Option<Res<DiagnosticsStore>>,
+    frame_count: Option<Res<FrameCount>>,
+) {
+    if !crate::diag::is_window_active() {
+        state.core.window_inactive();
+        return;
+    }
+    if state.paths.is_empty() {
+        state.paths = SPAN_SUBSET
+            .iter()
+            .map(|(_, name)| {
+                (
+                    DiagnosticPath::new(format!("render/{name}/elapsed_gpu")),
+                    DiagnosticPath::new(format!("render/{name}/elapsed_cpu")),
+                )
+            })
+            .collect();
+    }
+    let batch = peek_batch(store.as_deref(), &state.paths);
+    if let Some(detail) = state.core.on_frame(&batch, Instant::now()) {
+        crate::diag::event("none", diag_frame(frame_count), "span", &detail);
+    }
 }
 
 // --- Render-schedule brackets (view "none": one frame, all views) ---
@@ -611,5 +945,268 @@ mod tests {
     #[test]
     fn default_diag_is_none() {
         assert_eq!(RenderDiag::default().0, None);
+    }
+
+    // --- Stage 2 P1: span-history pure core (no GPU, no app) ---
+
+    /// The proposal §2.5 worked example as a fixture batch:
+    /// two views' in-pass spans at 0.0, clustering once at
+    /// 0.1, tonemapping twice at 0.0, auxiliary views once at
+    /// 2.2.
+    fn fixture_batch() -> PeekedBatch {
+        let mut readings = [SpanReading::default(); SPAN_SUBSET.len()];
+        readings[0] = SpanReading {
+            gpu: Some((0.0, 2)),
+            cpu_count: 2,
+        };
+        readings[1] = SpanReading {
+            gpu: Some((0.0, 2)),
+            cpu_count: 2,
+        };
+        readings[2] = SpanReading {
+            gpu: Some((0.0, 2)),
+            cpu_count: 2,
+        };
+        readings[3] = SpanReading {
+            gpu: Some((0.1, 1)),
+            cpu_count: 1,
+        };
+        readings[4] = SpanReading {
+            gpu: Some((0.0, 2)),
+            cpu_count: 2,
+        };
+        readings[5] = SpanReading {
+            gpu: Some((2.2, 1)),
+            cpu_count: 1,
+        };
+        PeekedBatch {
+            arrived: true,
+            readings,
+        }
+    }
+
+    fn empty_batch() -> PeekedBatch {
+        PeekedBatch {
+            arrived: false,
+            readings: [SpanReading::default(); SPAN_SUBSET.len()],
+        }
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn span_format_matches_the_contract_exactly() {
+        // Byte-for-byte the proposal §2.5 arrived example.
+        assert_eq!(
+            format_batch_detail(812, false, &fixture_batch()),
+            "seq=812 opq=0.0x2 trn=0.0x2 shd=0.0x2 clu=0.1x1 ton=0.0x2 aux=2.2x1"
+        );
+        // The stale form is the same detail, prefixed.
+        assert_eq!(
+            format_batch_detail(813, true, &fixture_batch()),
+            "stale seq=813 opq=0.0x2 trn=0.0x2 shd=0.0x2 clu=0.1x1 ton=0.0x2 aux=2.2x1"
+        );
+        // UNAVAILABLE renders `~x<cpu count>`, MISSING `--`.
+        let mut batch = fixture_batch();
+        batch.readings[3] = SpanReading {
+            gpu: None,
+            cpu_count: 1,
+        };
+        batch.readings[5] = SpanReading::default();
+        assert_eq!(
+            format_batch_detail(7, false, &batch),
+            "seq=7 opq=0.0x2 trn=0.0x2 shd=0.0x2 clu=~x1 ton=0.0x2 aux=--"
+        );
+    }
+
+    #[test]
+    fn span_classification_states() {
+        // GPU + CPU present: VALID — and a 0.0 GPU value is
+        // VALID, not an absence (Dylan's caution, encoded:
+        // validity is a property of delivery, never of
+        // magnitude).
+        assert_eq!(
+            classify(&SpanReading {
+                gpu: Some((0.0, 1)),
+                cpu_count: 1
+            }),
+            SpanClass::Valid
+        );
+        // CPU only: the span ran but the timestamp facility
+        // produced no GPU value.
+        assert_eq!(
+            classify(&SpanReading {
+                gpu: None,
+                cpu_count: 2
+            }),
+            SpanClass::Unavailable
+        );
+        // Neither: no record exists for the span in the batch.
+        assert_eq!(classify(&SpanReading::default()), SpanClass::Missing);
+    }
+
+    #[test]
+    fn span_sequence_discipline() {
+        let mut core = SpanHistoryCore::default();
+        let t0 = Instant::now();
+        // Priming frame: emits nothing and does not advance
+        // the sequence (its histories may be pre-window
+        // leftovers).
+        assert_eq!(core.on_frame(&fixture_batch(), t0), None);
+        assert_eq!(core.batch_seq, 0);
+        // First real entry is seq 1.
+        let entry = core
+            .on_frame(&fixture_batch(), t0 + ms(50))
+            .expect("second active frame emits");
+        assert!(entry.starts_with("seq=1 "), "entry was: {entry}");
+        assert_eq!(core.batch_seq, 1);
+        // Pending frames count up, self-describing, and do
+        // not advance the sequence.
+        assert_eq!(
+            core.on_frame(&empty_batch(), t0 + ms(100)).as_deref(),
+            Some("pending=1")
+        );
+        assert_eq!(
+            core.on_frame(&empty_batch(), t0 + ms(150)).as_deref(),
+            Some("pending=2")
+        );
+        assert_eq!(core.batch_seq, 1);
+        // The next arrival advances the sequence and resets
+        // the pending run. (It is also STALE — pending run 2 —
+        // covered in detail by the stale-triggers test.)
+        let entry = core
+            .on_frame(&fixture_batch(), t0 + ms(200))
+            .expect("arrival emits");
+        assert!(entry.starts_with("stale seq=2 "), "entry was: {entry}");
+        assert_eq!(core.pending_run, 0);
+        // Window close resets everything: the next activation
+        // primes again from a clean slate.
+        core.window_inactive();
+        assert_eq!(core.on_frame(&fixture_batch(), t0 + ms(250)), None);
+        assert_eq!(core.batch_seq, 0);
+        assert_eq!(core.pending_run, 0);
+    }
+
+    #[test]
+    fn span_stale_triggers() {
+        let arrived = fixture_batch();
+        let t0 = Instant::now();
+        // Steady state (arrivals every frame, ~50 ms apart):
+        // neither trigger fires.
+        let mut core = SpanHistoryCore::default();
+        assert_eq!(core.on_frame(&arrived, t0), None);
+        let entry = core.on_frame(&arrived, t0 + ms(50)).unwrap();
+        assert!(entry.starts_with("seq=1 "), "entry was: {entry}");
+        let entry = core.on_frame(&arrived, t0 + ms(100)).unwrap();
+        assert!(entry.starts_with("seq=2 "), "entry was: {entry}");
+        // One pending frame (ordinary 1-frame lag jitter) does
+        // NOT flag the next arrival.
+        assert_eq!(
+            core.on_frame(&empty_batch(), t0 + ms(150)).as_deref(),
+            Some("pending=1")
+        );
+        let entry = core.on_frame(&arrived, t0 + ms(200)).unwrap();
+        assert!(entry.starts_with("seq=3 "), "entry was: {entry}");
+        // A pending run of 2 (lag >= 3 frames) DOES.
+        assert_eq!(
+            core.on_frame(&empty_batch(), t0 + ms(250)).as_deref(),
+            Some("pending=1")
+        );
+        assert_eq!(
+            core.on_frame(&empty_batch(), t0 + ms(300)).as_deref(),
+            Some("pending=2")
+        );
+        let entry = core.on_frame(&arrived, t0 + ms(350)).unwrap();
+        assert!(entry.starts_with("stale seq=4 "), "entry was: {entry}");
+        // Wall-clock trigger: no pending run at all, but a
+        // > 1 s gap between entries — the present()-stall
+        // shape, where consumption frames themselves stop.
+        let mut core = SpanHistoryCore::default();
+        assert_eq!(core.on_frame(&arrived, t0), None);
+        let entry = core.on_frame(&arrived, t0 + ms(50)).unwrap();
+        assert!(entry.starts_with("seq=1 "), "entry was: {entry}");
+        let entry = core.on_frame(&arrived, t0 + ms(1250)).unwrap();
+        assert!(entry.starts_with("stale seq=2 "), "entry was: {entry}");
+    }
+
+    #[test]
+    fn span_detail_stays_within_the_diag_bound() {
+        // Worst-case fixture: stale prefix, 6-digit seq,
+        // 4-digit ms values, 2-digit counts on every span.
+        let mut readings = [SpanReading::default(); SPAN_SUBSET.len()];
+        for reading in &mut readings {
+            *reading = SpanReading {
+                gpu: Some((9999.9, 99)),
+                cpu_count: 99,
+            };
+        }
+        let batch = PeekedBatch {
+            arrived: true,
+            readings,
+        };
+        let detail = format_batch_detail(999_999, true, &batch);
+        assert!(
+            detail.chars().count() <= crate::diag::DIAG_MAX_DETAIL_LEN,
+            "detail was {detail:?} ({} chars)",
+            detail.chars().count()
+        );
+    }
+
+    #[test]
+    fn span_peek_reads_the_store_without_consuming_it() {
+        use bevy::diagnostic::{Diagnostic, DiagnosticMeasurement};
+        // Build the reader's paths the same way the system
+        // does on first use.
+        let paths: Vec<(DiagnosticPath, DiagnosticPath)> = SPAN_SUBSET
+            .iter()
+            .map(|(_, name)| {
+                (
+                    DiagnosticPath::new(format!("render/{name}/elapsed_gpu")),
+                    DiagnosticPath::new(format!("render/{name}/elapsed_cpu")),
+                )
+            })
+            .collect();
+        let mut store = DiagnosticsStore::default();
+        // Empty store: no batch, all spans MISSING.
+        let batch = peek_batch(Some(&store), &paths);
+        assert!(!batch.arrived);
+        assert!(batch.readings.iter().all(|r| classify(r) == SpanClass::Missing));
+        // One batch: opaque GPU x2 + CPU x2, clustering CPU
+        // only; the rest absent.
+        for (gpu_path, cpu_path) in [&paths[0], &paths[3]] {
+            store.add(Diagnostic::new((*gpu_path).clone()).with_suffix("ms"));
+            store.add(Diagnostic::new((*cpu_path).clone()).with_suffix("ms"));
+        }
+        let add = |store: &mut DiagnosticsStore, path: &DiagnosticPath, value: f64| {
+            store
+                .get_mut(path)
+                .expect("diagnostic added by the test")
+                .add_measurement(DiagnosticMeasurement {
+                    time: Instant::now(),
+                    value,
+                });
+        };
+        add(&mut store, &paths[0].0, 1.5);
+        add(&mut store, &paths[0].0, 2.5);
+        add(&mut store, &paths[0].1, 0.5);
+        add(&mut store, &paths[0].1, 0.5);
+        add(&mut store, &paths[3].1, 0.25);
+        let batch = peek_batch(Some(&store), &paths);
+        assert!(batch.arrived);
+        assert_eq!(batch.readings[0].gpu, Some((4.0, 2)));
+        assert_eq!(batch.readings[0].cpu_count, 2);
+        assert_eq!(classify(&batch.readings[3]), SpanClass::Unavailable);
+        assert_eq!(batch.readings[3].cpu_count, 1);
+        assert_eq!(classify(&batch.readings[5]), SpanClass::Missing);
+        // NON-DESTRUCTIVE (the P1 contract): every measurement
+        // is still in the store for `perf::log_phase_time` to
+        // consume, exactly as if the peek had never run.
+        assert_eq!(store.get(&paths[0].0).unwrap().history_len(), 2);
+        assert_eq!(store.get(&paths[0].1).unwrap().history_len(), 2);
+        assert_eq!(store.get(&paths[3].1).unwrap().history_len(), 1);
+        // An absent store reads as a no-batch frame.
+        assert!(!peek_batch(None, &paths).arrived);
     }
 }

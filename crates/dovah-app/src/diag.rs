@@ -117,7 +117,7 @@ pub struct DiagEvent {
     /// Short token (`node_enter`, `node_exit`, `submit_enter`,
     /// `submit_exit`, `present`, `window_start`, `window_end`,
     /// `device_lost`, `upload`, `create`, `destroy`, `flush`,
-    /// `resource`). Unknown spellings are normalized to
+    /// `resource`, `span`). Unknown spellings are normalized to
     /// `resource` by [`normalize_kind`].
     pub kind: &'static str,
     /// Short free string (node/pass name, resource kind + size,
@@ -157,6 +157,7 @@ pub fn normalize_kind(kind: &str) -> &'static str {
         "window_end" => "window_end",
         "device_lost" => "device_lost",
         "flush" => "flush",
+        "span" => "span",
         _ => "resource",
     }
 }
@@ -179,6 +180,10 @@ pub struct DiagRing {
     /// Nonzero means the flush interval outran the capacity —
     /// a configuration error, not a data error.
     pub dropped: u64,
+    /// Total events ever pushed, including ones later
+    /// overwritten or drained. Printed with `dropped` in the
+    /// flush trailer line (see [`flush`]).
+    pub recorded: u64,
 }
 
 impl DiagRing {
@@ -190,6 +195,7 @@ impl DiagRing {
             last_node_main: String::new(),
             last_node_item: String::new(),
             dropped: 0,
+            recorded: 0,
         }
     }
 
@@ -197,6 +203,7 @@ impl DiagRing {
     /// Updates `last_frame` and, for `node_exit` events, the
     /// per-view last-completed-node name.
     pub fn push(&mut self, event: DiagEvent) {
+        self.recorded += 1;
         self.last_frame = event.frame;
         if event.kind == "node_exit" {
             match event.view {
@@ -298,26 +305,71 @@ pub fn is_window_active() -> bool {
     lock_state().window_active
 }
 
+/// The trailer line appended to every flush batch: how many
+/// events the batch carried, and the ring's cumulative
+/// `dropped` / `recorded` totals at drain time. Church's P1
+/// interpretation protocol (§127.3) requires the dropped
+/// total to be visible in the log itself: comparing the
+/// totals in the trailers bracketing an interval tells a
+/// reader whether any event was lost inside it — the
+/// precondition for trusting a trend conclusion drawn from
+/// that interval. Shaped like an event line (kind `flush`,
+/// the existing token) so the log stays uniform. Pure —
+/// unit-tested.
+fn flush_trailer_line(
+    elapsed: Duration,
+    frame: u32,
+    events: usize,
+    dropped: u64,
+    recorded: u64,
+) -> String {
+    format!(
+        "[+{:.3}s] diag: frame {} view none flush {} events, dropped {} total, recorded {} total",
+        elapsed.as_secs_f32(),
+        frame,
+        events,
+        dropped,
+        recorded
+    )
+}
+
 /// Write the buffered events to the persistent startup log, one
 /// `diag:`-prefixed line per event (each stamped with the
-/// ENGINE CLOCK at record time), then clear the buffer. No-op
+/// ENGINE CLOCK at record time), then clear the buffer. One
+/// trailer line (see [`flush_trailer_line`]) follows the
+/// batch with the ring's dropped / recorded totals. No-op
 /// when the buffer is empty. Must not block on GPU work (pure
 /// file I/O, one open per flush — see `startup_log::log_batch`);
 /// allocates only the formatted lines (bounded by the ring
 /// capacity). Never panics: a poisoned lock is recovered, and a
 /// missing/unwritable log path is a silent no-op (as in
-/// `startup_log::log`).
+/// `startup_log::log`). Every flush path funnels through here
+/// — the periodic flush, `device_lost`, and the panic chain
+/// via [`flush_from_panic`] — so the trailer appears on all
+/// three.
 pub fn flush() {
     let mut state = lock_state();
     if state.ring.is_empty() {
         return;
     }
+    // Capture the integrity counters BEFORE draining: the
+    // trailer line below is the only place they are printed.
+    let dropped = state.ring.dropped;
+    let recorded = state.ring.recorded;
+    let last_frame = state.ring.last_frame;
     let drained: Vec<DiagEvent> = state.ring.drain();
     drop(state); // Release the lock before file I/O.
     if drained.is_empty() {
         return;
     }
-    let lines: Vec<String> = drained.iter().map(DiagEvent::format_line).collect();
+    let mut lines: Vec<String> = drained.iter().map(DiagEvent::format_line).collect();
+    lines.push(flush_trailer_line(
+        crate::startup_log::elapsed(),
+        last_frame,
+        drained.len(),
+        dropped,
+        recorded,
+    ));
     crate::startup_log::log_batch(&lines);
 }
 
@@ -421,11 +473,29 @@ mod tests {
             state.record(DiagView::Main, i, "node_enter", "render");
         }
         assert_eq!(state.ring.dropped, 5);
+        // Every push is counted in `recorded`, including the
+        // five that were later overwritten (13 = 8 retained +
+        // 5 dropped) — the pair the flush trailer prints.
+        assert_eq!(state.ring.recorded, 13);
         // The oldest surviving event is frame 5 (frames 0..4 dropped).
         let drained = state.ring.drain();
         assert_eq!(drained.len(), 8);
         assert_eq!(drained.first().unwrap().frame, 5);
         assert_eq!(drained.last().unwrap().frame, 12);
+    }
+
+    #[test]
+    fn flush_trailer_line_reports_the_counters() {
+        // The §127.3 integrity line, byte-for-byte: batch size
+        // plus the ring's cumulative dropped / recorded totals.
+        assert_eq!(
+            flush_trailer_line(Duration::from_millis(12345), 7, 42, 3, 1000),
+            "[+12.345s] diag: frame 7 view none flush 42 events, dropped 3 total, recorded 1000 total"
+        );
+        assert_eq!(
+            flush_trailer_line(Duration::from_millis(999), 8, 1, 0, 1),
+            "[+0.999s] diag: frame 8 view none flush 1 events, dropped 0 total, recorded 1 total"
+        );
     }
 
     #[test]
@@ -502,6 +572,7 @@ mod tests {
     fn unknown_kind_normalizes_to_resource() {
         assert_eq!(normalize_kind("node_enter"), "node_enter");
         assert_eq!(normalize_kind("submit_enter"), "submit_enter");
+        assert_eq!(normalize_kind("span"), "span");
         assert_eq!(normalize_kind("bogus_kind"), "resource");
         assert_eq!(DiagView::from_str("main"), DiagView::Main);
         assert_eq!(DiagView::from_str("item"), DiagView::Item);
