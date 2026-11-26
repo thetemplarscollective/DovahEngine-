@@ -10551,3 +10551,63 @@ safe), then exterior, Trader ground door, exterior inventory,
 pause. After ONE properly validated P1 phone run, Jarvis
 brings Dylan the findings and the next evidence-backed
 recommendation before any further behavioral change.
+
+## §130 — The x86k run: death #27 on v0.4.33; P1 not exercised (2026-11-26)
+
+Dylan ran the P1 procedure's shape on the morning of
+2026-11-26 and preserved the log + bug report exactly as
+asked — but the log header proves the running build was
+**v0.4.33 (commit 782fcc1)**, not v0.4.34. Whether v0.4.34
+was never installed, installed after this run, or the wrong
+APK was tapped cannot be determined from the evidence.
+Consequence: **P1 produced no data; Church's protocol cannot
+be applied; the balloon-vs-flat question remains open.** The
+run is nevertheless a fully evidenced death.
+
+DEATH #27 (panic/wgpu; official tally 27). Run tag x86k;
+log preserved at
+gameplay/dovahengine-startup-v0433-x86k-20261126.log
+(19,776 lines); tombstone_04 (bug report
+2026-11-26-08-53-51), pid 11160, uptime 192 s, death
+2026-11-26 08:53:30 EST. Route: inn build +38.363s; **inn
+inventory +50.642s -> +81.034s SURVIVED (30.4 s — the
+procedure's safe first window, on the wrong build)**;
+exterior +126.121s; Trader +140.763s; exterior +164.040s;
+**exterior inventory opened +168.491s (frame 3802), device
+lost +190.374s (frame 4086) — 21.9 s after opening**, never
+closed; Dylan was actively using it (equip/unequip Iron
+Armor at +186.995s/+187.581s).
+
+STALL SHAPE: NONE — the fourth distinct shape. The final
+full perf window (174 frames ending +186.564s) ran 34.6 fps
+with max frame 51.5 ms; frame 4086 completed every pass in
+both views, submitted, and present() RETURNED; the
+device_lost callback fired mid-submit of that frame
+(+190.375s, between submit_enter +190.369s and submit_exit
++190.393s). Four kernel-confirmed timeouts, four shapes:
+#23 no stall, #25 11.0 s stall + ~14 s recovery, #26 3.6 s
+stall + one frame, #27 no stall at full frame rate. The
+stall is a symptom, never a precursor (Church §126,
+strengthened).
+
+KERNEL (CONFIRMED): `gpu timeout ctx 71 ts 27321`
+(44688.730); fence dump 0.98 s earlier: queued 27334 /
+retired 27320 — **retired+1 for the fourth consecutive
+kernel-confirmed timeout**; the display waited 999 ms on
+our fence in the final second (the fence for a frame whose
+GPU work never retired); 14 timestamps outstanding at the
+dump. ONE Preemption Fault exists in the record at
+44679.896 — 8.83 s BEFORE the timeout, at an engine moment
+(+~181.5s) with no visible disturbance — but unlike #25's
+fault it does NOT name a context, so attribution to ctx 71
+is NOT established and is not claimed. Thermal 83.4 ->
+76.8 C (death at the lower reading); RSS ~653 MB at the end
+(peak 1,900 MB). Neither supports a threshold story. C1
+counters consistent at a glance (exterior set 221 ready /
+2,338 MB); not re-audited — this run's purpose was P1.
+
+NEXT: the P1 run still requires v0.4.34 (Drive
+11TCd7StaEergejFqqRw0xJw0wxfQ2guR; its log header reads
+v0.4.34 / commit 47ddfe3, which is how the running build is
+verified). Same procedure, unchanged. No new authorization
+is created by this section; the restrictions in §129 stand.
