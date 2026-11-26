@@ -10321,3 +10321,35 @@ shadow-quality reduction. P3 remains deferred. Once
 Church's report [done] and C1 validation are complete,
 Jarvis presents a COMBINED recommendation before any
 further code change.
+
+## §127. P1 accepted as preferred diagnostic; owner's three clarifications (2026-11-25)
+
+Dylan reviewed Ultron's P1 proposal and **accepted the
+approach as the preferred next GPU diagnostic**;
+implementation remains UNAUTHORIZED until C1's phone
+validation and the combined Phase D review. Before P1 is
+presented for final approval, three clarifications are
+recorded (also added as a governing addendum at the head
+of `docs/stage2-p1-proposal-ultron-handoff-draft.md`):
+
+1. **Batch sequence numbers = observed delivery order,
+   NOT guaranteed exact GPU frame order** — asynchronous
+   readbacks and overwritten batches can create gaps.
+2. **Span counts = recorded pass occurrences, NOT
+   definitive camera identifiers** — per-view GPU
+   durations remain unavailable in the existing
+   facilities.
+3. **Ring-event integrity is a precondition:** the phone
+   test must verify diagnostic ring events are not
+   dropped; if events are lost, the affected interval
+   cannot support a reliable trend conclusion
+   (interval-scoped, mandatory).
+
+All existing constraints preserved: no new GPU queries,
+no blocking waits, no rendering modifications, no
+changes to Skyrim asset quality. **Immediate priority
+remains the v0.4.33 C1 phone validation (Dylan's run).**
+After it, Jarvis presents together: Church's verified
+findings, C1's actual phone results, and Ultron's
+corrected P1 proposal. No new code changes until Dylan
+approves the next step.

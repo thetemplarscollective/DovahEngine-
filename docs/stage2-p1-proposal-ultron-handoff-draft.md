@@ -5,6 +5,29 @@ has NOT authorized implementation. No code was changed and no
 build was run for this document.** When authorized, this is
 the exact scope to implement — nothing wider.
 
+**OWNER'S CLARIFICATIONS (Dylan, 2026-11-25, §127) — these
+govern wherever the body text below reads more strongly:**
+
+1. **Batch sequence numbers are OBSERVED DELIVERY ORDER,
+   not guaranteed exact GPU frame order.** Asynchronous
+   readbacks and overwritten batches can create gaps in
+   the sequence; a gap is a delivery artifact, not a
+   missing GPU frame.
+2. **Span counts are RECORDED PASS OCCURRENCES, not
+   definitive camera identifiers.** A count of two for a
+   pass in one batch is consistent with two views having
+   recorded it; it does not prove which cameras produced
+   them. Per-view GPU durations remain UNAVAILABLE in the
+   existing facilities.
+3. **Ring-event integrity is a precondition for any trend
+   conclusion.** The phone test must verify that
+   diagnostic ring events are not dropped; if events are
+   lost in an interval, that interval CANNOT support a
+   reliable trend conclusion (the proposal's INCONCLUSIVE
+   rule already names `dropped > 0` — this clarification
+   makes the check mandatory and interval-scoped, not
+   run-scoped).
+
 **What P1 is:** while a diag menu window is open, record ONE
 compact history entry per frame carrying the most recently
 resolved per-pass GPU durations from Bevy's existing
