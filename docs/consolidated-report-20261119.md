@@ -10239,3 +10239,85 @@ Profiler); retired+1 does not discriminate between cause
 families. Church's failure analysis still running at
 this delivery. Phase D integration review follows
 Church + the v0.4.33 phone run.
+
+## §126. Phase B reports accepted + verified; Dylan's P1 decision (2026-11-25)
+
+**Ultron's Vulkan diagnostic capability assessment —
+ACCEPTED by Dylan (2026-11-25) and preserved here**
+(handoff: `docs/stage2-gpu-diag-ultron-handoff-draft.
+md`). Jarvis verified its load-bearing claims against
+the pinned sources and the vxab log: VK_EXT_device_fault
+has ZERO mentions in wgpu/wgpu-core/wgpu-hal/wgpu-types
+30.0.2 (grep-confirmed — no code path exists to it, even
+via Bevy's raw-Vulkan callbacks); calibrated timestamps
+likewise absent; `DeviceLostReason` has exactly two
+variants (Unknown, Destroyed — wgpu-types lib.rs:554),
+so the device-lost callback can only ever report
+`(Unknown, "Device is lost")`; debug-utils labels are
+gated on InstanceFlags::DEBUG (instance.rs:275) and are
+post-mortem-blind regardless; timestamp queries ARE live
+on this device and per-pass GPU spans resolve in
+production logs. **Verdict (CONFIRMED): identifying the
+timing-out submission's CONTENT is a hard limit of this
+stack + environment** — the tools that name submitted
+work (AGI, Snapdragon Profiler) require a host PC, which
+Dylan does not have and this environment cannot supply.
+Retired+1 does NOT discriminate between cause families
+(KGSL retires in order; every retirement-stopping cause
+produces the identical signature).
+
+**Owner's caution (binding on all future wording,
+2026-11-25):** do NOT interpret approximately 0.0 ms
+resolved pass durations as evidence that unfinished GPU
+work completed successfully. A resolved span describes
+an earlier, completed frame; it says nothing about the
+fatal frame's unresolved work. (This corrects the
+looser phrasing in Jarvis's interim summary of Ultron's
+findings.)
+
+**Church's GPU failure investigation — received and
+independently verified by Jarvis** (handoff:
+`docs/stage2-gpu-failure-church-handoff-draft.md`).
+Verification: the whole-dump event counts were
+re-derived by deduplicated kernel timestamps — exactly
+ONE Preemption Fault (418765.144), ONE gpu timeout
+(418780.923), ONE waitForever line for our process; the
+fault→timeout interval (15.779 s) matches the engine's
+recovery→loss interval (15.813 s) within 34 ms. Headline
+standings: death #23 had NO preceding CPU stall (the
+watchdog fired first — a multi-second stall is a
+symptom of a long freeze, not part of the mechanism);
+death #25's 11.019 s stall ended via the PREEMPTION
+path (failed context switch, GMU suspend — Qualcomm's
+kernel source puts that path at ~10 s) and the context
+genuinely recovered (~14 s, 325 frames, queue advancing
+in lockstep) before a second, fatal freeze; strongest
+suspect is driver/firmware instability (SUSPECTED);
+resource-lifetime/UAF weakened (no translation fault in
+either record); thermal weakened (the surviving nk7n
+run's menu windows were 8–13 °C HOTTER than the dying
+run); the peak-RSS-threshold theory contradicted; the
+item view ruled out as necessary. Church's recommended
+experiment (T2-Long, exposure isolation on the existing
+build) is recorded and NOT adopted — Dylan prioritized
+P1 instead (below).
+
+**Dylan's decision (2026-11-25):** P1 (Ultron's
+span-history proposal) is PRIORITIZED but NOT yet
+authorized for implementation. Order: (1) complete
+v0.4.33 delivery + C1 phone validation [delivery done;
+validation = Dylan's run, pending]; (2) Church verified
+[done, above]; (3) Ultron refines P1 into ONE narrowly
+scoped, measurement-only implementation proposal with
+these requirements: per-frame GPU pass durations from
+existing timestamp facilities; accurate frame IDs and
+camera/pass association; explicit distinction between
+valid, unavailable, stale, and missing GPU query
+results; a bounded diagnostic history; NO blocking GPU
+waits; NO rendering behavior changes; minimal CPU and
+memory overhead. P2 remains a possible TEMPORARY
+diagnostic A/B test only — not a permanent
+shadow-quality reduction. P3 remains deferred. Once
+Church's report [done] and C1 validation are complete,
+Jarvis presents a COMBINED recommendation before any
+further code change.
