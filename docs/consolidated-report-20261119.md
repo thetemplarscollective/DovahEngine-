@@ -10353,3 +10353,104 @@ After it, Jarvis presents together: Church's verified
 findings, C1's actual phone results, and Ultron's
 corrected P1 proposal. No new code changes until Dylan
 approves the next step.
+
+## §128. Phase C — v0.4.33 phone run (tkfx): C1 VALIDATED; death #26 (2026-11-25)
+
+Run: v0.4.33 on the S25 Ultra, ~20:05:32–20:10:13 EST
+(engine log `gameplay/dovahengine-startup-v0433-tkfx-
+20261125.log`, 2,805 lines; bug report yvdb, tombstone_
+03, pid 2423, uptime 282 s). Dylan ran a LONGER route
+than the standard one — 12 builds (inn, exterior,
+Trader ×5 alternating with exterior re-visits, Sven's
+house, exterior) — so route-total counters are not
+comparable to the standard route's; per-build behavior
+and the route-invariant figures are.
+
+**C1 VALIDATION — every criterion fixed in advance
+(§125 / procedure) is MET:**
+- Volume line: guard floor **4,294,967,296 B (4 GiB)**
+  exactly as designed (was 49,293,557,760); free
+  48,282,288,128 / total 492,935,577,600.
+- Reserve decisions: **80 accept / 0 reject**, no
+  guard-trip line anywhere in the run.
+- Writes resumed and the cache grew past its frozen
+  state: 431 → **511 entries**, 3,475 → **4,135 MB**
+  (≈658 MB written across builds 2, 3, 4 and 11;
+  re-visit builds wrote 0 because nothing was new —
+  the fix working, not failing).
+- **Repeat decompressions: 0 in every build** (vxab:
+  134). Texture misses fell to 0 from build 5 onward
+  and stayed 0.
+- **Terrain bakes reused:** bake hits 6 in build 4,
+  then **9/9 on every exterior re-visit, blend 0 ms**
+  (vxab: 0 hits / 45 misses, 4.8–10.8 s of blending
+  per re-visit). Bake LOAD (disk read) 8–12.7 s per
+  exterior build remains — that is the read path, not
+  re-computation.
+- In-memory system unchanged in behavior: distinct
+  textures **exactly 499** again (the route-invariant
+  figure); exterior ready set identical (221 ready /
+  2,338 MB); jobs 1,958 / re-decodes 1,459 / evictions
+  1,737 scale with the longer route, as expected.
+- Peak RSS **2,012 MB** — inside the established
+  1,801–2,025 MB band.
+**C1 is VALIDATED on the phone. The disk-cache defect
+is fixed; no rollback question arises (see death #26
+note below).**
+
+**GPU STABILITY — DEATH #26 (panic/wgpu; tally 26;
+inventory on a full route now lost the device in 4 of
+5 runs, and the fifth lost it in pause minutes later):**
+- Inventory opened **+275.798s** in the exterior after
+  build 12; window_start frame 4457 (+276.047s).
+- Frame 4461's present() stalled **~3.62 s** (submit
+  exit +276.671s → present returned +280.295s; perf
+  window 8 render max 3,664.2 ms), then RETURNED — the
+  fence was released — and frame 4462 rendered through
+  both views before the **device was lost mid-frame at
+  +280.329s**, ~34 ms after the present returned and
+  **4.53 s after the inventory opened** — the fastest
+  menu death yet. Panic cascade followed (log tail:
+  panic-in-cleanup, PipelinedRenderingPlugin), SIGABRT,
+  tombstone_03.
+- Kernel (bug report yvdb, deduplicated): **`gpu
+  timeout ctx 53 ts 31152`, queued 31165 / retired
+  31151 — retired+1 for the THIRD consecutive kernel-
+  confirmed timeout** (#23: 22637/22636; #25:
+  30255/30254). No Preemption Fault record for ctx 53
+  was found (unlike #25) — the stall-release mechanism
+  this time is not evidenced; do not generalize #25's
+  preemption path to #26.
+- The three kernel-confirmed timeouts now show three
+  stall shapes — #23 none, #25 11.0 s + ~14 s recovery,
+  #26 3.6 s + one frame — over one constant signature.
+- Thermal: mem-line readings climbed 56.1 → 75.7 →
+  **88.0 °C** across builds 1–3 (the highest single
+  reading in any run), but the death occurred ~3 min
+  later at **62–63 °C**; the hottest moment passed
+  without incident. Thermal remains SUSPECTED (weak)
+  and is weakened again as a proximate trigger.
+- **C1 bears no connection to this death:** its only
+  change is a CPU-side statvfs floor comparison in the
+  disk cache; the death signature is identical to the
+  two pre-C1 timeouts. Per Dylan's standing order, C1
+  is NOT rolled back.
+
+**Phase D — combined recommendation (Jarvis):**
+Church's verified standings (driver/firmware
+instability the strongest SUSPECTED family; UAF and
+thermal weakened; content identification a hard
+platform limit per Ultron's accepted assessment) + C1
+validated above + three kernel-confirmed timeouts with
+one invariant signature and widely varying stall
+shapes. The one measurement that can still discriminate
+— whether any pass's GPU time trends upward in the
+frames BEFORE a freeze, or completed work stays flat
+while retirement fails — is P1's per-frame span history,
+under Dylan's three §127 clarifications. **Recommendation:
+authorize P1 implementation as the next single change**
+(measurement-only; render_diag.rs + one diag.rs line;
+no new queries, no blocking waits, no rendering
+changes), run on the same route, and hold P2 (no-shadow
+A/B) in reserve if P1 returns FLAT. No other change.
+Decision is Dylan's.
