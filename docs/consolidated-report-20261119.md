@@ -10936,3 +10936,149 @@ on a full route has lost the device in 6 of 7 runs).
   belongs to eviction timing, not route repetition.
 T2-Long remains HELD (it varies exposure, not mechanism) and
 all §129 restrictions stand until Dylan rules.
+
+## §133 — v0.4.35-diag: the GPU-culling experiment, implemented, reviewed, gated, delivered
+
+Dylan (2026-11-27 01:22 EST) reviewed §132 and AUTHORIZED
+v0.4.35-diag as ONE controlled experiment — a diagnostic, not a
+confirmed crash fix. T2-Long remains held. Restrictions
+unchanged (no C3/P2/P3/native-BC, no shadow removal, no asset
+downgrades, no unrelated fixes).
+
+### §133.1 Implementation (Ultron; commit a6e0453; handoff docs/stage2-v0435-impl-ultron-handoff-draft.md)
+
++122/−0 across exactly two files. item_model.rs:219 —
+NoIndirectDrawing in the rig camera bundle of
+spawn_item_model_rig (the single spawn site; every
+inventory-open respawn passes through it). scene.rs:5802 +
+:5821 — the component in BOTH bundles of scene::spawn_camera
+(one function, one camera, two match arms: Some =
+screenshot/image-target arm, None = windowed/phone arm;
+spawn_camera is an OnEnter(InGame) system, lib.rs:2520, so
+every scene transition respawns through these bundles). One
+test added (v0435_diag_cameras_carry_no_indirect_drawing —
+exercises both main-camera arms plus the item rig through the
+real spawn paths). The player_model.rs:146 doll camera is
+uncapped but dead code (#[allow(dead_code)], no live callers)
+— out of scope, flagged for any doll re-enable.
+
+Two REFINEMENTS to §132's framing, from Ultron's pinned-source
+trace (Jarvis-verified in review):
+- SHADOW SCOPE IS SPLIT. Directional cascades inherit the
+  camera's min'd mode (light.rs:1738 → :2051) — CAPPED.
+  Point-light cube faces and spot shadows resolve from the
+  adapter max_supported_mode alone (light.rs:1644–1646,
+  :1711–1713) and REMAIN in Culling/indirect mode after this
+  change. The inn's 6 shadow views are point cube faces; the
+  exterior runs 0. Consequence for interpretation: an EXTERIOR
+  death under the cap is the clean refutation; an inn/Trader
+  death is ambiguous between the camera path and the uncapped
+  point-shadow path.
+- OCCLUSION CULLING WAS NEVER ACTIVE in this app. Two-phase
+  occlusion culling is opt-in per view (requires DepthPrepass;
+  occlusion_culling/mod.rs:73) and DovahEngine's only insert is
+  the desktop D6 path gated on --occlusion (lib.rs:1228); the
+  phone never sets it. What Culling mode gave the phone was
+  the GPU-written indirect-draw path ALONE. The experiment
+  therefore tests exactly the indirect-draw machinery.
+GPU preprocessing REMAINS ENABLED (mesh-preprocessing compute
+still runs at PreprocessingOnly on both cameras; point/spot
+shadow preprocessing still runs in Culling mode). No runtime
+observable distinguishes the modes: from_world is
+adapter-level, so v0.4.35-diag still prints "GPU preprocessing
+is fully supported on this device" — recorded so run analysis
+does not misread that line as cap failure.
+
+### §133.2 Pre-registered evaluation (Church; handoff docs/stage2-v0435-evaluation-church-handoff-draft.md)
+
+Written BEFORE any run. Same-signature = S1 panic/wgpu
+device-loss class + S2 kernel gpu timeout ctx with retired+1
++ S3 no page/translation fault + S4 loss in/immediately after
+a menu window on the full route + S5 zero wgpu error: lines
+before the loss. Stall shape/duration, Preemption Fault
+presence, time-to-death, peak RSS, and which menu are VARIABLE,
+not signature elements. Outcome classes: REFUTATION (one
+same-signature death under the cap, with the §133.1 exterior
+caveat), SUPPORT (survivals; quantified against the uncapped
+6-of-7 full-route inventory death baseline: 1 survival ≈14%
+under the null — weak; 2 consecutive ≈2% — meaningful; 3
+consecutive ≈0.3% — strong; with the registered caveat that
+at a true 50% uncapped death rate 3/3 survivals would be
+~12.5% under the null, so verdict language must quote the
+sensitivity range), INCONCLUSIVE (seven triggers incl. wrong
+build — not a trial, consumes no slot; unpreserved log;
+significant route deviation — inconclusive regardless of
+outcome, consumes a slot; config/display change; OS/driver
+update mid-experiment; dropped>0 voids span comparisons only),
+DIFFERENT-SIGNATURE (classified on its own record; neither
+refutation nor support; still fails the stability gate).
+"Demonstrably disabled" = an evidence package (Cortana's diff
+confirmation + Ultron's source chain + Jarvis's desktop gate +
+the v0.4.35 log header), NOT a log line. Hypothesis
+preservation: refutation promotes the lifetime/GPU-memory
+family to primary BY ELIMINATION without promoting the driver
+hypothesis by default; support leaves both alternatives
+formally open and does not make the cap permanent.
+
+### §133.3 Independent review (Cortana; handoff docs/stage2-v0435-review-cortana-handoff-draft.md) — FIT
+
+Exact diff confirmed from git (source +122/−0, purely
+additive; third file in the commit is Ultron's disclosed
+handoff doc). Preserved systems byte-identical vs 47ddfe3:
+diskcache.rs sha256 c9b06d761e209d04f0e7878947cd8f41eed4c2d0d864b92eee80619154fa6c30
+(C1 intact); render_diag.rs/diag.rs (P1) and texdecode.rs
+identical. No system added/removed/re-registered; lib.rs diff
+vs baseline is zero lines. The component is a zero-size
+unit-struct marker (bevy_render view/mod.rs:903) — no
+allocation path. Both scope notes confirmed from source
+(doll camera genuinely dead; item rig has exactly one
+production spawn path, item_model.rs:184 def / :356 caller).
+
+### §133.4 Final verification (Jarvis)
+
+- FULL SUITE: 524 passed / 0 failed / 1 ignored (run twice;
+  523 prior + the new v0435 test). Zero regressions.
+- DESKTOP GATE: capped binary built from a6e0453 and rendered
+  the inn (default view, 30 frames) and the inventory screen
+  (--inventory) on lavapipe; Jarvis inspected both PNGs — inn
+  complete (geometry, NPC, lighting), inventory complete with
+  the Iron Armor model in the item-preview pane (the capped
+  item camera rendering). Baseline (47ddfe3, DEBUG=0 build
+  from the build worktree) rendered the same two views;
+  PIXEL DIFFS: inn mean 1.41 LSB, 7.1% px changed, max 152;
+  inv mean 0.53 LSB, 3.6% changed, max 125. Localization +
+  visual comparison: differences are confined to ANIMATED
+  content — Delphine's idle pose/position (visibly different
+  between the two inn shots), candle flames/glow, and the
+  rotating item-preview model. NO structural difference: no
+  missing or extra geometry in either view. (Gate took three
+  attempts across two runtime restarts: the restarts wiped
+  mesa-vulkan-drivers — reinstalled 25.2.8 — and host
+  MemAvailable cycled 1.7–4.5 GB; the baseline binary also
+  needed a test-data symlink in the worktree because data
+  paths resolve relative to the compile-time crate path.)
+- VERSION BUMP: commit 32ffd91 (0.4.35, code 16778275;
+  Cargo.toml + the one Cargo.lock line, hand-edited per rule).
+
+### §133.5 Delivery — v0.4.35-diag
+
+523,582,113 B (byte-size identical to v0.4.34 by coincidence;
+content differs), sha256
+398bce75107cbece442b37b2bef999930c513e2bac14842e8e59b65ae5aadf3b,
+versionCode 16778275, Drive file 1SKrrwfFIZeqfhtXj3PnxMcZz94rQj3OZ
+(dovahengine-v0435-diag.apk, folder
+1TQbqF9KwANoTs1cVULVySgof3rd-8HHc). Verified: badging
+(package com.dovahengine.inntest, 0.4.35/16778275, min 26 /
+target 34); xmltree isGame=true / appCategory=game (patched
+cargo-apk); signer Android Debug (cert SHA-256 3841f76b…,
+matches prior builds); .so strings contain "0.4.35" (×5) and
+the P1 flush-trailer fragment (" total, recorded ");
+worktree Cargo.lock byte-identical pre/post build (sha256
+4769863fa73192cab228db2bcfde6a2bce52012b4bdfc164cd45d1e789a03923).
+Phone procedure:
+~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-v0435-experiment-procedure-20261127.md
+(verify v0.4.35/32ffd91 header before each trial; standard
+route; STOP + preserve log + bug report on any loss, noting
+WHERE it died; max 3 trials; no T2-Long). AWAITING Dylan's
+phone trials. No verdict exists until the trials are read
+under §133.2; making the cap permanent is a separate decision.
