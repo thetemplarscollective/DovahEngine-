@@ -5783,11 +5783,23 @@ pub fn spawn_camera(
     // match for the D6 insert, and the EntityCommands borrow
     // must end before `commands.entity()` is called (E0502
     // otherwise — the same shape as D5's sun spawn).
+    // v0.4.35-diag EXPERIMENT (Dylan 2026-11-27, §132):
+    // `NoIndirectDrawing` in BOTH spawn bundles below caps
+    // this camera at `GpuPreprocessingMode::PreprocessingOnly`
+    // — draws become direct with CPU-known counts and the
+    // GPU mesh-preprocessing pass itself stays enabled. This
+    // tests whether Bevy's GPU-written indirect-culling path
+    // is necessary for the Adreno 830 timeouts; it is a
+    // diagnostic, NOT a confirmed fix. Bevy's docs require
+    // the component at initial spawn ("should only be added
+    // when initially spawning a camera"). The item-model
+    // camera carries it too (item_model::spawn_item_model_rig).
     let camera_entity = match target {
         Some(target) => {
             commands
                 .spawn((
                     bevy::camera::Camera3d::default(),
+                    bevy::render::view::NoIndirectDrawing,
                     bevy::camera::RenderTarget::Image(target.image.clone().into()),
                     bevy::ui::IsDefaultUiCamera,
                     exposure,
@@ -5806,6 +5818,7 @@ pub fn spawn_camera(
             commands
                 .spawn((
                     bevy::camera::Camera3d::default(),
+                    bevy::render::view::NoIndirectDrawing,
                     bevy::ui::IsDefaultUiCamera,
                     exposure,
                     msaa,
@@ -6994,5 +7007,103 @@ mod tests {
         assert!(watch.is_complete());
         // No store: nothing recorded.
         assert!(record_m7_fire_frame(None, None, 0x1234).is_none());
+    }
+
+    /// v0.4.35-diag (Dylan 2026-11-27, §132): the GPU-culling
+    /// experiment caps BOTH cameras at
+    /// `GpuPreprocessingMode::PreprocessingOnly` via
+    /// `NoIndirectDrawing` in their initial spawn bundles
+    /// (Bevy's component docs: it "should only be added when
+    /// initially spawning a camera"). This runs the real spawn
+    /// paths in a bare App — `spawn_camera` on both arms
+    /// (windowed + screenshot target) and
+    /// `spawn_item_model_rig` — and asserts the component is
+    /// present on each spawned camera entity. If a future edit
+    /// drops it from a bundle, the experiment would silently
+    /// stop testing what it claims to test; this fails first.
+    #[test]
+    fn v0435_diag_cameras_carry_no_indirect_drawing() {
+        fn test_cell() -> CellData {
+            CellData {
+                edid: "V0435DiagTestCell".to_string(),
+                form_id: 0,
+                interior: true,
+                objects: Vec::new(),
+                lands: Vec::new(),
+                waters: Vec::new(),
+                spawn: Some(crate::cell::SpawnPoint {
+                    position: [0.0, 0.0, 0.0],
+                    yaw: 0.0,
+                }),
+                doors: Vec::new(),
+                skipped_markers: 0,
+                skipped_disabled: 0,
+                skipped_no_data: 0,
+                skipped_no_base: 0,
+                skipped_no_model: 0,
+                skipped_other_types: 0,
+                skipped_effects: 0,
+                lighting: None,
+            }
+        }
+
+        fn assert_main_camera_capped(app: &mut bevy::app::App, arm: &str) {
+            let world = app.world_mut();
+            let cameras: Vec<Entity> = {
+                let mut query =
+                    world.query_filtered::<Entity, bevy::ecs::query::With<PlayerCamera>>();
+                query.iter(world).collect()
+            };
+            assert_eq!(cameras.len(), 1, "{arm}: expected exactly one player camera");
+            assert!(
+                world
+                    .get::<bevy::render::view::NoIndirectDrawing>(cameras[0])
+                    .is_some(),
+                "{arm}: main camera must carry NoIndirectDrawing (v0.4.35-diag)"
+            );
+        }
+
+        // Main camera, windowed arm (no screenshot target).
+        let mut app = bevy::app::App::new();
+        app.insert_resource(test_cell());
+        app.insert_resource(test_bounds());
+        app.add_systems(bevy::app::Update, spawn_camera);
+        app.update();
+        assert_main_camera_capped(&mut app, "windowed arm");
+
+        // Main camera, screenshot arm (target resource present).
+        let mut app = bevy::app::App::new();
+        app.insert_resource(test_cell());
+        app.insert_resource(test_bounds());
+        app.insert_resource(crate::screenshot::ScreenshotTarget {
+            image: Handle::default(),
+        });
+        app.add_systems(bevy::app::Update, spawn_camera);
+        app.update();
+        assert_main_camera_capped(&mut app, "screenshot arm");
+
+        // Item-model camera (the inventory-preview rig; every
+        // respawn on inventory open goes through this bundle).
+        let mut app = bevy::app::App::new();
+        app.add_systems(bevy::app::Update, |mut commands: Commands| {
+            let target = crate::item_model::ItemModelTarget {
+                image: Handle::default(),
+            };
+            crate::item_model::spawn_item_model_rig(&mut commands, &target);
+        });
+        app.update();
+        let world = app.world_mut();
+        let cameras: Vec<Entity> = {
+            let mut query = world
+                .query_filtered::<Entity, bevy::ecs::query::With<crate::item_model::ItemModelCamera>>();
+            query.iter(world).collect()
+        };
+        assert_eq!(cameras.len(), 1, "expected exactly one item-model camera");
+        assert!(
+            world
+                .get::<bevy::render::view::NoIndirectDrawing>(cameras[0])
+                .is_some(),
+            "item-model camera must carry NoIndirectDrawing (v0.4.35-diag)"
+        );
     }
 }

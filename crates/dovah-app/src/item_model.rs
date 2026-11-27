@@ -206,6 +206,17 @@ pub fn spawn_item_model_rig(
     let camera = commands
         .spawn((
             Camera3d::default(),
+            // v0.4.35-diag EXPERIMENT (Dylan 2026-11-27, §132):
+            // cap this camera at
+            // `GpuPreprocessingMode::PreprocessingOnly`, the
+            // same cap as the main camera in
+            // `scene::spawn_camera` — GPU preprocessing stays
+            // enabled; only the GPU-written indirect draws are
+            // capped. Diagnostic, NOT a confirmed fix. In the
+            // initial bundle because Bevy requires the
+            // component at spawn; every rig respawn (each
+            // inventory open) goes through this same bundle.
+            bevy::render::view::NoIndirectDrawing,
             bevy::camera::Camera {
                 // The doll's dark backdrop (see the module doc).
                 clear_color: ClearColorConfig::Custom(Color::srgb(0.05, 0.05, 0.08)),
