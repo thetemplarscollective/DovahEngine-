@@ -10611,3 +10611,87 @@ NEXT: the P1 run still requires v0.4.34 (Drive
 v0.4.34 / commit 47ddfe3, which is how the running build is
 verified). Same procedure, unchanged. No new authorization
 is created by this section; the restrictions in §129 stand.
+
+## §131 — The P1 phone run (srf1): reader validated, death #28, Class 3 (2026-11-27)
+
+The properly validated P1 run Dylan required. Build
+v0.4.34 / 47ddfe3 (log header verified). Log preserved at
+gameplay/dovahengine-startup-v0434-srf1-20261127.log
+(17,177 lines); bug report 2026-11-27-00-52-19;
+tombstone_06 extracted to ~/workspace/bugreport-v0434-srf1/.
+
+ROUTE (full procedure): inn build +55.327s; inn inventory
++78.601s -> +122.538s SURVIVED (43.9 s); exterior
++177.972s; Trader +192.980s; exterior +215.431s; exterior
+inventory opened +220.650s (frame 3646); death +224.868s.
+
+DEATH #28 (panic/wgpu; tally 28): pid 27516, uptime 227 s,
+2026-11-27 00:52:05 EST. Shape = #26's: frame 3650
+submitted by +221.209s, then a **3.62 s stall inside
+present()** (node_exit render / present returned
++224.831s — the §11 fence wait), frame 3651 rendered its
+main-view passes, device lost +224.868s — **4.22 s after
+the inventory opened**, the fastest menu death yet. Peak
+RSS 1,673 MB (lowest of the menu deaths). KERNEL
+(CONFIRMED): `gpu timeout ctx 99 ts 24635`; fence dump
+queued 24648 / retired 24634 — **retired+1 for the fifth
+consecutive kernel-confirmed timeout**; 14 timestamps
+outstanding (the third consecutive dump showing exactly
+14); **NO Preemption Fault in this record** (as #26; #25
+remains the only ctx-attributed fault). C1 nominal
+(reserve decisions accept/ok, floor 4,294,967,296).
+
+P1 PROTOCOL (Church, applied mechanically):
+- **Precondition A — PASS; the reader is VALIDATED.**
+  aux reconciliation, span-mean vs gpu: average over four
+  cleanly bounded perf windows inside the inn window:
+  4.15 vs 4.2, 3.60 vs 3.6, 4.32 vs 4.3, 4.87 vs 4.8 —
+  worst delta 0.07 ms, tolerance 0.1 ms. opq/trn/shd
+  reconcile trivially at 0.0 = 0.0. Per the carry-over
+  clause this validation is a property of the build's
+  reader and is BANKED for future runs of v0.4.34.
+- **Precondition B — PASS.** Flush trailers: **dropped 0
+  in all 13 flushes, 15,299 events recorded**; window-1
+  sequence continuous seq 1..563 with no gaps; the
+  device-lost bracket closes (flush at frame 3651
+  +224.859s, device_lost last frame 3651).
+- **Precondition C — window 1 PASS (563 ARRIVED >= 30);
+  final episode FAIL (2 ARRIVED < 20).**
+- **Baselines banked (inn window, 563 ARRIVED):** opq,
+  trn, shd VALID 0.0 in 563/563 (max 0.0 — flat at the
+  tiler's resolution floor); aux VALID in 563/563, mean
+  4.35 ms, max 14.6 — the only substantive span; **clu
+  and ton MISSING in 563/563** (the unreconciled pair;
+  they can never carry a class on this stack).
+- **Final episode:** 2 ARRIVED batches (seq 1, 2), both
+  flat in every reconciled span (opq/trn/shd 0.0; aux 0.0
+  in the exterior window vs the 4.35 inn mean — recorded,
+  not interpreted: two samples, different scene), then
+  pending, the 3.62 s present() stall, one further frame,
+  loss.
+- **CLASS 3 — insufficient measurements in the final
+  episode.** No balloon was observed in the reconciled
+  spans before the stall, but two batches cannot support
+  a Class 2 determination and the protocol's minimums are
+  not negotiable after the fact. This is the outcome the
+  protocol forecast for fast deaths; P1's decisive cases
+  remain #25-shaped deaths and recovered stalls.
+
+OBSERVATION (recorded, not weighted): exterior-inventory
+deaths are arriving faster (#27: 21.9 s; #28: 4.2 s) while
+inn inventory windows early in a run keep surviving
+(30.4 s on v0.4.33; 43.9 s here). Consistent with the
+accumulation pattern; small samples; not a proof.
+
+RECOMMENDATION (protocol decision table, Class 3 row —
+repeat per the failed precondition; the failed
+precondition is EPISODE LENGTH, a property of the death's
+speed, not of the measurement): repeat on the SAME
+v0.4.34 build with Church's T2-Long run shape — fresh
+launch, straight to the exterior, open the inventory and
+HOLD it up to 5 minutes, then pause 60 s. Either the run
+survives minutes in the historically fatal state (strong
+evidence about exposure vs accumulation) or it dies with
+the >= 20 ARRIVED batches a determination requires. Zero
+code change. Awaiting Dylan's authorization; the §129
+restrictions stand (no P2/P3/C3, no behavioral changes).
