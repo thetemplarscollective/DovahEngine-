@@ -10695,3 +10695,244 @@ evidence about exposure vs accumulation) or it dies with
 the >= 20 ARRIVED batches a determination requires. Zero
 code change. Awaiting Dylan's authorization; the §129
 restrictions stand (no P2/P3/C3, no behavioral changes).
+
+## §132 — External-evidence review (Dylan's six reports) + three read-only audits; T2-Long held; one candidate survives with a source-located mechanism
+
+Dylan (2026-11-27 ~01:05 EST) brought six external reports from his
+own research (Mudcrab #538/#525/#873, OpenMW #8233, RPCS3 #19925,
+d2r-mobile's Adreno investigation), HELD T2-Long, and ordered
+READ-ONLY work: Church compares mechanisms vs deaths #23–#28;
+Ultron audits GPU resource/submission paths; Cortana checks
+eviction/re-upload reference invalidation (policies preserved);
+Jarvis verifies, ranks, and proposes ONE smallest distinguishing
+experiment or verified correction. No code changed, no APK built.
+Dylan's cautions bind the section: `gpu timeout ctx` alone does
+not prove driver instability; low process RSS alone does not
+clear memory (GPU allocation unmeasured). Handoffs:
+docs/stage2-external-comparison-church-handoff-draft.md (587
+lines), docs/stage2-gpu-audit-ultron-handoff-draft.md,
+docs/stage2-eviction-audit-cortana-handoff-draft.md (306 lines).
+
+### §132.1 Church's comparison — the fault line
+
+All six read at source (two honestly marked unreadable: OpenMW
+#8233's GitLab discussion — domain blocked, row rests on
+OpenMW's release-note line; the Mesa work item for RPCS3 — 403).
+
+THE DISCRIMINATING FACT: every mechanism in the set that was
+actually PROVEN to kill a GPU announced itself with a
+page/translation fault — Bevy's morph-descriptor OOB (Metal page
+fault, offset arithmetic matching to the byte), d2r's rewrite
+fault (kgsl page fault status 00EF1087), RPCS3's (CP TRANSLATION
+fault naming the task). Our five kernel-confirmed timeouts
+contain NO fault of any kind — only retirement stopping
+(retired+1). The fault-producing family is therefore excluded
+as a class; the comparison corroborates §126's framing rather
+than displacing it.
+
+Per report (classification in Dylan's terms):
+- Mudcrab #538 — NOT A MECHANISM: an observability issue; the
+  text states the cause "is not known, and this issue does not
+  try to fix it" (Metal/M4 Pro benchmark losses; fix PR #553
+  only names DeviceLost in the exit path). Excluded.
+- Mudcrab #525 — CODE DEFECT (Bevy 0.19, PROVEN): CPU deadlock
+  at process EXIT in pipelined rendering (sampled stacks;
+  8/51 repro → 0/40 fixed). Excluded twice: our losses are
+  mid-session kernel GPU timeouts, not exit hangs; and PR
+  #554's own note records the defective drop as fixed in Bevy
+  0.20.0 — we pin 0.20.1.
+- Mudcrab #873 / bevy#25966 — CODE DEFECT (Bevy, PROVEN): morph
+  descriptor index u32::MAX → ~86 GB OOB read → GPU page fault.
+  The defect EXISTS in our pinned Bevy 0.20.1, but our converter
+  never creates morph targets (perf.rs:1427–1428, Jarvis-verified
+  verbatim) and an OOB read of that size cannot occur without a
+  page fault we never see. Excluded.
+- OpenMW #8233 — WORKAROUND ONLY, discussion UNVERIFIED: AMD
+  desktop RDNA, OpenGL, MSAA-associated timeouts. Our phone path
+  runs Msaa::Off (scene.rs:1007–1015, per Ultron) — the
+  precondition has no counterpart. Excluded.
+- RPCS3 #19925 — the SPECIFIC defect excluded (it produced a CP
+  TRANSLATION fault; cold-cache first-load trigger; Turnip, not
+  our blob), but its MECHANISM CLASS SURVIVES: a
+  never-terminating application-generated submission (shader
+  execution-mode dependent; the same-silicon maintainer verdict
+  leaned code-side — "most likely our bug": uninitialized
+  interpreter registers feeding a backward branch that never
+  exits). A non-terminating shader on valid memory produces
+  EXACTLY our signature. This is H-A with an external existence
+  proof on the same silicon family.
+- d2r-mobile — two families: the shader-rewrite fault family
+  (740–799) is EXCLUDED (the project's own data clears the 830;
+  boot-time; page-fault signature) and the compiler-segfault
+  family is EXCLUDED (CPU crash in vkCreateComputePipelines;
+  our tombstones show GPU timeouts mid-render). The Adreno 8xx
+  COMPUTE-DISPATCH OVERRUN item SURVIVES as a candidate: its
+  preconditions provably hold here (our device ID 0x44050001 is
+  in their table; Bevy runs per-frame compute dispatches), but
+  its proven consequence there is bounded corruption (a
+  flickering band), not device loss — Church hands it to the
+  source audit as "what do out-of-range invocations write."
+
+Nothing in any of the six reports speaks to GPU memory either
+way; memory remains unexcluded by this comparison (Dylan's
+caution).
+
+### §132.2 Cortana — eviction/re-upload reference invalidation: NONE FOUND (source-proven)
+
+Every eviction path (boundary LRU texdecode.rs:1177, Finish
+second pass :1241, receipt evict_not_in_set :1353, fire-frame
+evict_in_set :1398 — Jarvis-verified: each is a `map.remove` on
+the TextureCache) does exactly one thing: drop the cache's own
+strong Handle<Image>. No path calls Assets::remove on a texture,
+touches a material, or reaches the render world. Safety rests on
+Bevy refcounting: materials clone the cache handle into the
+StandardMaterial at bind time (scene.rs:1773/1820/1863), so a
+rendered material's texture cannot become Unused while the
+material exists. Removal mechanics (pinned bevy_asset/bevy_render
+0.20.1): last-handle-drop → AssetEvent::Unused (assets.rs:492–512);
+the render world drops the GpuImage only on Unused, inside
+prepare_assets before that frame's encoding (render_asset.rs:
+331–340, 444); a material whose texture is absent gets
+RetryNextUpdate or the FallbackImage — never a dangling view.
+AssetIds are generational (id.rs:18–24); re-upload is always a
+fresh images.add → new AssetId (scene.rs:4684–4685); nothing
+caches bind groups by path or recyclable id. Merged-mesh
+meshes.remove at Finish is safe (mergeable placements are never
+spawned as entities, scene.rs:2605–2618). In-flight submissions
+are covered by wgpu-core's LifetimeTracker (life.rs, below).
+Item view, terrain bakes, water, Ruffle HUD, shadow passes: none
+are TextureCache entries; the item view is the highest-churn
+removal path inside menu windows but is NOT an eviction
+interaction. REAL candidates: NONE. UNRESOLVED: (U-1) GPU-level
+reclamation timing — M-7 level (c) still unmeasured (§126 hard
+limit); the audit exonerates eviction as a reference-invalidation
+mechanism only. (U-2) churn rate (~10.65 GB re-uploaded per
+baseline run, §121) is a workload fact, flagged for ranking.
+
+### §132.3 Ultron — Finding 1: full GPU CULLING mode (GPU-written indirect draws + two-phase occlusion culling) runs on the Adreno 830; upstream's denylist does not cover it
+
+Chain (Jarvis independently re-verified every load-bearing link
+against the pinned sources and our own bug reports):
+1. CONFIRMED (pinned source, verbatim): Bevy 0.20.1's
+   GpuPreprocessingSupport::from_world filters Android Adreno
+   models `!= 720 && <= 730` (and Mali <48) to None, Pixel 10 to
+   PreprocessingOnly (gpu_preprocessing.rs, FromWorld impl);
+   get_adreno_model parses "Adreno (TM) 830" → 830
+   (bevy_render lib.rs get_adreno_model). 830 passes every
+   filter; with the device's features/limits the mode resolves
+   to Culling, printing "GPU preprocessing is fully supported
+   on this device."
+2. CONFIRMED (device evidence, EXTENDED by Jarvis): that exact
+   logcat line appears at startup in the preserved bug reports
+   of deaths #25 (pid 16876), #26 (pid 2423), #27 (pid 11160)
+   AND #28 (pid 27516) — every kernel-confirmed death run with
+   a preserved report ran in Culling mode. (Ultron cited
+   #27/#28; Jarvis's grep found all four.)
+3. CONFIRMED (pinned source): indirect mode is the 0.20.1
+   DEFAULT for every Camera3d absent NoIndirectDrawing
+   (core_3d/mod.rs prepare phases: mode = support.min(Culling
+   unless no_indirect_drawing); camera.rs inserts
+   NoIndirectDrawing only when the component is present or
+   support is not Culling — otherwise it REMOVES it). Our app
+   never sets it (Jarvis grep: zero matches for
+   NoIndirectDrawing/GpuCulling/GpuPreprocessing in
+   crates/dovah-app/src). Main camera, item camera, and shadow
+   phases (bevy_pbr light.rs:1644/1711/2051) all run it.
+4. CONFIRMED (pinned source): Culling mode puts a compute
+   preprocessing pass on the GPU that WRITES the indirect draw
+   parameters — including draw counts — into a storage buffer
+   the render passes consume, plus two-phase occlusion culling
+   on GPU-resident state (previous frame's depth pyramid +
+   per-instance visibility). Upstream's own record shows this
+   occlusion path breaking Android devices one model at a time
+   (bevy#17591; the denylist is bevy#14176's remedy pattern).
+5. SUSPECTED (mechanism): a wrong GPU-written value here — an
+   indirect count or occlusion work item produced from
+   stale/oversized instance state — does not fault and is not a
+   validation error (the fatal work was validation-clean: zero
+   wgpu error: lines through our own forwarding handler,
+   ruffle.rs:1270–1287). It makes a draw iterate an enormous
+   range on VALID memory: the submission runs until the KGSL
+   watchdog kills the context. That is Church's surviving class
+   (§132.1, RPCS3 #19925's class = H-A) with a concrete,
+   source-located instance in our own stack — and it matches
+   the signature by construction: retired+1, NO translation
+   fault, zero validation errors, variable stall shapes
+   (watchdog race), intermittency (data-dependent value;
+   nk7n's survival at identical accumulation fits).
+6. SUSPECTED (corroboration): an independent Bevy-on-Android
+   project (cartopolis, Adreno 840) lost devices with a healthy
+   memory census and silent watchdog, isolated the same class
+   by elimination, and capped Android below GPU culling; their
+   on-phone verdict for the cap was still pending when written.
+   Corroborates the class; does not prove the cure.
+
+Weaknesses (stated plainly): no direct observation of a bad
+indirect value; Culling mode was active in EVERY run, surviving
+ones included — at most a necessary stage; the trigger link
+(accumulated instance/occlusion state → bad value) is inference.
+Menu correlation is partial: the candidate does not need the
+item view (pause deaths fit — the main view alone runs Culling
+mode, consistent with §117's necessity ruling); menus are when
+the accumulated scene renders longest at full instance counts.
+
+Findings 2–4 + negatives (Ultron, Jarvis spot-verified): the
+lifetime family's concrete links all close safe-by-design
+(evictions drop handles only; wgpu-core LifetimeTracker frees
+only after last-use submission completes — life.rs:222
+track_submission, :328 triage_submissions, cited independently
+by both Ultron and Cortana and grep-verified by Jarvis) — but
+its GPU-memory/timing form stays OPEN (14 timestamps
+outstanding at each wedge; GPU high-water set by retirement
+lag; unmeasured). Ruffle renders serialized on the shared queue
+from PrepareAssets (ruffle.rs:1393–1416) — constant across menu
+state, no menu mechanism. Timestamp diagnostics structurally
+sound and chronologically exonerated (present since §50).
+Negatives: cluster buffers run the CPU path on Android, guarded
+(bevy_pbr cluster/mod.rs:79, 505–520); NO custom materials,
+shaders, bind groups, or dynamic offsets exist in our code;
+post-pin wgpu fixes #10124/#10985 (startup, old Intel), #10593
+(downstream mapped-buffer UAF AFTER a loss — explains panic
+#1's texture, never the loss), #11000 (Windows acquire artifact
+— our kernel log proves real KGSL timeouts), #10230 (§104) —
+none is a cause candidate; no post-pin Bevy patch fixes this
+class — upstream's remedy pattern IS the per-model denylist.
+
+### §132.4 Ranking (Jarvis synthesis, verified)
+
+1. **GPU-culling/indirect runaway (H-A instantiated in Bevy's
+   preprocessing path).** The only candidate that is (a) in
+   Church's surviving mechanism class, (b) source-located in
+   our exact pinned stack, (c) device-confirmed ACTIVE in every
+   death run, and (d) fault-free-timeout by construction.
+   Trigger link SUSPECTED; stage CONFIRMED.
+2. **Lifetime/GPU-memory timing form.** Best accumulation fit,
+   worst kernel-signature fit; cannot be measured on this
+   phone (§126). Stays open per Dylan's caution — NOT
+   exonerated, NOT promoted.
+3. **Driver/firmware instability (H-C).** Weakened further:
+   the one same-silicon maintainer verdict leaned code-side,
+   and a concrete code-side candidate now exists. No longer the
+   default explanation; not excluded.
+
+### §132.5 The ONE proposed experiment (Dylan's authorization required; NOTHING built)
+
+**v0.4.35-diag = v0.4.34 + `NoIndirectDrawing` on BOTH cameras
+(main + item), nothing else changed; P1 retained.** This caps
+preprocessing at PreprocessingOnly: mesh uniforms stay
+GPU-computed, draws become direct with CPU-known counts,
+occlusion culling off. It removes exactly the GPU-authored
+count/work-item machinery and nothing else — no asset, texture,
+lighting, or quality change; it is the same remedy shape
+upstream itself applies per-device (the denylist). Run shape:
+the standard full route, repeated (uncapped baseline: inventory
+on a full route has lost the device in 6 of 7 runs).
+- If repeated full routes STOP dying with this signature →
+  Finding 1 supported; the cap becomes a verified correction
+  candidate (permanent form = Dylan's call).
+- If a SAME-SIGNATURE kernel timeout occurs under the cap →
+  Finding 1 FALSIFIED cleanly; the lifetime/GPU-memory family
+  becomes primary by elimination and the next experiment
+  belongs to eviction timing, not route repetition.
+T2-Long remains HELD (it varies exposure, not mechanism) and
+all §129 restrictions stand until Dylan rules.
