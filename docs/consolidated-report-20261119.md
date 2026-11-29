@@ -13735,3 +13735,28 @@ material application + screenshots) is still in flight; the
 §176 record for G4 completes when it lands. (Her first G4
 attempt ended without artifacts — re-dispatched; this run is
 landing in committed steps as briefed.)
+
+## §177 — Report #10 for GPT delivered (2026-11-29)
+
+`dovahengine-report-for-gpt-20261129-v10.md` in the goal files
+(cutoff HEAD 920facd; ~35 KB, 12 sections in the #7–#9
+format). Coverage: Dylan's §163 decisions + the §165
+completion directive and plan; the D1 mip verdict (§170);
+exterior consumption slice 1 (§§173–174); the closed
+animation programme — parity divergent-with-cause, 45/45
+families, shared skeleton rejected, CPU optimizations landed
+(§§167/175/176); movement slice 1 + the strafe ruling and
+zero-cap decision (§§166/168/171/172); weather D5 (§166);
+guards G1–G3 verified + G4 in flight (§§169/174/176); build
+integrity (§164). ERRATUM carried prominently (§8 of the
+report): Report #9 §4.5's "genuinely disjoint" for
+icewraith/witchlight is RETRACTED (two-layer rigs, §167), with
+the wisp coverage correction. Six of Report #9's eight
+questions are answered in-body (five by measurement, one by
+Dylan's directive); the aurora-blend half of Q6 and the
+Adreno crossover half of Q5 remain open and are re-posed in
+refined form among #10's eight questions (normals parity
+route, retiring the FAR residual, phone-cost prediction, the
+diagonal weighting discriminator, weather phase semantics,
+G5 bake traps, sequencing, consistency). "Not claimed" list
+updated in full. In flight at cutoff: G4 step 2 only.
