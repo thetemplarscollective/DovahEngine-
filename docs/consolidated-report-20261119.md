@@ -13041,3 +13041,50 @@ CPU-fix vs GPU-path crossover; aurora as weather state;
 sequencing; cross-report consistency). Cutoff HEAD: 668320a.
 EDI's render comparison remains in flight; its result lands
 as an addendum + § record when it completes.
+
+## §163 — Dylan's decisions on Report #9 (2026-11-29)
+
+Report #9 accepted within its stated verification limits. Six
+decisions, all in force:
+D1 LIGHTING: authored vertex normals accepted as the
+demonstrated cause of the FAR inversion. The MID/FAR absolute
+residual stays OPEN. Ultron may run ONE isolated desktop
+diagnostic: existing normal-map filtering vs a forced mip-0
+sample. No elaborate mirror; no production lighting change on
+an unproven explanation. K stays 24,750 implemented and
+provisional; 29,375 NOT approved.
+D2 GPU SKINNING: EDI finishes the pending visual-parity
+verification first; THEN investigates one shared animated
+skeleton per actor with separate per-mesh inverse-bind
+matrices (vs duplicating joint entities per shape) — the
+torso's 120.34 u offset is a MANDATORY test case; compare
+against the numerically validated per-shape prototype; measure
+joint entity counts, matrix uploads, CPU overhead, memory,
+visual differences. No integration into v0.4.35 or v0.4.36.
+D3 CPU ANIMATION: preserve CPU Orgnar as the reference;
+investigate folding constant mesh conversions into bone
+matrices + caching decoded animation blocks. Initial objective
+≈2–3 ms total CPU animation for the visible population,
+subject to phone measurement. Do not generalize animation
+until it scales.
+D4 SKELETON COMPATIBILITY: EDI + Church audit bone-name casing
+collisions across the whole relevant corpus; exact matching
+takes priority, case-insensitive fallback only where
+unambiguous. Investigate Icewraith + Witchlight's actual
+animation bindings; do not assume humanoid skeleton semantics.
+D5 WEATHER: Cortana authorized to extend the DATA-ONLY snapshot
+to preserve exact MODL/MODT sky-model payloads; every FormID,
+probability, colour table, and aurora model independently
+preserved; verify all seven Riverwood records end-to-end. No
+weather-rendering changes authorized.
+D6 BUILD INTEGRITY: preserve the v0.4.35 APK and the frozen
+v0.4.36 manifest; the acceptance build must be produced from
+its exact approved source commit (dc97622), NOT latest HEAD;
+if the GPU experiment invalidates the cap, revise the manifest
+explicitly BEFORE packaging; no new Riverwood work enters
+either protected build.
+D7 NEXT REVIEW deliverables: final GPU/CPU visual comparison;
+shared-joint feasibility + cost; normal-map diagnostic
+verdict; casing + disjoint-rig findings; weather sky-model
+preservation tests; source-manifest integrity confirmation.
+Verification levels stay separately labelled.
