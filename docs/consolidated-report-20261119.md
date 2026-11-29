@@ -13368,3 +13368,61 @@ apply before her agent completed (SPRINT_SPEEDS.strafe still
 370/70 at player.rs:206 — JARVIS VERIFIED by grep; line 189's
 370 is RUN_SPEEDS, correct and untouched). Re-dispatched as a
 fresh micro-task.
+
+## §170 — D1 diagnostic verdict: mip filtering explains MID's majority; FAR refuted for both renderer candidates (2026-11-29)
+
+Ultron's §163 D1 diagnostic complete (commit 4ada930 — JARVIS
+VERIFIED scope: convert.rs + lib.rs + texdecode.rs + handoff;
+his suite 576/0/1 with the gate in tree). INSTRUMENT:
+--force-normal-mip0, a SCREENSHOT-MODE-ONLY gate (windowed runs
+log + ignore it; Android never parses CLI flags — the phone
+cannot reach it), default off; truncates normal-map images to
+mip 0 at construction in texdecode's Normal arm, on BOTH the
+decode and disk-cache-hit paths, strictly AFTER any cache
+store (cached entries keep the full chain; no cache-format
+bump). Gate off = one bool check per normal texture,
+byte-identical output; unit test pins it.
+MEASUREMENT (fresh pair, K=24,750, balcony camera, shadows ON,
+differing only in the flag; LUT-inverted; clipped 0.0%): the
+fresh baseline reproduces §150's capture at MID +0.00% / FAR
++0.00% (NEAR +1.05% flame spill) — the pair's difference is
+the gate alone. RESULTS: NEAR mip effect +0.5% (residual
++4.0% → +3.6%; 12% of gap). MID +7.0% (residual +13.7% →
++6.3%; 51% OF THE GAP CLOSED). FAR −0.1% (residual +22.1% →
++22.3%; REFUTED).
+VERDICTS: MID — filtering explains the MAJORITY share, and
+the direction of fault is the MIRROR's: the renderer's
+distance-mip filtering is correct production behaviour; the
+mirror samples mip 0 and over-credits MID's relief-heavy
+entrance-floor normal map. Remaining MID +6.3% unexplained by
+this term. FAR — BOTH renderer-side candidates are now
+measured dead (shadows +0.1% §161; mip −0.1% here); the +22%
+points back at the mirror's own terms: mip-0 diffuse-albedo
+sampling (≤~5 points, §159 §8), the interpolated-TANGENT FRAME
+(the one normal-map term this diagnostic did not vary),
+quantisation ~1–2%. Named, not demonstrated; no elaborate
+mirror built, per Dylan's D1 constraint. The §159/§161
+"frame/mip" candidate SPLITS: mip = real but MID-local and a
+mirror deficiency; frame = untested, FAR-only relevance.
+Mirror's absolute bound: MID tightens (+13.5% → +6.3%
+unaccounted), FAR stands at +22%. No K, falloff, or
+production-lighting change follows; §159's cause verdict and
+R15 stand.
+PROCESS (five attempts: four OOM kills + one VM replacement
+wiping mesa mid-sequence): render peaks ~3.6 GB build /
+~4.2+ GB render against the 6.44 GB cell cap with sibling test
+binaries resident. ULTRON'S CAUTION, adopted: /proc/meminfo
+MemAvailable is the HOST's figure and misled two of his gates —
+cell-local process state is the reliable quiet signal. (This
+corrects Jarvis's own standing gate practice; AGENTS.md
+updated.)
+EXTERIOR CONSUMPTION SLICE 1: DESIGNED by Ultron, fully mapped
+(cell.rs resolve_cell_exterior_lighting beside
+resolve_cell_lighting; snapshot via resolve_exterior_lighting
+in load_exterior; active weather via region_at + region_weather
+— Clear/Cloudy tie at 35 → SkyrimClear for PineForest; PHASE =
+DAY slot, labelled — no game clock exists in the app; sun
+colour ← NAM0 sunlight day (163,150,135), ambient ← ambient
+day (180,192,197), Color::srgb per the LGTM idiom; illuminance
+constants UNCHANGED — colours only). Re-dispatched for
+implementation as the next Ultron task.
