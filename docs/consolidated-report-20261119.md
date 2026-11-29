@@ -11258,3 +11258,100 @@ autosave freshness remediation (own authorization); combat
 and forge feature work (Dylan's halts stand — not lifted by
 this order's wording); making the NoIndirectDrawing cap
 permanent (separate decision after trials).
+
+## §135 — Wave 1 implemented (defect 1+2, Trader door) + FaceGen census; Wave 2 opened
+
+### §135.1 Defect 1 (+2) — IMPLEMENTED, commit e98cb75 (Ultron)
+
+dovah-nif: meshes() delegates to meshes_impl(None) (default path
+verbatim); meshes_with_bone_overrides() binds a bone against the
+override world when its node name is in the map;
+bone_world_transforms() exposes composed worlds by name;
+skin_bind_transforms() + SkinBind diagnostic resolve through the
+same factored resolve_bone_world the assembler uses. npc.rs:
+BoneOverrideCache (per body path) builds overrides from the
+NPC's torso NIF; is_facegen_head_path() gate; None on any
+failure → the head loads exactly as before. scene.rs: 7 hunks,
+actor path only (SpawnProgress.bone_override_cache; spawn_nif
+optional overrides param; FaceGen head part only) — no camera
+code. MEASURED (per-shape, vs the head bone's bind): before
+12.14u / 7.63° in the head skin instance (Spine2 bind
+(0,+12.14,+1.61) @ +7.68°), hair clavicles up to ≈14.1u /
+35.4°; after — worst case across all shapes and all three inn
+heads 0.20u / 0.05° (Spine2 bind (0,0,0) @ −0.00°: the body's
+−7.68° world cancels BoneSkin's +7.68° exactly). The fix also
+repairs the hair clavicle binds, which the research handoff had
+not flagged. Head-skin forward extent: Delphine 16.76 → 11.09,
+Orgnar 18.06 → 11.45, Embry 18.17 → 11.77 (torn neck cluster
+gone; foremost remaining cluster is the nose). Design
+correction recorded: binds are comparable only WITHIN one skin
+instance (each carries its own GeomSkin). Regression guard:
+MaleBody_1 assembles byte-identically under no overrides, an
+empty map, and its own bone worlds. Suite (Ultron, at HEAD):
+dovah-app 537/0/1, dovah-nif 45+19/0, 0 warnings. Desktop A/B
+skipped (host MemAvailable cycled 1.6–4.6 GB vs ~4.2 GB run
+peak) — phone close-ups remain the acceptance gate.
+
+### §135.2 Trader door fix — IMPLEMENTED, commit 2993764 (Cortana)
+
+Exactly per the §134.2 design: shared resolve_door_target in
+doors.rs (floor-aware: player floor = greatest heights_at ≤
+feet + STEP_HEIGHT; door floor = grid height nearest base_y;
+hard reject outside Δ ∈ [−2.0, +2.6] m; lexicographic ranking);
+eye gate for doors deleted; ruffle.rs::nearest_door_in_range_facing
+DELETED; DoorTargeting SystemParam bundle for the at-cap
+suppression checks; door_use 10→11 params. +872/−113 across
+doors.rs/interact.rs/ruffle.rs. All 12 design tests pass
+(§89 regression both forms; boundary endpoints exact; stacked
+floors; suppression parity) — suite 534/0/1 at that commit
+(524 + 10 net-new; U3/U4/U6 migrations). Three documented
+deviations, all test/fixture-level, no design rule changed
+(eye-gate test re-mechanized onto the floor rule; fixtures now
+set base_y = plane_point.y per the DoorRuntime::new invariant;
+borrow structure in door_use). Grep gate: one resolver
+implementation; no door-selection logic remains in ruffle.rs.
+
+### §135.3 FaceGen census — COMPLETE (Ultron continuation; patched into the visual-defects handoff, Defect 6)
+
+Method: single-pass Python walk of Skyrim.esm (869,687
+records) over 17 defined Riverwood cells (6 interiors + the
+Tamriel 3×3 block centred (5,−11) + RiverwoodPath/Edge);
+FaceGen existence from the Meshes0/1 indexes (2,549 facegeom
+files, all in Meshes0). RESULT: 29 ACHR placements → 27 unique
+NPC_ bases; 15 HAVE FaceGen files, 12 do not — but the
+HUMANOID headless set is exactly FIVE guards, all placed in
+exterior Riverwood 0x00009732 (grid (4,−12)):
+GuardRiverwoodImperial01 0x000274ab, Imperial03 0x000274ad,
+SonsOfSkyrim01 0x000274ae, SonsOfSkyrim02 0x000274af,
+SonsOfSkyrim03 0x000274b0 (Imperial02 0x000274ac HAS a file).
+The Imperial pair is the starting garrison (visible today);
+the Sons trio is enable-marker gated. The other 7 file-less
+bases are creatures by design (chickens ×3 placements, cow,
+horse, wolf, mudcrab, Stump the dog) + one developer test
+placement (TestGiantActor) — not headless cases. The inn cast
+and every named villager HAVE files. CONSEQUENCE: Riverwood's
+C12 exposure is 5 guard NPCs — Wave 3's C12 slice is scoped to
+the guard head-part chains (HDPT via race defaults), not a
+general 1,187-NPC build-out.
+
+### §135.4 Jarvis verification + Wave 2 opening
+
+Jarvis verified: commit chain b254b08 → ce05377 → 2993764 →
+e98cb75; per-commit file lists match both handoffs; the
+combined diff touches NO forbidden file (diskcache.rs,
+render_diag.rs, diag.rs, texdecode.rs all absent; scene.rs
+delta is the 27-line actor-path change only). The full suite
+was run at HEAD by Ultron (537/0/1) with Cortana's changes
+included; Jarvis's duplicate re-run is deferred — host
+MemAvailable was 0.6 GB at check time, below the ~2 GB a test
+build needs; re-run at the next healthy window or with Wave
+2's gates. NOTHING is phone-verified yet: both fixes await a
+post-experiment build + Dylan's phone checks (defect 1:
+Delphine/Embry close-ups; door: PH1–PH5). WAVE 2a opened:
+Ultron — defect 5 sconce flicker (dovah-nif controller parse +
+new app tick module); Cortana — water Step 0 (§3.5 pin,
+water.rs only). Wave 2b (after 2a): windows XEMI + water
+Step 1 hygiene (both touch scene.rs material sites — sequenced
+under one owner). Wave 3 unchanged: C12 guards slice;
+animation (dovah-hkx → Orgnar idle). Combat/forge halts stand;
+no APK until the v0.4.35 trials conclude.
