@@ -1954,6 +1954,22 @@ pub fn alpha_blend_mode(flags: u16) -> AlphaBlend {
     }
 }
 
+/// One bone's bind matrix from a skin instance (§134 defect 1
+/// diagnostics): the owning shape's name, the bone node's name,
+/// and its composed bind transform
+/// `B_b = BoneWorld_b ∘ BoneSkin_b ∘ GeomSkin`, exactly as
+/// `mesh_from_skin` computes it. Returned by
+/// [`NifFile::skin_bind_transforms`]. Binds are only comparable
+/// WITHIN one shape: each skin instance carries its own
+/// GeomSkin, so two shapes' bind translations live in different
+/// geometry frames.
+#[derive(Debug, Clone)]
+pub struct SkinBind {
+    pub shape_name: String,
+    pub bone_name: String,
+    pub bind: Transform,
+}
+
 /// Plain mesh data, assembled from a shape block and its referenced
 /// data, shader, and texture blocks. This is what the renderer will
 /// turn into a Bevy mesh.
@@ -2478,6 +2494,35 @@ impl NifFile {
     /// `Mesh::is_editor_geometry`): `EditorMarker` shapes and
     /// particle emitter volumes never render in the retail game.
     pub fn meshes(&self) -> Vec<Mesh> {
+        self.meshes_impl(None)
+    }
+
+    /// [`meshes`](Self::meshes) with per-bone world-transform
+    /// overrides, keyed by bone node NAME (§134 defect 1). When a
+    /// skinned shape's bone node name appears in the map, the
+    /// override supplies that bone's world transform in place of
+    /// the one composed from this file's own nodes.
+    ///
+    /// FaceGen head NIFs are the caller: their stub skeletons
+    /// carry correct bone world TRANSLATIONS but IDENTITY
+    /// rotations, so a bone whose bind data was authored against
+    /// the actor skeleton (NPC Spine2: BoneSkin pitch +7.68°
+    /// authored against a −7.68° world pitch) assembles pitched
+    /// forward out of the head — the torn neck patch. The real
+    /// game skins the head against the actor's skeleton; passing
+    /// the body NIF's bone worlds (see
+    /// [`bone_world_transforms`](Self::bone_world_transforms))
+    /// mirrors that. Bones absent from the map resolve exactly as
+    /// in `meshes()`, and an empty map is byte-identical to
+    /// `meshes()`.
+    pub fn meshes_with_bone_overrides(
+        &self,
+        overrides: &HashMap<String, Transform>,
+    ) -> Vec<Mesh> {
+        self.meshes_impl(Some(overrides))
+    }
+
+    fn meshes_impl(&self, bone_overrides: Option<&HashMap<String, Transform>>) -> Vec<Mesh> {
         let mut found: Vec<(i32, Mesh)> = Vec::new();
         let mut visited: HashSet<i32> = HashSet::new();
         // Composed world transform of every node the walk reaches:
@@ -2549,7 +2594,7 @@ impl NifFile {
                 }
                 Some(block) => {
                     if let Some(mesh) =
-                        self.mesh_from_block(block, &parent, &parent_name, &node_worlds)
+                        self.mesh_from_block(block, &parent, &parent_name, &node_worlds, bone_overrides)
                     {
                         if !mesh.vertices.is_empty()
                             && !mesh.indices.is_empty()
@@ -2571,7 +2616,7 @@ impl NifFile {
                 continue;
             }
             if let Some(mesh) =
-                self.mesh_from_block(block, &Transform::identity(), "", &node_worlds)
+                self.mesh_from_block(block, &Transform::identity(), "", &node_worlds, bone_overrides)
             {
                 if !mesh.vertices.is_empty()
                     && !mesh.indices.is_empty()
@@ -2994,6 +3039,7 @@ impl NifFile {
         parent: &Transform,
         parent_name: &str,
         node_worlds: &HashMap<i32, Transform>,
+        bone_overrides: Option<&HashMap<String, Transform>>,
     ) -> Option<Mesh> {
         match block {
             Block::TriShape(shape) => self.mesh_from_geometry(&shape.geometry, parent, parent_name),
@@ -3003,15 +3049,21 @@ impl NifFile {
             Block::BsLodTriShape(shape) => {
                 self.mesh_from_geometry(&shape.geometry, parent, parent_name)
             }
-            Block::BsTriShape(shape) => {
-                Some(self.mesh_from_bs_tri_shape(shape, parent, parent_name, node_worlds, None))
-            }
+            Block::BsTriShape(shape) => Some(self.mesh_from_bs_tri_shape(
+                shape,
+                parent,
+                parent_name,
+                node_worlds,
+                None,
+                bone_overrides,
+            )),
             Block::BsDynamicTriShape(dynamic) => Some(self.mesh_from_bs_tri_shape(
                 &dynamic.shape,
                 parent,
                 parent_name,
                 node_worlds,
                 Some(&dynamic.dynamic_positions),
+                bone_overrides,
             )),
             _ => None,
         }
@@ -3346,6 +3398,7 @@ impl NifFile {
         parent_name: &str,
         node_worlds: &HashMap<i32, Transform>,
         dynamic_positions: Option<&[Vec3]>,
+        bone_overrides: Option<&HashMap<String, Transform>>,
     ) -> Mesh {
         // Skinned shape with no inline vertices: reconstruct from
         // the skin partition. `dynamic_positions` is `Some` for a
@@ -3357,9 +3410,14 @@ impl NifFile {
         // skipped by `meshes()`. A shape WITH inline vertices keeps
         // them even if it also has a skin instance.
         if shape.vertices.is_empty() && shape.skin >= 0 {
-            if let Some(mesh) =
-                self.mesh_from_skin(shape, dynamic_positions, parent, parent_name, node_worlds)
-            {
+            if let Some(mesh) = self.mesh_from_skin(
+                shape,
+                dynamic_positions,
+                parent,
+                parent_name,
+                node_worlds,
+                bone_overrides,
+            ) {
                 return mesh;
             }
         }
@@ -3425,6 +3483,7 @@ impl NifFile {
         parent: &Transform,
         parent_name: &str,
         node_worlds: &HashMap<i32, Transform>,
+        bone_overrides: Option<&HashMap<String, Transform>>,
     ) -> Option<Mesh> {
         let Block::SkinInstance(instance) = self.block(shape.skin)? else {
             return None;
@@ -3451,18 +3510,7 @@ impl NifFile {
         // baking the full matrix).
         let mut bone_mats: Vec<Transform> = Vec::with_capacity(instance.bones.len());
         for (bi, node_idx) in instance.bones.iter().enumerate() {
-            let bone_world = node_worlds.get(node_idx).copied().unwrap_or_else(|| {
-                // Bone node the tree walk never reached: use its
-                // local transform, or identity when unresolvable.
-                match self.block(*node_idx) {
-                    Some(Block::Node(node)) => Transform {
-                        translation: node.av.translation,
-                        rotation: node.av.rotation,
-                        scale: node.av.scale,
-                    },
-                    _ => Transform::identity(),
-                }
-            });
+            let bone_world = self.resolve_bone_world(*node_idx, node_worlds, bone_overrides);
             let bone_skin = skin_data
                 .bones
                 .get(bi)
@@ -3564,6 +3612,198 @@ impl NifFile {
             parent_transform: *parent,
             transform: parent.compose(&local),
         })
+    }
+
+    /// The name of a node block, or `None` for non-node blocks.
+    fn node_name(&self, idx: i32) -> Option<&str> {
+        match self.block(idx) {
+            Some(Block::Node(node)) => Some(node.av.net.name.as_str()),
+            Some(Block::SwitchNode(switch)) => Some(switch.node.av.net.name.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The world transform one skin bone binds against (§134
+    /// defect 1). When a bone-world override map is supplied and
+    /// the bone node's NAME appears in it, the override wins —
+    /// FaceGen heads bind against the actor skeleton, not their
+    /// stub nodes. Otherwise the file's own composed world, or
+    /// the node's local transform when the tree walk never
+    /// reached it (identity when unresolvable) — the pre-§134
+    /// resolution, unchanged.
+    fn resolve_bone_world(
+        &self,
+        node_idx: i32,
+        node_worlds: &HashMap<i32, Transform>,
+        bone_overrides: Option<&HashMap<String, Transform>>,
+    ) -> Transform {
+        if let Some(overrides) = bone_overrides {
+            if let Some(name) = self.node_name(node_idx) {
+                if !name.is_empty() {
+                    if let Some(t) = overrides.get(name) {
+                        return *t;
+                    }
+                }
+            }
+        }
+        node_worlds.get(&node_idx).copied().unwrap_or_else(|| {
+            match self.block(node_idx) {
+                Some(Block::Node(node)) => Transform {
+                    translation: node.av.translation,
+                    rotation: node.av.rotation,
+                    scale: node.av.scale,
+                },
+                _ => Transform::identity(),
+            }
+        })
+    }
+
+    /// Composed world transform of every node the scene-graph
+    /// walk reaches, keyed by block index AND by node name.
+    /// Mirrors the traversal in `meshes()` (same roots, same
+    /// parent composition, switch nodes descend into the active
+    /// child only) but collects no meshes.
+    fn walk_node_worlds(&self) -> (HashMap<i32, Transform>, HashMap<String, Transform>) {
+        let mut by_index: HashMap<i32, Transform> = HashMap::new();
+        let mut by_name: HashMap<String, Transform> = HashMap::new();
+        let mut visited: HashSet<i32> = HashSet::new();
+        let roots: Vec<i32> = if self.root_indices.is_empty() {
+            vec![0]
+        } else {
+            self.root_indices.clone()
+        };
+        let mut stack: Vec<(i32, Transform)> = roots
+            .into_iter()
+            .map(|r| (r, Transform::identity()))
+            .collect();
+        while let Some((idx, parent)) = stack.pop() {
+            if !visited.insert(idx) {
+                continue;
+            }
+            match self.block(idx) {
+                Some(Block::Node(node)) => {
+                    let composed = parent.compose(&Transform {
+                        translation: node.av.translation,
+                        rotation: node.av.rotation,
+                        scale: node.av.scale,
+                    });
+                    by_index.insert(idx, composed);
+                    by_name
+                        .entry(node.av.net.name.clone())
+                        .or_insert(composed);
+                    for child in &node.children {
+                        stack.push((*child, composed));
+                    }
+                }
+                Some(Block::SwitchNode(switch)) => {
+                    let composed = parent.compose(&Transform {
+                        translation: switch.node.av.translation,
+                        rotation: switch.node.av.rotation,
+                        scale: switch.node.av.scale,
+                    });
+                    by_index.insert(idx, composed);
+                    by_name
+                        .entry(switch.node.av.net.name.clone())
+                        .or_insert(composed);
+                    let n = switch.node.children.len();
+                    let active = if switch.active_child >= 0 && (switch.active_child as usize) < n
+                    {
+                        switch.active_child as usize
+                    } else {
+                        0
+                    };
+                    if let Some(child) = switch.node.children.get(active) {
+                        stack.push((*child, composed));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (by_index, by_name)
+    }
+
+    /// Every node's composed world transform in this file, keyed
+    /// by node NAME (§134 defect 1). This is the actor-skeleton
+    /// side of the FaceGen fix: a body NIF's map, passed to a
+    /// FaceGen head's
+    /// [`meshes_with_bone_overrides`](Self::meshes_with_bone_overrides),
+    /// supplies the true bone worlds the head's bind data was
+    /// authored against. Nodes the scene-graph walk never reaches
+    /// keep their local transform (the same fallback
+    /// `mesh_from_skin` applies per bone); the first node of a
+    /// duplicated name wins. Empty names are skipped.
+    pub fn bone_world_transforms(&self) -> HashMap<String, Transform> {
+        let (_, mut by_name) = self.walk_node_worlds();
+        for block in &self.blocks {
+            let (name, av) = match block {
+                Block::Node(node) => (&node.av.net.name, &node.av),
+                Block::SwitchNode(switch) => (&switch.node.av.net.name, &switch.node.av),
+                _ => continue,
+            };
+            if name.is_empty() || by_name.contains_key(name) {
+                continue;
+            }
+            by_name.insert(
+                name.clone(),
+                Transform {
+                    translation: av.translation,
+                    rotation: av.rotation,
+                    scale: av.scale,
+                },
+            );
+        }
+        by_name
+    }
+
+    /// The bind matrix `B_b = BoneWorld_b ∘ BoneSkin_b ∘
+    /// GeomSkin` of every bone of every skin instance in the
+    /// file, with bone worlds resolved exactly as
+    /// `mesh_from_skin` resolves them (including the optional
+    /// override map). Diagnostic surface for the §134 defect-1
+    /// bind-consistency tests: in a consistent bind, every bone
+    /// of one head agrees with the head bone's matrix (the
+    /// FaceGen stub skeletons violate this for Spine2 by
+    /// 12.1 units / 7.6° in the head skin instance — more in
+    /// the hair instances — until the body-skeleton overrides
+    /// are applied).
+    pub fn skin_bind_transforms(
+        &self,
+        bone_overrides: Option<&HashMap<String, Transform>>,
+    ) -> Vec<SkinBind> {
+        let (node_worlds, _) = self.walk_node_worlds();
+        let mut out = Vec::new();
+        for block in &self.blocks {
+            let shape = match block {
+                Block::BsTriShape(shape) => shape,
+                Block::BsDynamicTriShape(dynamic) => &dynamic.shape,
+                _ => continue,
+            };
+            if shape.skin < 0 {
+                continue;
+            }
+            let Some(Block::SkinInstance(instance)) = self.block(shape.skin) else {
+                continue;
+            };
+            let Some(Block::SkinData(skin_data)) = self.block(instance.data) else {
+                continue;
+            };
+            for (bi, node_idx) in instance.bones.iter().enumerate() {
+                let bone_world = self.resolve_bone_world(*node_idx, &node_worlds, bone_overrides);
+                let bone_skin = skin_data
+                    .bones
+                    .get(bi)
+                    .map(|b| b.transform)
+                    .unwrap_or_else(Transform::identity);
+                out.push(SkinBind {
+                    shape_name: shape.av.net.name.clone(),
+                    bone_name: self.node_name(*node_idx).unwrap_or("").to_string(),
+                    bind: bone_world
+                        .compose(&bone_skin)
+                        .compose(&skin_data.skin_transform),
+                });
+            }
+        }
+        out
     }
 }
 

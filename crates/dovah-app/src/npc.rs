@@ -66,8 +66,10 @@
 //! have (cell.rs loads from the plugin only). Follow-up, not
 //! this milestone.
 
+use crate::assets::AssetProvider;
 use dovah_esm::{Field, Plugin, Record};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// The DefaultRace form ID (0x00000019): the fallback race for
 /// ARMA and body-part lookups.
@@ -245,6 +247,81 @@ fn facegen_path(npc_form_id: u32) -> Option<String> {
     Some(format!(
         "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\{npc_form_id:08x}.nif"
     ))
+}
+
+/// Whether a resolved model path is a FaceGen head (the baked
+/// per-NPC head under `FaceGenData\FaceGeom`). §134 defect 1:
+/// only these loads bind against the actor skeleton's bone
+/// worlds — bodies and outfits are self-consistent and must not
+/// be touched.
+pub fn is_facegen_head_path(model_path: &str) -> bool {
+    model_path
+        .to_lowercase()
+        .contains("facegendata\\facegeom\\")
+}
+
+/// The NPC's torso body model among its resolved parts — the
+/// NIF whose skeleton carries the TRUE composed bone worlds a
+/// FaceGen head must bind against (§134 defect 1). Body-part
+/// ARMA models live under `Character Assets` and the torso's
+/// file name carries "Body" (`MaleBody_1.NIF` /
+/// `FemaleBody_1.NIF`); the hands and feet parts share the
+/// folder but not the name.
+fn torso_body_path(parts: &[String]) -> Option<&str> {
+    parts.iter().map(String::as_str).find(|p| {
+        let lower = p.to_lowercase();
+        lower.contains("character assets\\")
+            && lower
+                .rsplit('\\')
+                .next()
+                .map(|file| file.contains("body"))
+                .unwrap_or(false)
+    })
+}
+
+/// Per-body-path cache of FaceGen bone-world overrides (§134
+/// defect 1). A FaceGen head's stub skeleton stores correct bone
+/// world translations but IDENTITY rotations, so Spine2-weighted
+/// neck verts — whose BoneSkin was authored against the body
+/// skeleton's −7.68° Spine2 pitch — tear forward out of the
+/// head (the "mouth flap" / neck seam). The fix mirrors the
+/// real game: the head binds by bone NAME against the actor's
+/// own body NIF, whose nodes carry the true composed worlds.
+/// Built once per body path; every NPC sharing a body shares
+/// the map.
+#[derive(Default)]
+pub struct BoneOverrideCache {
+    by_body_path: HashMap<String, Arc<HashMap<String, dovah_nif::Transform>>>,
+}
+
+impl BoneOverrideCache {
+    /// The bone-world overrides for the NPC whose resolved parts
+    /// are `parts`, built from its torso body NIF's bone nodes.
+    /// `None` when the NPC has no FaceGen head part or no torso
+    /// part, or the body NIF cannot be read or parsed — the head
+    /// then loads exactly as before (stub bone worlds).
+    pub fn facegen_overrides(
+        &mut self,
+        assets: &mut AssetProvider,
+        parts: &[String],
+    ) -> Option<Arc<HashMap<String, dovah_nif::Transform>>> {
+        if !parts.iter().any(|p| is_facegen_head_path(p)) {
+            return None;
+        }
+        let body_path = torso_body_path(parts)?.to_string();
+        if let Some(cached) = self.by_body_path.get(&body_path) {
+            return Some(Arc::clone(cached));
+        }
+        let bytes = assets.read_file(&format!("meshes\\{body_path}"))?;
+        let nif = dovah_nif::NifFile::from_bytes(&bytes).ok()?;
+        let overrides = nif.bone_world_transforms();
+        if overrides.is_empty() {
+            return None;
+        }
+        let overrides = Arc::new(overrides);
+        self.by_body_path.insert(body_path, Arc::clone(&overrides));
+        Some(overrides)
+    }
 }
 
 /// The bare body parts (torso, hands, feet) for a race and sex —
@@ -1099,5 +1176,220 @@ mod tests {
                 "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00003102.nif",
             ]
         );
+    }
+
+    // ---- §134 defect 1: FaceGen bone-world overrides ----
+    // These tests assemble the REAL inn heads from test-data.
+
+    /// Real-asset provider over the workspace test-data.
+    fn test_assets() -> AssetProvider {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        AssetProvider::new(&test_data)
+    }
+
+    fn load_nif(assets: &mut AssetProvider, model_path: &str) -> dovah_nif::NifFile {
+        let bytes = assets
+            .read_file(&format!("meshes\\{model_path}"))
+            .unwrap_or_else(|| panic!("test-data missing {model_path}"));
+        dovah_nif::NifFile::from_bytes(&bytes).expect("NIF parse")
+    }
+
+    /// Pitch (rotation about the NIF X axis) of a bind matrix, in
+    /// degrees. Row-major R with v' = R v: a pure X rotation has
+    /// R[2][1] = sin, R[1][1] = cos.
+    fn bind_pitch_deg(bind: &dovah_nif::Transform) -> f32 {
+        let r = &bind.rotation;
+        r[2][1].atan2(r[1][1]).to_degrees()
+    }
+
+    /// (max translation distance, max pitch difference) of every
+    /// bind against its own shape's head-bone bind — the
+    /// bind-consistency measure of §134 defect 1. Binds are only
+    /// comparable WITHIN one skin instance: each instance carries
+    /// its own GeomSkin (the hair instances' sits at the head,
+    /// z ≈ 120; the head skin's is the identity), so a cross-shape
+    /// comparison would measure the GeomSkin offset, not bind
+    /// consistency.
+    fn max_bind_deviation(binds: &[dovah_nif::SkinBind]) -> (f32, f32) {
+        let mut max_trans = 0.0f32;
+        let mut max_pitch = 0.0f32;
+        let mut shapes: Vec<&str> = Vec::new();
+        for b in binds {
+            if !shapes.contains(&b.shape_name.as_str()) {
+                shapes.push(b.shape_name.as_str());
+            }
+        }
+        for shape in shapes {
+            let group: Vec<&dovah_nif::SkinBind> =
+                binds.iter().filter(|b| b.shape_name == shape).collect();
+            let Some(head) = group.iter().find(|b| b.bone_name.contains("[Head]")) else {
+                continue;
+            };
+            let head_pitch = bind_pitch_deg(&head.bind);
+            for b in &group {
+                let d = b.bind.translation;
+                let h = head.bind.translation;
+                let dist = ((d[0] - h[0]).powi(2) + (d[1] - h[1]).powi(2) + (d[2] - h[2]).powi(2))
+                    .sqrt();
+                max_trans = max_trans.max(dist);
+                let dp = (bind_pitch_deg(&b.bind) - head_pitch + 180.0).rem_euclid(360.0) - 180.0;
+                max_pitch = max_pitch.max(dp.abs());
+            }
+        }
+        (max_trans, max_pitch)
+    }
+
+    /// The three inn heads bind INCONSISTENTLY against their own
+    /// stub skeletons (Spine2's bind sits ~13 units / ~7.7° away
+    /// from the head bone's — the torn neck patch) and
+    /// CONSISTENTLY once the body skeleton's bone worlds override
+    /// the stubs. The before-assertions guard the test's
+    /// sensitivity: if the defect ever stops reproducing, the
+    /// after-assertions would prove nothing.
+    #[test]
+    fn facegen_heads_bind_consistently_with_body_overrides() {
+        let mut assets = test_assets();
+        // Delphine (female), Orgnar (male), Embry (male): full
+        // part lists in resolve order — torso, hands, feet, head —
+        // so the torso finder must skip the hands/feet parts.
+        let cases: [(&str, [&str; 4]); 3] = [
+            (
+                "00013478",
+                [
+                    "Actors\\Character\\Character Assets\\FemaleBody_1.nif",
+                    "Actors\\Character\\Character Assets\\FemaleHands_1.nif",
+                    "Actors\\Character\\Character Assets\\FemaleFeet_1.nif",
+                    "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00013478.nif",
+                ],
+            ),
+            (
+                "00013479",
+                [
+                    "Actors\\Character\\Character Assets\\MaleBody_1.NIF",
+                    "Actors\\Character\\Character Assets\\MaleHands_1.NIF",
+                    "Actors\\Character\\Character Assets\\MaleFeet_1.NIF",
+                    "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00013479.nif",
+                ],
+            ),
+            (
+                "0003550b",
+                [
+                    "Actors\\Character\\Character Assets\\MaleBody_1.NIF",
+                    "Actors\\Character\\Character Assets\\MaleHands_1.NIF",
+                    "Actors\\Character\\Character Assets\\MaleFeet_1.NIF",
+                    "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\0003550b.nif",
+                ],
+            ),
+        ];
+        for (npc, parts) in cases {
+            let parts: Vec<String> = parts.iter().map(|s| s.to_string()).collect();
+            let head_path = parts[3].clone();
+            let mut cache = BoneOverrideCache::default();
+            let overrides = cache
+                .facegen_overrides(&mut assets, &parts)
+                .unwrap_or_else(|| panic!("no overrides built for NPC {npc}"));
+            let head = load_nif(&mut assets, &head_path);
+            let before = head.skin_bind_transforms(None);
+            assert!(!before.is_empty(), "no skin binds in {head_path}");
+            let (bt, bp) = max_bind_deviation(&before);
+            assert!(
+                bt > 1.0 && bp > 0.5,
+                "{head_path}: defect not reproduced (before: {bt:.2} u, {bp:.2} deg)"
+            );
+            let after = head.skin_bind_transforms(Some(&overrides));
+            let (at, ap) = max_bind_deviation(&after);
+            assert!(
+                at < 1.0,
+                "{head_path}: bind translation deviation {at:.3} u after overrides"
+            );
+            assert!(
+                ap < 0.5,
+                "{head_path}: bind pitch deviation {ap:.3} deg after overrides"
+            );
+        }
+    }
+
+    /// The defect at the geometry level, on the head SKIN mesh
+    /// of all three inn heads: without overrides its forward
+    /// extent is the torn neck patch (measured y 16.8–18.2, a
+    /// distinct cluster at the neck stub's height); with the
+    /// body-skeleton overrides the forward extent is the nose
+    /// (measured y 11.1–11.8, a tight cluster at face height,
+    /// x ≈ 0) — the flap cluster is gone and nothing else on the
+    /// face reaches past the nose.
+    #[test]
+    fn facegen_head_rim_stays_behind_nose_with_overrides() {
+        let mut assets = test_assets();
+        let cases = [
+            (
+                "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00013478.nif",
+                "Actors\\Character\\Character Assets\\FemaleBody_1.nif",
+            ),
+            (
+                "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00013479.nif",
+                "Actors\\Character\\Character Assets\\MaleBody_1.NIF",
+            ),
+            (
+                "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\0003550b.nif",
+                "Actors\\Character\\Character Assets\\MaleBody_1.NIF",
+            ),
+        ];
+        // Forward extent of the head skin mesh (the skinned mesh
+        // with "head" in its name — FemaleHeadBreton / MaleHeadNord).
+        let skin_max_y = |meshes: &[dovah_nif::Mesh]| {
+            meshes
+                .iter()
+                .filter(|m| m.skinned && m.name.to_lowercase().contains("head"))
+                .flat_map(|m| m.vertices.iter().map(|v| v[1]))
+                .fold(f32::MIN, f32::max)
+        };
+        for (head_path, body_path) in cases {
+            let parts = vec![body_path.to_string(), head_path.to_string()];
+            let mut cache = BoneOverrideCache::default();
+            let overrides = cache.facegen_overrides(&mut assets, &parts).unwrap();
+            let head = load_nif(&mut assets, head_path);
+            let torn = skin_max_y(&head.meshes());
+            let fixed = skin_max_y(&head.meshes_with_bone_overrides(&overrides));
+            assert!(torn > 13.0, "{head_path}: flap not reproduced: {torn:.2}");
+            assert!(
+                fixed < 12.0,
+                "{head_path}: forward extent past the nose: {fixed:.2}"
+            );
+            assert!(
+                torn - fixed > 4.0,
+                "{head_path}: flap barely moved: {torn:.2} -> {fixed:.2}"
+            );
+        }
+    }
+
+    /// Regression guard: the override machinery must not move a
+    /// self-consistent file. A body NIF assembles byte-identically
+    /// with no overrides, with an empty override map, and with
+    /// its OWN bone worlds as overrides.
+    #[test]
+    fn body_nif_assembly_unchanged_by_override_machinery() {
+        let mut assets = test_assets();
+        let body = load_nif(
+            &mut assets,
+            "Actors\\Character\\Character Assets\\MaleBody_1.NIF",
+        );
+        let plain = body.meshes();
+        assert!(!plain.is_empty());
+        let empty = body.meshes_with_bone_overrides(&HashMap::new());
+        assert_meshes_identical(&plain, &empty);
+        let own = body.bone_world_transforms();
+        assert!(!own.is_empty());
+        let self_overridden = body.meshes_with_bone_overrides(&own);
+        assert_meshes_identical(&plain, &self_overridden);
+    }
+
+    fn assert_meshes_identical(a: &[dovah_nif::Mesh], b: &[dovah_nif::Mesh]) {
+        assert_eq!(a.len(), b.len(), "mesh count differs");
+        for (x, y) in a.iter().zip(b.iter()) {
+            assert_eq!(x.name, y.name);
+            assert_eq!(x.vertices, y.vertices, "vertices differ in {}", x.name);
+            assert_eq!(x.normals, y.normals, "normals differ in {}", x.name);
+            assert_eq!(x.indices, y.indices, "indices differ in {}", x.name);
+        }
     }
 }

@@ -1121,6 +1121,9 @@ pub struct SpawnProgress {
     /// read from the model's own NiTransformData, keyed by NIF
     /// path. `None` = the model has no swinging parts.
     door_anim_cache: HashMap<String, Option<doors::DoorAnim>>,
+    /// §134 defect 1: FaceGen bone-world overrides, built once
+    /// per body NIF path per scene build (see `npc.rs`).
+    bone_override_cache: crate::npc::BoneOverrideCache,
     /// Static mesh merging (rendering round 3): mergeable
     /// placements accumulate here during the Objects phase and
     /// flush into one entity per (material, bucket) at Finish.
@@ -1415,6 +1418,7 @@ impl SpawnProgress {
             obstacle_grid: ObstacleGrid::new(bounds),
             collision_cache: HashMap::new(),
             door_anim_cache: HashMap::new(),
+            bone_override_cache: crate::npc::BoneOverrideCache::default(),
             merge_set: crate::merge::MergeSet::default(),
             doors: Vec::new(),
             open_doors,
@@ -2535,6 +2539,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         collide: bool,
         door_ref: Option<u32>,
         npc_ref: Option<u32>,
+        bone_overrides: Option<&HashMap<String, dovah_nif::Transform>>,
     ) -> (usize, Option<doors::NifSwing>) {
         // The door's start state: open when the player left it
         // open (or --door-open forced it). Panels spawn already
@@ -2761,7 +2766,13 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 // sub-mesh incl. skinning — bind it once so the
                 // timer measures the whole enumeration.
                 let t_enumerate = Instant::now();
-                let sub_meshes = nif.meshes();
+                // §134 defect 1: a FaceGen head assembles against
+                // the actor skeleton's bone worlds (the override
+                // map); every other NIF takes the plain path.
+                let sub_meshes = match bone_overrides {
+                    Some(overrides) => nif.meshes_with_bone_overrides(overrides),
+                    None => nif.meshes(),
+                };
                 self.progress.enumerate_ms += t_enumerate.elapsed().as_secs_f64() * 1000.0;
                 for sub in sub_meshes {
                     // M15: a sub-mesh under a hinge node
@@ -3200,6 +3211,18 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             let mut parts = 0;
             for model_path in &object.actor_models {
                 let nif_path = format!("meshes\\{model_path}");
+                // §134 defect 1: the FaceGen head part binds
+                // against this NPC's body skeleton (true composed
+                // bone worlds from its torso NIF); body and outfit
+                // parts are self-consistent and take the plain
+                // path. The map is built once per body path.
+                let overrides = if crate::npc::is_facegen_head_path(model_path) {
+                    self.progress
+                        .bone_override_cache
+                        .facegen_overrides(&mut self.assets, &object.actor_models)
+                } else {
+                    None
+                };
                 if self
                     .spawn_nif(
                         &nif_path,
@@ -3208,6 +3231,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         false,
                         None,
                         Some(object.ref_form_id),
+                        overrides.as_deref(),
                     )
                     .0
                     > 0
@@ -3310,6 +3334,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             rasterize,
             true,
             Some(object.ref_form_id),
+            None,
             None,
         );
         if spawned > 0 {
