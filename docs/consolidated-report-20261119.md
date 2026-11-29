@@ -13319,3 +13319,52 @@ slice-2 material, noted not ruled.
 PATCH (queued to Cortana after G1–G3): SPRINT_SPEEDS.strafe
 370 → 0 in player.rs + comment + any test asserting the old
 fallback; speed battery re-run.
+
+## §169 — G1–G3 implemented (Cortana); Jarvis verification pending a clean tree; strafe patch re-dispatched (2026-11-29)
+
+Commits 580c733 (code: npc.rs + cell.rs ONLY — JARVIS VERIFIED
+scope) + ed200cb (handoff docs/riverwood-guard-g1-g3-cortana-
+handoff-draft.md). Her suite: 576/0/1 (baseline §166 569 + her
+7 new tests exactly). JARVIS'S independent re-run is PENDING:
+the shared tree currently carries Ultron's uncommitted
+exterior-slice WIP (convert.rs/lib.rs/texdecode.rs — his, in
+flight); the re-run executes on his commit to avoid testing a
+moving tree. Status until then: IMPLEMENTED (her verification),
+not yet INDEPENDENTLY VERIFIED.
+G1 — donor appearance plumbing, parse-only: TintLayer +
+DonorAppearance + parse_donor_appearance on a new
+NpcModels.donor_appearance populated in resolve_npc. TINV read
+as the u32 percent it is (test pins the §141 denormal trap);
+incomplete tint groups dropped whole, never half-parsed; NAM9
+= the 18 weights only (f32::MAX tail excluded). Ground truth
+extracted INDEPENDENTLY of the Rust parser (Python field
+readers) and agreeing with §141 everywhere: all five donors'
+HCLF/CLFM, FTST, QNAM, NAMA, 18 NAM9 weights, complete tint
+lists (9/8/23/24/14 layers). No consumer reads the block yet
+(G4–G6 will); no rendering change.
+G2 — Sons outfit fallback: resolve_npc falls back to the
+donor's own DOFT ONLY when the chain walk finds no DOFT at
+all; all three Sons now resolve the Stormcloak set through the
+unchanged OTFT→LVLI path (Sons02 female: no boots — the boots
+ARMA is male-only, documented game behaviour). Imperial
+boundary preserved EXACTLY: control asserts chain DOFT
+0x000d33c6 + the Whiterun kit; the entries' 0x000267ef never
+consulted; Church's ACBS precedence item stays open. Data
+note: OutfitListGuardSons authors repetition ([×2, ×4]) — the
+Use-All walk emits repeated models; authored data under the
+pre-existing rule, no dedup introduced.
+G3 — is_creature caller fix: the primitive is unchanged; new
+npc_is_creature_resolved mirrors resolve_npc's personhood gate
+(own FaceGen race OR a donor in the chain); the cell.rs caller
+uses it. Tests: Sons mirror flips to person; chicken +
+creature-raced template stay creatures; real data — all six
+placed guards persons, Delphine control, seven village
+creatures stay creatures.
+PROCESS NOTE: her first suite attempt waited out the full
+30-min build-lock behind Ultron's mip-0 render — contention on
+the shared box is now the pacing item for verification runs.
+STRAFE PATCH: the §168 micro-task queued by message did NOT
+apply before her agent completed (SPRINT_SPEEDS.strafe still
+370/70 at player.rs:206 — JARVIS VERIFIED by grep; line 189's
+370 is RUN_SPEEDS, correct and untouched). Re-dispatched as a
+fresh micro-task.

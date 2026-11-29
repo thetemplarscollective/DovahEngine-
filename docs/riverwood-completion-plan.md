@@ -171,12 +171,12 @@ rules apply).
 
 ### 9. NPC faces, clothing, appearances (owner: Cortana)
 Status: head assembly for file-less NPCs IMPLEMENTED (C12,
-in acceptance scope); G1–G6 RESEARCHED + specified (§141).
-Implementation NOT STARTED — queued after System 4's first
-slice.
-Remaining: G1 donor appearance plumbing (parse-only) → G2 Sons
-outfit fallback (LVLN-entry DOFT 0x000274b1) → G3 is_creature
-caller fix → G4 FTST/HCLF → G5 skin-tint compositing (CPU
+in acceptance scope); G1–G3 IMPLEMENTED (§169 — donor
+appearance plumbing parse-only, Sons outfit fallback via donor
+DOFT 0x000274b1, donor-aware is_creature caller; Jarvis
+verification re-run pending a clean tree); G4–G6 RESEARCHED +
+specified (§141).
+Remaining: G4 FTST/HCLF → G5 skin-tint compositing (CPU
 bake, disk-cached) → G6 .tri morphs (largest; own slice).
 Acceptance: the five Riverwood guards on desktop match their
 donors' authored appearance data field-by-field; phone
