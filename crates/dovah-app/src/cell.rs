@@ -38,7 +38,7 @@
 //!   (and ~139 other Riverwood refs) goes missing.
 
 use crate::land::{decode_land, LandData, CELL_SPAN};
-use crate::npc::{npc_is_creature_resolved, resolve_npc, NpcIndex};
+use crate::npc::{npc_is_creature_resolved, resolve_npc, HeadTextureSet, NpcIndex};
 use bevy::ecs::prelude::Resource;
 use dovah_esm::water::{
     parse_cell_water, parse_watr, parse_wrld_water, resolve_water_level, WaterSurface,
@@ -617,6 +617,23 @@ pub struct PlacedObject {
     /// bone worlds (§134 defect 1). Empty when the actor has no
     /// head or is not an actor.
     pub actor_head_parts: Vec<String>,
+    /// For actors whose head was C12-assembled: the donor's
+    /// FTST texture set, which the scene substitutes over the
+    /// head base's own texture set at spawn (G4, §141 §2.2
+    /// step 1). `None` for with-file actors (their FaceGen NIF
+    /// bakes the game's set) and for non-actors.
+    pub actor_head_textures: Option<HeadTextureSet>,
+    /// For actors whose head was C12-assembled: the donor's
+    /// hair colour in linear light (the HCLF CLFM's CNAM),
+    /// which the scene multiplies over the diffuse of every
+    /// part in `actor_hair_parts` (G4, §141 §2.2 step 2).
+    /// `None` likewise.
+    pub actor_hair_color: Option<[f32; 3]>,
+    /// For actors: the subset of `actor_head_parts` taking
+    /// `actor_hair_color` — the assembled hair, facial-hair,
+    /// and brow parts plus their HNAM extras. Empty unless the
+    /// head was C12-assembled.
+    pub actor_hair_parts: Vec<String>,
     /// Teleport target, when the ref is a door with XTEL.
     pub xtel: Option<XtelTarget>,
     /// External-emittance source from the ref's XEMI (a REGN or
@@ -1248,24 +1265,37 @@ fn append_objects(
         // people in animal suits. The classification below is
         // donor-aware (G3, §141) so it always agrees with this
         // resolution.
-        let (actor_models, actor_head_parts) = if is_actor {
-            match resolve_npc(plugin, npc_index, base_id) {
-                Some(models) => {
-                    if let Some(donor) = models.head_donor {
-                        crate::startup_log::log(&format!(
-                            "facegen: {} no file, assembled head ({} parts, donor {:#010x})",
-                            base.edid().unwrap_or_default(),
-                            models.head_parts.len(),
-                            donor
-                        ));
+        let (actor_models, actor_head_parts, actor_head_textures, actor_hair_color, actor_hair_parts) =
+            if is_actor {
+                match resolve_npc(plugin, npc_index, base_id) {
+                    Some(models) => {
+                        if let Some(donor) = models.head_donor {
+                            crate::startup_log::log(&format!(
+                                "facegen: {} no file, assembled head ({} parts, donor {:#010x})",
+                                base.edid().unwrap_or_default(),
+                                models.head_parts.len(),
+                                donor
+                            ));
+                        }
+                        // G4 (§141): the assembled head's donor
+                        // appearance rides along for the scene —
+                        // the FTST set for the base, the hair
+                        // colour for the hair parts. All three
+                        // are empty/None for with-file actors by
+                        // construction in `resolve_npc`.
+                        (
+                            models.parts,
+                            models.head_parts,
+                            models.head_texture_set,
+                            models.hair_color,
+                            models.hair_parts,
+                        )
                     }
-                    (models.parts, models.head_parts)
+                    None => (Vec::new(), Vec::new(), None, None, Vec::new()),
                 }
-                None => (Vec::new(), Vec::new()),
-            }
-        } else {
-            (Vec::new(), Vec::new())
-        };
+            } else {
+                (Vec::new(), Vec::new(), None, None, Vec::new())
+            };
         // G3 (§141): donor-aware classification — the own-race
         // primitive misclassified the Sons guards (FoxRace on
         // their own records) while `resolve_npc` spawned them as
@@ -1288,6 +1318,9 @@ fn append_objects(
             is_creature,
             actor_models,
             actor_head_parts,
+            actor_head_textures,
+            actor_hair_color,
+            actor_hair_parts,
             xtel,
             xemi,
             emittance,
@@ -1874,6 +1907,78 @@ mod tests {
         let data = load_exterior(&plugin, &indexes, (5, -11), None)
             .expect("Riverwood block loads");
         assert_eq!(data.exterior_lighting, Some(l));
+    }
+
+    /// G4 (§141) end to end on the REAL data: the Riverwood
+    /// guard block (centre (4,-12), the cell the five placed
+    /// guards stand in) loads with each spawned guard's
+    /// PlacedObject carrying its donor's FTST set, linear hair
+    /// colour, and hair-part list from `resolve_npc` — the
+    /// scene's render inputs. Values are the §141 table as
+    /// resolved and asserted in npc.rs's G4 test; here the load
+    /// path itself is what is proven. The facegen existence
+    /// set comes from the real archives, as in production
+    /// (lib.rs).
+    ///
+    /// Only the two Imperials spawn in the initial state: the
+    /// Sons trio's XESP enable parent (REFR 0x0001b753) is
+    /// initially disabled (record flags 0x0c00, measured), so
+    /// the load path correctly leaves them out until the
+    /// civil-war state flips the parent — their appearance
+    /// resolution is covered at resolve level by npc.rs's G4
+    /// test. The Imperials' parent (0x0001b754, flags 0x0400)
+    /// starts enabled.
+    #[test]
+    fn g4_guard_appearance_rides_the_load_path() {
+        let test_data = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-data");
+        let bytes = std::fs::read(test_data.join("Skyrim.esm")).expect("test-data/Skyrim.esm");
+        let plugin = dovah_esm::Plugin::from_bytes(&bytes).expect("parse Skyrim.esm");
+        let mut indexes = PluginIndexes::build(&plugin);
+        let provider = crate::assets::AssetProvider::new(&test_data);
+        indexes.npc.set_facegen_files(provider.facegen_form_ids());
+        let data = load_exterior(&plugin, &indexes, (4, -12), None)
+            .expect("Riverwood guard block loads");
+        // (base, FTST, linear hair colour, hair part count)
+        let table: [(u32, u32, [f32; 3], usize); 2] = [
+            (0x0002_74ab, 0x0007_325a, [0.020289, 0.019382, 0.016807], 3),
+            (0x0002_74ad, 0x000d_071e, [0.102242, 0.114435, 0.141263], 4),
+        ];
+        for (base, ftst, colour, hair_count) in table {
+            let obj = data
+                .objects
+                .iter()
+                .find(|o| o.base_form_id == base)
+                .unwrap_or_else(|| panic!("guard {base:#010x} not in the block"));
+            let set = obj
+                .actor_head_textures
+                .as_ref()
+                .unwrap_or_else(|| panic!("guard {base:#010x}: no FTST set on the object"));
+            assert_eq!(set.form_id, ftst, "guard {base:#010x} FTST");
+            let got = obj
+                .actor_hair_color
+                .unwrap_or_else(|| panic!("guard {base:#010x}: no hair colour on the object"));
+            for (a, e) in got.iter().zip(colour.iter()) {
+                assert!((a - e).abs() < 1e-5, "guard {base:#010x} hair colour {a} vs {e}");
+            }
+            assert_eq!(
+                obj.actor_hair_parts.len(),
+                hair_count,
+                "guard {base:#010x} hair parts"
+            );
+            for h in &obj.actor_hair_parts {
+                assert!(obj.actor_head_parts.contains(h), "guard {base:#010x} hair part {h}");
+            }
+        }
+        // The Sons trio is enable-gated off in the initial
+        // state (see the doc comment): none of them is in the
+        // loaded block at all.
+        for sons in [0x0002_74ae, 0x0002_74af, 0x0002_74b0] {
+            assert!(
+                data.objects.iter().all(|o| o.base_form_id != sons),
+                "Sons guard {sons:#010x} must not spawn in the initial state"
+            );
+        }
     }
 
     #[test]
