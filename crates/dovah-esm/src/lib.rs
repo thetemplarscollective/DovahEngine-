@@ -22,6 +22,7 @@ pub mod skills;
 pub mod spell;
 pub mod vmad;
 pub mod water;
+pub mod weather;
 
 pub use dialogue::{ctda_get_is_id, full_string_id, parse_dial, parse_info, topic_children};
 pub use quest::{Quest, QuestObjective, QuestStageText, parse_quest};

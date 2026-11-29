@@ -1986,6 +1986,8 @@ mod tests {
             is_creature: false,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         });
         if let Some(target) = target {
             fixture.door_targets.push(DoorTrigger {
@@ -2051,6 +2053,8 @@ mod tests {
                 is_creature: false,
                 actor_models: Vec::new(),
                 xtel: None,
+                xemi: None,
+                emittance: None,
             });
         }
         // §89 feet, facing the upper door: no target.
@@ -2246,6 +2250,8 @@ mod tests {
             is_creature: false,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         });
         assert_eq!(
             resolve_crosshair(&fixture.inputs(), Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0)),

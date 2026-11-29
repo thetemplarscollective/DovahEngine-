@@ -1588,6 +1588,8 @@ mod tests {
             is_creature,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         }
     }
 

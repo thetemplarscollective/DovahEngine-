@@ -686,9 +686,39 @@ struct CachedSubmesh {
 /// nothing reads it after Finish. Non-mergeable entries stay —
 /// their handles are also held by live entities, so dropping
 /// them would free nothing.
-fn drop_merged_handles(mesh_cache: &mut HashMap<String, Vec<CachedSubmesh>>) {
+fn drop_merged_handles(mesh_cache: &mut HashMap<NifCacheKey, Vec<CachedSubmesh>>) {
     for entries in mesh_cache.values_mut() {
         entries.retain(|entry| !entry.mergeable);
+    }
+}
+
+/// §135 defect 4: the per-NIF spawn caches are keyed by the
+/// NIF path AND the placement's emittance bucket (the linear
+/// colour's bits; `None` = no XEMI). A NIF's cached sub-meshes
+/// carry their material handles, so two placements of one NIF
+/// under different emittances (a window wall naming a region,
+/// the same wall without XEMI) must not share an entry — each
+/// variant builds its own. Placements without XEMI key exactly
+/// as the path alone did before.
+type NifCacheKey = (String, Option<(u32, u32, u32)>);
+
+fn nif_cache_key(nif_path: &str, emittance: Option<[f32; 3]>) -> NifCacheKey {
+    (
+        nif_path.to_string(),
+        emittance.map(|e| (e[0].to_bits(), e[1].to_bits(), e[2].to_bits())),
+    )
+}
+
+/// §135 defect 4: a shape's authored emissive (linear) scaled
+/// by the placement's resolved emittance colour (linear) —
+/// Skyrim's External_Emittance rule: the XEMI source's colour
+/// multiplies the model's emission. `None` (no XEMI on the
+/// placement) returns the emissive unchanged, so non-XEMI
+/// materials are byte-identical to before.
+fn emittance_scaled_emissive(emissive: [f32; 3], emittance: Option<[f32; 3]>) -> [f32; 3] {
+    match emittance {
+        Some(e) => [emissive[0] * e[0], emissive[1] * e[1], emissive[2] * e[2]],
+        None => emissive,
     }
 }
 
@@ -735,6 +765,14 @@ struct MaterialCacheKey {
     // a static material that merely shares its textures and
     // static emissive.
     emissive_anim_bits: u64,
+    // §135 defect 4: the placement's emittance bucket (the
+    // resolved XEMI colour's bits; (0, 0, 0) when the
+    // placement carries no XEMI). The scaled emissive already
+    // joins the key via emissive_bits; the bucket is explicit
+    // so a window material can never share with a non-window
+    // glow material even if a future emittance resolved to
+    // exactly (1, 1, 1).
+    emittance_bits: (u32, u32, u32),
 }
 
 /// P2: is this a texture path worth resolving? Any path
@@ -841,6 +879,7 @@ fn material_cache_key(
     alpha_blend: AlphaBlend,
     unlit: bool,
     emissive: [f32; 3],
+    emittance: Option<[f32; 3]>,
     shader_material: &Option<dovah_nif::ShaderMaterial>,
     effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
     uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
@@ -908,6 +947,11 @@ fn material_cache_key(
         emissive_anim_bits: emissive_color_anim
             .as_ref()
             .map_or(0, |a| a.cache_bits()),
+        // §135 defect 4: the emittance bucket ((0, 0, 0) =
+        // no XEMI on the placement).
+        emittance_bits: emittance.map_or((0, 0, 0), |e| {
+            (e[0].to_bits(), e[1].to_bits(), e[2].to_bits())
+        }),
     };
     (key, roughness, reflectance, spec_tint)
 }
@@ -1107,7 +1151,7 @@ pub enum SpawnPhase {
 /// frame in `spawn_chunk`.
 #[derive(Resource)]
 pub struct SpawnProgress {
-    mesh_cache: HashMap<String, Vec<CachedSubmesh>>,
+    mesh_cache: HashMap<NifCacheKey, Vec<CachedSubmesh>>,
     /// NIF paths that parsed but held no drawable geometry
     /// (v0.4.7: editor markers, particle-only NIFs). Refs
     /// using them spawn nothing — no placeholder box. The
@@ -1288,7 +1332,7 @@ pub struct SpawnProgress {
     /// Per-NIF pre-flight memo (material round): `Ready` = all
     /// materials cached, `Pending(keys)` = awaiting these texture
     /// keys. Lets retries fail fast without re-parsing the NIF.
-    prefetch_cache: HashMap<String, PrefetchState>,
+    prefetch_cache: HashMap<NifCacheKey, PrefetchState>,
     /// Wall-clock start of the Objects phase (gap accounting,
     /// Task 2): stages sum vs wall separates spawn work from
     /// frame overhead on the next phone log.
@@ -1712,6 +1756,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         alpha_blend: AlphaBlend,
         unlit: bool,
         emissive: [f32; 3],
+        emittance: Option<[f32; 3]>,
         shader_material: &Option<dovah_nif::ShaderMaterial>,
         effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
         uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
@@ -1740,6 +1785,14 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // both agree on the post-gate gradient + flags.
         let (gradient, palette_color, palette_alpha) =
             palette_remap_for(effect_shader, gradient);
+        // §135 defect 4: the emittance scale — applied before
+        // the cache key, so the key's emissive_bits carry the
+        // scaled value and the bucket field separates window
+        // materials from non-window ones. The sync fallback
+        // below receives the UNSCALED emissive + the same
+        // emittance and applies the identical scale, so both
+        // paths compute identical keys from identical inputs.
+        let scaled_emissive = emittance_scaled_emissive(emissive, emittance);
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
             &diffuse,
             &gradient,
@@ -1749,7 +1802,8 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             alpha_test_function,
             alpha_blend,
             unlit,
-            emissive,
+            scaled_emissive,
+            emittance,
             shader_material,
             effect_shader,
             uv_offset_anim,
@@ -1770,6 +1824,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 alpha_blend,
                 unlit,
                 emissive,
+                emittance,
                 shader_material,
                 effect_shader,
                 uv_offset_anim,
@@ -1920,7 +1975,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             alpha_test_function,
             alpha_blend,
             unlit,
-            emissive,
+            scaled_emissive,
             roughness,
             reflectance,
             spec_tint,
@@ -2144,6 +2199,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         alpha_blend: AlphaBlend,
         unlit: bool,
         emissive: [f32; 3],
+        emittance: Option<[f32; 3]>,
         shader_material: &Option<dovah_nif::ShaderMaterial>,
         effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
         uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
@@ -2170,6 +2226,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // E1: the palette gate — same gate as try_material.
         let (gradient, palette_color, palette_alpha) =
             palette_remap_for(effect_shader, gradient);
+        // §135 defect 4: the emittance scale — same scale as
+        // try_material, applied before the cache key (the
+        // shadowed `emissive` below is the scaled value, so
+        // the assemble tail uses it too).
+        let emissive = emittance_scaled_emissive(emissive, emittance);
         let (key, roughness, reflectance, spec_tint) = material_cache_key(
             &diffuse,
             &gradient,
@@ -2180,6 +2241,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             alpha_blend,
             unlit,
             emissive,
+            emittance,
             shader_material,
             effect_shader,
             uv_offset_anim,
@@ -2422,9 +2484,17 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     /// for — `spawn_nif` handles those cases as today). Without
     /// workers/cache, always true (synchronous mode — nothing
     /// can be in flight).
-    fn prefetch_nif_materials(&mut self, nif_path: &str) -> bool {
+    fn prefetch_nif_materials(
+        &mut self,
+        nif_path: &str,
+        emittance: Option<[f32; 3]>,
+    ) -> bool {
+        // §135 defect 4: the memo and the mesh cache are keyed
+        // by (path, emittance bucket) — a pre-flight for one
+        // emittance variant says nothing about another.
+        let cache_key = nif_cache_key(nif_path, emittance);
         // Already spawned once: its materials are cached.
-        if self.progress.mesh_cache.contains_key(nif_path) {
+        if self.progress.mesh_cache.contains_key(&cache_key) {
             return true;
         }
         // No workers: nothing can be in flight.
@@ -2433,7 +2503,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
         // Memo: a previous pre-flight already resolved this NIF,
         // or is awaiting specific keys.
-        if let Some(state) = self.progress.prefetch_cache.get(nif_path).cloned() {
+        if let Some(state) = self.progress.prefetch_cache.get(&cache_key).cloned() {
             match state {
                 PrefetchState::Ready => return true,
                 PrefetchState::Pending(keys) => {
@@ -2450,7 +2520,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     // to the full pre-flight, which creates the
                     // remaining materials (the earlier ones are
                     // cache hits).
-                    self.progress.prefetch_cache.remove(nif_path);
+                    self.progress.prefetch_cache.remove(&cache_key);
                 }
             }
         }
@@ -2501,6 +2571,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     sub.alpha_blend,
                     sub.unlit,
                     sub.emissive,
+                    emittance,
                     &sub.shader_material,
                     &sub.effect_shader,
                     &sub.uv_offset_anim,
@@ -2517,7 +2588,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         if all_ready {
             self.progress
                 .prefetch_cache
-                .insert(nif_path.to_string(), PrefetchState::Ready);
+                .insert(cache_key, PrefetchState::Ready);
             return true;
         }
         // Collect the in-flight keys (for the fast retry path):
@@ -2551,7 +2622,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         }
         self.progress
             .prefetch_cache
-            .insert(nif_path.to_string(), PrefetchState::Pending(keys));
+            .insert(cache_key, PrefetchState::Pending(keys));
         false
     }
 
@@ -2564,6 +2635,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         door_ref: Option<u32>,
         npc_ref: Option<u32>,
         bone_overrides: Option<&HashMap<String, dovah_nif::Transform>>,
+        emittance: Option<[f32; 3]>,
     ) -> (usize, Option<doors::NifSwing>) {
         // The door's start state: open when the player left it
         // open (or --door-open forced it). Panels spawn already
@@ -2571,11 +2643,15 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let starts_open = door_ref
             .map(|r| self.progress.open_doors.contains(&r))
             .unwrap_or(false);
-        if self.progress.mesh_cache.contains_key(nif_path) {
+        // §135 defect 4: cached sub-meshes carry material
+        // handles, so the cache is per (path, emittance
+        // bucket) — see nif_cache_key.
+        let cache_key = nif_cache_key(nif_path, emittance);
+        if self.progress.mesh_cache.contains_key(&cache_key) {
             let cached = self
                 .progress
                 .mesh_cache
-                .get(nif_path)
+                .get(&cache_key)
                 .cloned()
                 .unwrap_or_default();
             let collision = self
@@ -2917,6 +2993,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             sub.alpha_blend,
                             sub.unlit,
                             sub.emissive,
+                            emittance,
                             &sub.shader_material,
                             &sub.effect_shader,
                             &sub.uv_offset_anim,
@@ -2940,6 +3017,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     sub.alpha_blend,
                                     sub.unlit,
                                     sub.emissive,
+                                    emittance,
                                     &sub.shader_material,
                                     &sub.effect_shader,
                                     &sub.uv_offset_anim,
@@ -3147,7 +3225,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     // parsed once per scene, not once per ref.
                     self.progress
                         .mesh_cache
-                        .insert(nif_path.to_string(), Vec::new());
+                        .insert(cache_key.clone(), Vec::new());
                     self.progress.no_drawable_cache.insert(nif_path.to_string());
                     (0, None)
                 } else {
@@ -3164,7 +3242,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         .insert(nif_path.to_string(), swing.map(|s| s.anim));
                     self.progress
                         .mesh_cache
-                        .insert(nif_path.to_string(), entries);
+                        .insert(cache_key, entries);
                     (count, swing)
                 }
     }
@@ -3267,7 +3345,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             // so a deferred-then-retried actor counts once.
             for model_path in &object.actor_models {
                 let nif_path = format!("meshes\\{model_path}");
-                if !self.prefetch_nif_materials(&nif_path) {
+                // §135 defect 4: actor parts take no emittance —
+                // their materials are shared with ground models
+                // (the mesh cache comment at the merge hook),
+                // and no actor placement's XEMI is a window.
+                if !self.prefetch_nif_materials(&nif_path, None) {
                     self.progress.actor_ms += t_actor.elapsed().as_secs_f64() * 1000.0;
                     return SpawnOutcome::Deferred;
                 }
@@ -3297,6 +3379,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         None,
                         Some(object.ref_form_id),
                         overrides.as_deref(),
+                        None,
                     )
                     .0
                     > 0
@@ -3390,7 +3473,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // this NIF must be cached before ANY of it spawns, or
         // the object defers whole (a half-spawned object cannot
         // be retried without duplicating entities/rasterization).
-        if !self.prefetch_nif_materials(&nif_path) {
+        if !self.prefetch_nif_materials(&nif_path, object.emittance) {
             return SpawnOutcome::Deferred;
         }
         let (spawned, swing) = self.spawn_nif(
@@ -3401,6 +3484,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             Some(object.ref_form_id),
             None,
             None,
+            object.emittance,
         );
         if spawned > 0 {
             self.progress.summary.real_mesh_objects += 1;
@@ -5974,17 +6058,17 @@ mod tests {
         // sub-mesh handles leave the cache (their GPU buffers
         // release when the last handle drops); non-mergeable
         // entries stay (live entities hold those handles).
-        let mut cache: HashMap<String, Vec<CachedSubmesh>> = HashMap::new();
+        let mut cache: HashMap<NifCacheKey, Vec<CachedSubmesh>> = HashMap::new();
         cache.insert(
-            "a.nif".to_string(),
+            ("a.nif".to_string(), None),
             vec![cached_submesh(true), cached_submesh(false)],
         );
-        cache.insert("b.nif".to_string(), vec![cached_submesh(true)]);
+        cache.insert(("b.nif".to_string(), None), vec![cached_submesh(true)]);
         drop_merged_handles(&mut cache);
-        assert_eq!(cache["a.nif"].len(), 1);
-        assert!(!cache["a.nif"][0].mergeable);
+        assert_eq!(cache[&("a.nif".to_string(), None)].len(), 1);
+        assert!(!cache[&("a.nif".to_string(), None)][0].mergeable);
         assert!(
-            cache["b.nif"].is_empty(),
+            cache[&("b.nif".to_string(), None)].is_empty(),
             "an all-mergeable vec is emptied, not left behind"
         );
     }
@@ -6245,6 +6329,7 @@ mod tests {
                 AlphaBlend::Blend,
                 true,
                 [0.22, 0.22, 0.22],
+                None,
                 &None,
                 effect,
                 anim,
@@ -6271,6 +6356,66 @@ mod tests {
         assert_eq!(
             key_for(&effect(0x30), &anim(5.666667)),
             key_for(&effect(0x30), &anim(5.666667))
+        );
+    }
+
+    /// §135 defect 4: the emittance scale + the material key.
+    /// The same shape ± XEMI must build different materials;
+    /// no XEMI must leave the emissive (and its key) exactly
+    /// as before. Keys are built the way `try_material` builds
+    /// them: emissive AFTER the scale, plus the bucket.
+    #[test]
+    fn emittance_scales_emissive_and_separates_material_keys() {
+        // Value level: None is the identity (the no-XEMI
+        // regression); Some multiplies component-wise.
+        assert_eq!(
+            emittance_scaled_emissive([3.0, 3.0, 3.0], None),
+            [3.0, 3.0, 3.0]
+        );
+        let bucket = [0.35f32, 0.39, 0.41];
+        let scaled = emittance_scaled_emissive([3.0, 3.0, 3.0], Some(bucket));
+        assert!((scaled[0] - 1.05).abs() < 1e-6);
+        assert!((scaled[1] - 1.17).abs() < 1e-6);
+        assert!((scaled[2] - 1.23).abs() < 1e-6);
+
+        let key_for = |emissive: [f32; 3], emittance: Option<[f32; 3]>| {
+            material_cache_key(
+                &Some("textures\\architecture\\farmhouse\\FarmWindowInterior01.dds".to_string()),
+                &None,
+                &None,
+                &Some("textures\\architecture\\farmhouse\\FarmWindowInterior01_m.dds".to_string()),
+                None,
+                AlphaTestFunction::Greater,
+                AlphaBlend::Opaque,
+                false,
+                emissive,
+                emittance,
+                &None,
+                &None,
+                &None,
+                &None,
+            )
+            .0
+        };
+        let plain = key_for([3.0, 3.0, 3.0], None);
+        // The window: authored [3,3,3] under the bucket.
+        let window = key_for(scaled, Some(bucket));
+        assert_ne!(plain, window);
+        // Even a (1, 1, 1) emittance — which leaves the
+        // emissive numerically unchanged — separates via the
+        // explicit bucket field.
+        let unity = key_for([3.0, 3.0, 3.0], Some([1.0, 1.0, 1.0]));
+        assert_ne!(plain, unity);
+        // No-XEMI regression: the plain key carries the
+        // authored emissive bits untouched and a zero bucket.
+        assert_eq!(
+            plain.emissive_bits,
+            (3.0f32.to_bits(), 3.0f32.to_bits(), 3.0f32.to_bits())
+        );
+        assert_eq!(plain.emittance_bits, (0, 0, 0));
+        assert_eq!(
+            window.emittance_bits,
+            (bucket[0].to_bits(), bucket[1].to_bits(), bucket[2].to_bits())
         );
     }
 
@@ -6673,6 +6818,8 @@ mod tests {
                 is_creature: false,
                 actor_models: Vec::new(),
                 xtel: None,
+                xemi: None,
+                emittance: None,
             }
         }
         let basement = light_object(0x0009dcf2, 504, true);
@@ -6794,6 +6941,7 @@ mod tests {
             palette_alpha: false,
             uv_anim_bits: 0,
             emissive_anim_bits: 0,
+            emittance_bits: (0, 0, 0),
         };
         let normal_in_diffuse: MaterialCacheKey = MaterialCacheKey {
             diffuse: Some("Stone\\StoneFloor01_n.dds".to_string()),
@@ -6813,6 +6961,7 @@ mod tests {
             palette_alpha: false,
             uv_anim_bits: 0,
             emissive_anim_bits: 0,
+            emittance_bits: (0, 0, 0),
         };
         assert_ne!(normal_in_normal, normal_in_diffuse);
     }

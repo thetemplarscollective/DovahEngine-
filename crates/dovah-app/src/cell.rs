@@ -26,6 +26,11 @@
 //! - REFR `XTEL`: 32 bytes, NOT 28: uint32 dest door ref, float[3]
 //!   arrival position, float[3] arrival rotation, uint32 tail (0
 //!   in every door checked so far).
+//! - REFR `XEMI`: 4 bytes, the external-emittance source (a REGN
+//!   or LIGH form ID). A region lends its likeliest weather's
+//!   Effect Lighting colour (WTHR NAM0); a light lends its own
+//!   colour. Window placements carry it — see
+//!   [`resolve_emittance`].
 //! - Persistent refs (teleport doors, quest markers, ...) are filed
 //!   under Tamriel's persistent cell (form 0x00000d74, grid (0,0)),
 //!   NOT under the cell where they stand. An exterior loader must
@@ -508,6 +513,16 @@ pub struct PlacedObject {
     pub actor_models: Vec<String>,
     /// Teleport target, when the ref is a door with XTEL.
     pub xtel: Option<XtelTarget>,
+    /// External-emittance source from the ref's XEMI (a REGN or
+    /// LIGH form ID), when present. Kept for diagnostics.
+    pub xemi: Option<u32>,
+    /// The resolved daytime emittance colour (linear light)
+    /// the XEMI source lends this placement's emissive surfaces
+    /// (§135 defect 4), or `None` when the ref carries no XEMI
+    /// or the source does not resolve. Resolved at load: a
+    /// region lends its likeliest weather's Effect Lighting
+    /// (day slot); a light lends its own colour at every hour.
+    pub emittance: Option<[f32; 3]>,
 }
 
 /// A loaded scene, ready for the renderer: one interior cell, or a
@@ -662,6 +677,55 @@ fn form_id_from_field(record: &Record, field_type: &[u8; 4]) -> Option<u32> {
         return None;
     }
     Some(u32::from_le_bytes(field.data[0..4].try_into().unwrap()))
+}
+
+/// One 8-bit sRGB channel to linear light — the same piecewise
+/// EOTF `dovah_nif::srgb_to_linear` applies to NIF emissive
+/// colours, so an emittance colour and the emissive it scales
+/// live in the same space.
+fn srgb8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
+    let one = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    [one(rgb[0]), one(rgb[1]), one(rgb[2])]
+}
+
+/// Resolve a ref's XEMI source to the emittance colour it
+/// lends (§135 defect 4), in linear light. A REGN lends its
+/// likeliest weather's Effect Lighting colour — the DAY slot:
+/// v1 takes the static daytime value everywhere (interiors
+/// have no other clock to read, and no dynamic time-of-day
+/// emittance system exists yet). A LIGH lends its own colour
+/// (its DATA colour, bytes 8..11 — the same bytes
+/// [`parse_light`] reads) at every hour. Anything else — a
+/// missing record, a region with no usable weather, a weather
+/// with no Effect Lighting — resolves to `None`, and the
+/// placement keeps its authored emissive, exactly as before.
+pub fn resolve_emittance(plugin: &Plugin, xemi: u32) -> Option<[f32; 3]> {
+    let target = plugin.find(xemi)?;
+    match target.type_str().as_str() {
+        "REGN" => {
+            let rdwt = target.field(b"RDWT")?;
+            let weather_id = dovah_esm::weather::region_weather(&rdwt.data)?;
+            let weather = plugin.find(weather_id)?;
+            let nam0 = weather.field(b"NAM0")?;
+            let slots = dovah_esm::weather::weather_effect_lighting(&nam0.data)?;
+            // Slot order is [sunrise, day, sunset, night]; v1
+            // is the static daytime value.
+            Some(srgb8_to_linear(slots[1]))
+        }
+        "LIGH" => {
+            let data = &target.field(b"DATA")?.data;
+            let rgb: [u8; 3] = data.get(8..11)?.try_into().ok()?;
+            Some(srgb8_to_linear(rgb))
+        }
+        _ => None,
+    }
 }
 
 /// Resolve an LTEX form ID to its diffuse DDS path (M11 item 5):
@@ -1058,6 +1122,13 @@ fn append_objects(
             None
         };
         let xtel = r.field(b"XTEL").and_then(|f| parse_xtel(&f.data));
+        // §135 defect 4: external emittance — the ref's XEMI
+        // names the REGN/LIGH whose colour scales this
+        // placement's emissive surfaces (window glass).
+        // Resolved here, where the plugin is at hand; the
+        // renderer only sees the colour.
+        let xemi = form_id_from_field(r, b"XEMI");
+        let emittance = xemi.and_then(|id| resolve_emittance(plugin, id));
         // Actors: resolve the NPC_ record to its model parts
         // (body, outfit, FaceGen head). An unresolvable NPC keeps
         // an empty list and renders as a capsule in the scene.
@@ -1086,6 +1157,8 @@ fn append_objects(
             is_creature,
             actor_models,
             xtel,
+            xemi,
+            emittance,
         });
     }
 }
@@ -1738,6 +1811,175 @@ mod tests {
         assert_eq!(light.radius, 512);
         assert_eq!(light.color, [0xc6, 0xa2, 0x64]);
         assert!(light.flickers());
+    }
+
+    /// A synthetic NAM0 with `types` colour types whose
+    /// Effect Lighting slots carry the real SkyrimClear
+    /// colours (probe-measured from Skyrim.esm, §135).
+    fn nam0_with_effect_lighting(types: usize) -> Vec<u8> {
+        let mut bytes = vec![0u8; types * 16];
+        let slots = [
+            [209u8, 173, 173], // sunrise
+            [160, 167, 169],   // day
+            [83, 61, 60],      // sunset
+            [21, 95, 149],     // night
+        ];
+        for (slot, rgb) in slots.iter().enumerate() {
+            let off = 9 * 16 + slot * 4;
+            bytes[off..off + 3].copy_from_slice(rgb);
+        }
+        bytes
+    }
+
+    fn rdwt_bytes(entries: &[(u32, u32)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for (weather, chance) in entries {
+            bytes.extend_from_slice(&weather.to_le_bytes());
+            bytes.extend_from_slice(&chance.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn placement_bytes() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for v in [100.0f32, 200.0, 300.0, 0.0, 0.0, 0.0] {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// §135 defect 4: the inn window chain with the real form
+    /// IDs and the real SkyrimClear values (probe-verified
+    /// against Skyrim.esm): REFR 0x0005d6a8 XEMI -> REGN
+    /// 0x0002a72d (WeatherPineForest) -> RDWT tie at chance 35
+    /// -> WTHR 0x0000081a (SkyrimClear) -> Effect Lighting day
+    /// (160, 167, 169). The same plugin's XEMI-less ref keeps
+    /// `emittance: None` (the no-XEMI regression).
+    #[test]
+    fn xemi_ref_resolves_region_weather_emittance() {
+        use dovah_esm::Field;
+        let stat = record(
+            0x0005d6a6,
+            b"STAT",
+            vec![Field {
+                field_type: *b"MODL",
+                data: b"architecture\\farmhouse\\interior\\farmintinnwall01.nif\0".to_vec(),
+            }],
+        );
+        let regn = record(
+            0x0002a72d,
+            b"REGN",
+            vec![Field {
+                field_type: *b"RDWT",
+                // The real list's head: Clear and Cloudy tie
+                // at 35 — the first (Clear) wins.
+                data: rdwt_bytes(&[(0x0000081a, 35), (0x00012f89, 35), (0x000c821e, 10)]),
+            }],
+        );
+        let wthr = record(
+            0x0000081a,
+            b"WTHR",
+            vec![Field {
+                field_type: *b"NAM0",
+                data: nam0_with_effect_lighting(17),
+            }],
+        );
+        let refr = record(
+            0x0005d6a8,
+            b"REFR",
+            vec![
+                Field {
+                    field_type: *b"DATA",
+                    data: placement_bytes(),
+                },
+                Field {
+                    field_type: *b"NAME",
+                    data: 0x0005d6a6u32.to_le_bytes().to_vec(),
+                },
+                Field {
+                    field_type: *b"XEMI",
+                    data: 0x0002a72du32.to_le_bytes().to_vec(),
+                },
+            ],
+        );
+        let plain_refr = record(
+            0x0005d6a9,
+            b"REFR",
+            vec![
+                Field {
+                    field_type: *b"DATA",
+                    data: placement_bytes(),
+                },
+                Field {
+                    field_type: *b"NAME",
+                    data: 0x0005d6a6u32.to_le_bytes().to_vec(),
+                },
+            ],
+        );
+        let plugin = plugin_from_records(vec![stat, regn, wthr, refr, plain_refr]);
+        let npc_index = NpcIndex::build(&plugin);
+        let mut data = empty_cell_data("Inn".to_string(), 0x133c6, true, None);
+        append_objects(&[0x0005d6a8, 0x0005d6a9], &plugin, &npc_index, &mut data);
+        assert_eq!(data.objects.len(), 2);
+        let window = &data.objects[0];
+        assert_eq!(window.xemi, Some(0x0002a72d));
+        let emittance = window.emittance.expect("window emittance resolves");
+        assert_eq!(emittance, srgb8_to_linear([160, 167, 169]));
+        // Hand-computed sRGB EOTF values, so the check does
+        // not rest on the function under test alone.
+        let expected = [0.3514f32, 0.3864, 0.3967];
+        for (got, want) in emittance.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-3, "got {got}, want {want}");
+        }
+        let plain = &data.objects[1];
+        assert_eq!(plain.xemi, None);
+        assert_eq!(plain.emittance, None);
+    }
+
+    /// §135 defect 4: an XEMI naming a LIGH lends the light's
+    /// own colour (DATA bytes 8..11) at every hour.
+    #[test]
+    fn xemi_light_lends_its_own_colour() {
+        use dovah_esm::Field;
+        let mut light_data = vec![0u8; 48];
+        light_data[8..12].copy_from_slice(&0x0064_a2c6u32.to_le_bytes());
+        let ligh = record(
+            0x00059a93,
+            b"LIGH",
+            vec![Field {
+                field_type: *b"DATA",
+                data: light_data,
+            }],
+        );
+        let plugin = plugin_from_records(vec![ligh]);
+        assert_eq!(
+            resolve_emittance(&plugin, 0x00059a93),
+            Some(srgb8_to_linear([0xc6, 0xa2, 0x64]))
+        );
+    }
+
+    /// §135 defect 4: dead ends resolve to None — the
+    /// placement keeps its authored emissive, as before.
+    #[test]
+    fn emittance_dead_ends_resolve_to_none() {
+        use dovah_esm::Field;
+        let regn = record(
+            0x0002a72d,
+            b"REGN",
+            vec![Field {
+                field_type: *b"RDWT",
+                data: Vec::new(),
+            }],
+        );
+        let stat = record(0x0005d6a6, b"STAT", vec![]);
+        let plugin = plugin_from_records(vec![regn, stat]);
+        // Missing record.
+        assert_eq!(resolve_emittance(&plugin, 0x00de_ad00), None);
+        // Region with no usable weather.
+        assert_eq!(resolve_emittance(&plugin, 0x0002a72d), None);
+        // A record type that lends nothing.
+        assert_eq!(resolve_emittance(&plugin, 0x0005d6a6), None);
     }
 
     #[test]

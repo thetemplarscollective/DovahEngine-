@@ -3345,6 +3345,8 @@ mod tests {
                 is_creature: false,
                 actor_models: Vec::new(),
                 xtel: None,
+                xemi: None,
+                emittance: None,
             });
         }
         objects.push(cell::PlacedObject {
@@ -3368,6 +3370,8 @@ mod tests {
             is_creature: false,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         });
         objects.push(cell::PlacedObject {
             ref_form_id: 0x1006,
@@ -3384,6 +3388,8 @@ mod tests {
             is_creature: false,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         });
         app.insert_resource(cell::CellData {
             edid: "FakeCell".to_string(),
@@ -3579,6 +3585,8 @@ mod tests {
             is_creature: false,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         }];
         app.insert_resource(cell::CellData {
             edid: "FakeCell".to_string(),
@@ -3705,6 +3713,8 @@ mod tests {
             is_creature: false,
             actor_models: Vec::new(),
             xtel: None,
+            xemi: None,
+            emittance: None,
         }];
         app.insert_resource(cell::CellData {
             edid: "FakeCell".to_string(),
