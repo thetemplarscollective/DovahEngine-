@@ -12038,3 +12038,66 @@ doc, doll/fill-light comments, light_level_probe's (1−x) field)
 — a documentation cleanup item, not a behaviour gap. The change
 is in the TREE for a post-acceptance build; the §138.3
 acceptance scope does NOT include it; no APK.
+
+## §143 — HKX follow-on: static-record grammar PROVEN + landed; dequantization narrowed (EDI 2116541; Jarvis-verified) (2026-11-29)
+
+Commit 2116541 (5 files, dovah-hkx only; Jarvis re-ran the
+crate suite: 11 passed / 0 failed). LANDED AND PROVEN: the
+per-track STATIC-RECORD grammar (new staticrec.rs + tests). A
+block is an interleaved stream in track order — per-track
+static record, then its chunk(s). Record = one f32 per set bit
+of b1 bits 0–2 (static translation channels, x/y/z), plus an
+8-byte rotation group (5-byte packed group + 3 zero pad) iff
+b2 != 0 AND b1 carries no dynamic rotation bits (bits 4–6;
+bits 3/7 never occur corpus-wide). Evidence: altar_leftidle
+block 0 tracks 0–40 parse to exactly 496 bytes ending exactly
+at the first chunk, every stored component equal to the
+skeleton reference (test-asserted); the mt_idle/walkforward
+"preamble" is SOLVED — tracks 1–3's records (the helper bones'
+nonzero reference translations), prefix ending at byte 420 in
+both clips at COM's chunk; bed_leftsleep block 0 is FULLY
+STATIC — all 99 records end exactly at the float section
+(1756) and the full-clip bone-length self-check passes for all
+ordinary locked bones (documented exceptions: unlocked COM,
+AnimObject/Camera anchors, Pauldrons ≤ ~0.5); 52/52 fully-
+static blocks corpus-wide parse byte-exactly under this
+grammar and no other variant tried. dynamic_tracks_evaluated
+semantics verified in source (sampler.rs:212): true only when
+the active block contains NO chunks — it remains false for
+every dynamic track; the flip bar was not met and nothing
+unproven shipped.
+BLOCKER MOVEMENT: (1) Type-3 grammar — KNOT SIDE CRACKED
+(ramp = low+3 bytes, first/last knots tripled, ends at the
+block's last frame; decisive specimen mt_idlehhleftenter,
+176-frame block); payload size modeled (5×(low+2) + 1 + pad +
+4s; main rate (low+2) control points × 40 bits, same as
+type-1) but NOT yet walkable end-to-end (the s extra units +
+outlier spans open). (2) Dequantization — the 40-bit unit is
+CONFIRMED; the pair-headed family is FULLY DECODED (walk
+chunk 0: (min,max) f32 pairs + 16-bit CP-major channels
+spanning exactly [0, 65535], smooth, loop-closed); uniform
+(10,10,10,10) fits 399 corpus chunks but FAILS walk/idle (one
+field jumps by exact ±256 steps — a misalignment signature).
+Best current hypothesis: mixed widths ≈ (12,12,11,5) LSB-first
+with one leading payload byte skipped for type-3 (norm CoV
+0.049–0.060, worst-field smoothness 0.049–0.063, vs 0.254 /
+0.28 for (10,10,10,10) — a 4–10× improvement), runners-up
+within noise; per-chunk best-fit finds no dominant winner, so
+widths may be per-chunk adaptive with an unidentified
+selector. (3) Assignment/header semantics — b1 PROVEN as the
+per-clip channel storage mask (static-T bits 0–2 + dynamic-
+rotation bits 4–6, consistent with smallest-three quaternion
+storage); b2's zero/non-zero provably gates static rotation-
+group storage (its nonzero values' meaning open); stream
+order = track order, so assignment is now STRUCTURAL — full-
+block walking awaits chunk sizes; popcount accounting refuted.
+NEXT DECISIVE TEST (dispatched as EDI round 2): static-group
+ground truth — the static records' 5-byte rotation groups are
+the SAME 40-bit unit as chunk payloads, and their answers are
+KNOWN (the skeleton reference rotations): decode them under
+the candidate layouts and check against the known quaternions.
+A layout that reproduces known rotations proves blocker 2's
+field layout outright and transfers to chunks. Second: altar
+block 0 tracks 41–45 (148 bytes, two chunks; Pauldrons store
+no f32 record) — the smallest specimen exercising dynamic-
+track records + chunks together.
