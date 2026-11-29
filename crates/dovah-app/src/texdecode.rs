@@ -639,7 +639,11 @@ fn decode_one_with_cache(
             add_extract_hash_us(extract_start.elapsed().as_micros() as u64);
             if let (Some(cache), Some(source_hash)) = (cache, hashes) {
                 if let Some(image) = cache_lookup_texture(cache, key, source_hash, 0) {
-                    return Some(image);
+                    // §163 diagnostic gate (no-op unless
+                    // --force-normal-mip0 in screenshot mode):
+                    // the cache entry itself is never gated —
+                    // the lookup built a fresh Image from it.
+                    return Some(convert::apply_force_normal_mip0(image));
                 }
             }
             // §3.3 quantity 3: BCn decode.
@@ -651,7 +655,10 @@ fn decode_one_with_cache(
             {
                 cache_store_texture(cache, key, source_hash, 0, image);
             }
-            image
+            // §163 diagnostic gate, applied AFTER the store so
+            // the cached entry keeps the full mip chain; no-op
+            // unless --force-normal-mip0 in screenshot mode.
+            image.map(convert::apply_force_normal_mip0)
         }
     }
 }

@@ -441,3 +441,134 @@ vertex-normal budget):**
   named.
 
 — Ultron (renderer), §159 closing-instrument follow-up
+
+## 11. Normal-map mip-0 diagnostic RUN — filtering explains MID's half, is refuted at FAR (§163 Decision 1)
+
+The one diagnostic Dylan's §163 Decision 1 authorized: the
+existing normal-map filtering path against a FORCED mip-0
+normal sample, everything else identical, differenced at the
+three anchors against the §159 mirror (which samples mip 0).
+Run 2026-11-29, after §10.
+
+**The forcing mechanism (disclosed exactly, per the
+decision's constraint).** A new CLI flag
+`--force-normal-mip0` drives a process-wide static in
+convert.rs (`FORCE_NORMAL_MIP0`, the anisotropy-override
+pattern). `run()` applies it ONLY when a screenshot is being
+taken: in a windowed run the flag is logged and ignored, and
+Android never parses CLI flags, so the phone build cannot
+reach the gate — screenshot-mode-only by construction,
+default off. When engaged, `convert::apply_force_normal_mip0`
+truncates every normal-map image to mip level 0 at
+construction (descriptor count 1, data cut to the level-0
+slice), so the GPU samples mip 0 at every distance. It is
+called from texdecode's Normal arm on BOTH construction
+paths (BCn decode and disk-cache hit) and strictly AFTER
+any disk-cache store, so cached entries always keep the
+full mip chain and no cache-format version bump applies —
+the cached format is untouched; only the in-memory image
+handed to the renderer is gated. Gate off, the call is one
+bool check per normal texture and the output is
+byte-identical. This is a measurement instrument, not a
+quality setting (mip-0 normals alias at distance; it must
+never ship as behaviour). A unit test pins the gate
+(`force_normal_mip0_gate_truncates_only_when_engaged`:
+off = untouched, on = exactly the level-0 prefix, on +
+single-level = no-op). Full dovah-app `--lib` suite with
+the gate in tree: **576 passed / 0 failed / 1 ignored**
+(DEBUG=0 test profile, Ultron's run 2026-11-29; the count
+includes sibling tests landed the same day — the gate's
+own test was also verified in isolation beforehand).
+
+**The runs.** Two fresh captures, `DOVAH_K=24750`, the §150
+balcony camera, 1680×1050, `--frames 30`, shadows ON (the
+§150 configuration), differing ONLY in the flag. Artifacts:
+`inn-k24750-normals-filtered.png` /
+`inn-k24750-normals-mip0.png` (+ logs) in
+`~/workspace/far-anomaly/`; analysis `mip0_analysis.py` (the
+§3/§10 LUT-inversion machinery unchanged; K = 0 baseline
+from the §150 sweep). Gate proof from the forced run's own
+log: `normal-map mip0: FORCED (cli --force-normal-mip0,
+screenshot-only §163 diagnostic)` at startup and
+`normal-map mip0 gate: truncating normal textures to mip 0`
+at the first normal decode (+45.6 s); the baseline log
+contains zero gate mentions. Both runs report identical
+scene counts (419 objects, 256 textures, 172 materials, 6
+shadow views); build-done RSS 3,544 MB (filtered) vs
+3,320 MB (mip-0) — the truncated normals visibly shrink the
+resident set, a second sign the gate bit. Getting the pair
+took five failed attempts under shared-cell contention
+(four OOM kills at 137 — the render peaks ~3.6 GB at
+build-done and ~4.2+ GB in the render phase against the
+cell's 6.44 GB cap, with sibling test binaries/builds
+resident — and one VM replacement that wiped the mesa
+stack mid-sequence; restored 25.2.8 + libegl1 +
+libxkbcommon-x11-0). The successful pair ran back-to-back
+in a cell-quiet window, both exit 0. Pipeline cross-check:
+the fresh filtered baseline reproduces §150's own shadowed
+capture in the same pipeline at MID **+0.00%** and FAR
+**+0.00%** (NEAR +1.05%, its known flame-spill variance) —
+the pair's difference is attributable to the gate alone.
+Clipped fraction 0.0% in every capture.
+
+**Per-anchor results** (LUT-inverted point-only linear Y,
+means over the §150 boxes; medians agree in sign and are
+noted where they differ in size):
+
+| anchor | filtered | forced mip-0 | mip effect | mirror | residual before → after | gap closed |
+|---|---|---|---|---|---|---|
+| NEAR | 0.01876 | 0.01885 | +0.5% | 0.01952 | +4.0% → +3.6% | 12% |
+| MID | 0.00774 | 0.00827 | **+7.0%** | 0.00880 | +13.7% → +6.3% | **51%** |
+| FAR | 0.02640 | 0.02636 | **−0.1%** | 0.03224 | +22.1% → +22.3% | −1% |
+
+(MID median effect +3.7% vs mean +7.0% — positive on both
+statistics; FAR median −0.8% — zero on both.)
+
+**VERDICTS.**
+- **MID — FILTERING EXPLAINS PART, the majority share.**
+  Forcing mip-0 brightens MID by +7.0% and closes 51% of
+  the mirror gap; the residual there falls from +13.7% to
+  +6.3%. The mechanism is the expected one: MID's surface
+  (FarmIntInnWallEntrance01) carries a relief-heavy normal
+  map whose distance-mip averaging flattens real shading;
+  the mirror, sampling mip 0, keeps it. Note the direction
+  of the fault: the RENDERER's filtering is correct
+  production behaviour — it is the mirror that samples
+  mip 0. The remaining +6.3% at MID is unexplained by this
+  term (the §10 shadow term adds ≤0.2% there; the rest is
+  the same unnamed remainder as FAR's, smaller).
+- **NEAR — marginal part.** +0.5% effect against a +4.0%
+  residual that already sits inside NEAR's flame-spill
+  capture variance; nothing at NEAR needed this term.
+- **FAR — REFUTED.** −0.1% (zero on both statistics)
+  against a +22.1% residual. FAR's surface
+  (FarmIntInnEnd03) shows no normal-mip sensitivity at
+  all — its shading is invariant across the mip chain —
+  so the residual's distance-growing shape is NOT a mip
+  effect, and with §10's shadow measurement (+0.1%) both
+  renderer-side candidates are now measured at ~zero at
+  FAR. FAR's +22% therefore points back at the MIRROR's
+  own terms: its mip-0 diffuse-albedo sampling (§8
+  measured ≤ ~5 points of the prediction there), its
+  interpolated-tangent frame with derivative fallback
+  (the one normal-map term this diagnostic did NOT vary —
+  it held the renderer's frame and changed only the mip
+  level), and PNG quantisation (~1–2%, too small alone).
+  Named, not demonstrated; per the decision, no elaborate
+  mirror is built to chase it.
+
+**What this changes.** The §10 candidate "normal-map
+frame/mip treatment" splits in two: the mip half is real
+but local (MID only, and it is a mirror deficiency, not a
+renderer defect); the frame half remains untested and is
+now the only named normal-map term, relevant only to FAR.
+The mirror's absolute-prediction bound tightens at MID
+(+13.5% → +6.3% after the mip term is accounted) and stands
+at FAR (+22.1%). Nothing here touches K, the falloff law,
+or any production lighting; the §159 verdict (the anomaly's
+cause) is untouched; R15's position is unchanged — the
+authoritative comparison measures renders directly and uses
+the mirror as a ratio check, the role in which it was
+validated.
+
+— Ultron (renderer), §163 Decision 1 diagnostic

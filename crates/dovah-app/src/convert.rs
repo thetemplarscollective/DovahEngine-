@@ -60,6 +60,68 @@ pub fn roughness_curve_is_mudcrab() -> bool {
     ROUGHNESS_CURVE_MUDCRAB.load(Ordering::SeqCst)
 }
 
+/// §163 normal-map mip-0 diagnostic override: when true, every
+/// normal-map image is truncated to mip level 0 at construction
+/// (see [`apply_force_normal_mip0`]), so the GPU samples mip 0
+/// at every distance — the forced arm of the normal-map
+/// filtering A/B for the FAR-handoff §10 residual (the BRDF
+/// mirror samples mip 0; the production sampler filters at
+/// distance mips). A process-wide static for the same reason
+/// as the anisotropy override (decoders run on worker threads).
+/// Default FALSE. Set ONLY from `--force-normal-mip0`, which
+/// `run()` applies exclusively in screenshot mode — the
+/// windowed and phone paths can never set it. This is a
+/// measurement instrument, NOT a quality setting: mip-0-only
+/// normals alias at distance and must never ship.
+static FORCE_NORMAL_MIP0: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Engage/disengage the §163 normal-map mip-0 diagnostic.
+pub fn set_force_normal_mip0(force: bool) {
+    FORCE_NORMAL_MIP0.store(force, Ordering::SeqCst);
+}
+
+/// True when the §163 mip-0 diagnostic is engaged.
+pub fn force_normal_mip0() -> bool {
+    FORCE_NORMAL_MIP0.load(Ordering::SeqCst)
+}
+
+/// Apply the §163 mip-0 gate to a freshly built normal-map
+/// image: gate off, return the image untouched; gate on, drop
+/// every mip level past 0 — `mip_level_count` becomes 1 and
+/// `data` is truncated to the level-0 slice (levels are
+/// concatenated level-0-first, tightly packed RGBA8, so level
+/// 0 is exactly `width * height * 4` bytes). Called from
+/// texdecode's Normal arm on BOTH construction paths (decode
+/// and disk-cache hit) and strictly AFTER any disk-cache
+/// store, so cached entries always hold the full mip chain —
+/// this function's output is never what gets cached, and no
+/// `TEXTURE_CACHE_FORMAT_VERSION` bump applies (the cached
+/// format is unchanged; the gate rewrites only the in-memory
+/// image handed to the renderer). The first actual truncation
+/// logs once, so a gated render's log proves the gate bit.
+pub fn apply_force_normal_mip0(mut image: Image) -> Image {
+    if !force_normal_mip0() || image.texture_descriptor.mip_level_count <= 1 {
+        return image;
+    }
+    let size = image.texture_descriptor.size;
+    let mip0_bytes = (size.width as usize) * (size.height as usize) * 4;
+    if let Some(data) = &mut image.data {
+        if data.len() > mip0_bytes {
+            data.truncate(mip0_bytes);
+        }
+    }
+    image.texture_descriptor.mip_level_count = 1;
+    static LOGGED: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if !LOGGED.swap(true, Ordering::SeqCst) {
+        crate::startup_log::log(
+            "normal-map mip0 gate: truncating normal textures to mip 0 (§163 diagnostic)",
+        );
+    }
+    image
+}
+
 /// v0.2.2: sanity cap on a single mesh's size. Real Skyrim meshes
 /// top out far below this (the largest are ~100k vertices); an
 /// absurd count means a corrupt or misread NIF, and allocating
@@ -1811,5 +1873,50 @@ mod tests {
         assert_eq!(anisotropy_override(), 1);
         set_anisotropy_override(64);
         assert_eq!(anisotropy_override(), 16);
+    }
+
+    #[test]
+    fn force_normal_mip0_gate_truncates_only_when_engaged() {
+        // §163: the mip-0 diagnostic gate. This test owns the
+        // gate static (guard restores the default false) —
+        // apply_force_normal_mip0 is called nowhere else in
+        // the test suite, so no parallel test can observe it.
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                set_force_normal_mip0(false);
+            }
+        }
+        let _guard = Reset;
+        // 4x4 RGBA8, 3 levels: 64 + 16 + 4 = 84 bytes, level 0
+        // first; fill with a ramp so the surviving prefix is
+        // identifiable.
+        let data: Vec<u8> = (0..84u8).collect();
+        let build = || {
+            image_from_rgba_mips(4, 4, 3, data.clone(), TextureFormat::Rgba8Unorm)
+        };
+        // Gate OFF (the default): the image passes through
+        // untouched — full chain, all bytes.
+        set_force_normal_mip0(false);
+        let img = apply_force_normal_mip0(build());
+        assert_eq!(img.texture_descriptor.mip_level_count, 3);
+        assert_eq!(img.data.as_ref().unwrap().len(), 84);
+        // Gate ON: exactly mip 0 survives — count 1, data is
+        // the level-0 prefix byte-for-byte.
+        set_force_normal_mip0(true);
+        let img = apply_force_normal_mip0(build());
+        assert_eq!(img.texture_descriptor.mip_level_count, 1);
+        assert_eq!(img.data.as_ref().unwrap(), &data[..64]);
+        // Gate ON with a single-level image: a no-op, not a
+        // panic and not a resize.
+        let img = apply_force_normal_mip0(image_from_rgba_mips(
+            4,
+            4,
+            1,
+            vec![7u8; 64],
+            TextureFormat::Rgba8Unorm,
+        ));
+        assert_eq!(img.texture_descriptor.mip_level_count, 1);
+        assert_eq!(img.data.as_ref().unwrap().len(), 64);
     }
 }

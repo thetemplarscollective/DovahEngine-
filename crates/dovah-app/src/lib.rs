@@ -482,6 +482,16 @@ struct Args {
     /// (the CLI flag wins over the key). Shadows stay ON by
     /// default everywhere.
     no_shadows: bool,
+    /// Force normal maps to mip 0 (`--force-normal-mip0`,
+    /// §163): a SCREENSHOT-MODE-ONLY diagnostic for the
+    /// FAR-residual A/B — normal textures are truncated to
+    /// mip level 0 so the GPU samples mip 0 at every
+    /// distance, matching the BRDF mirror's sampling. `run()`
+    /// applies it only when a screenshot is being taken; in
+    /// windowed runs the flag is logged and ignored, and on
+    /// the phone it can never be passed. NOT a quality
+    /// setting (mip-0 normals alias at distance).
+    force_normal_mip0: bool,
     /// Enable the sun's shadow maps (`--sun-shadows`): a
     /// desktop-proof diagnostic for the outdoor-shadow
     /// investigation (round 4, priority 1) — the sun is
@@ -634,6 +644,7 @@ fn parse_args() -> Result<Args, String> {
         character_tab: None,
         no_normal_maps: false,
         no_shadows: false,
+        force_normal_mip0: false,
         sun_shadows: false,
         mobile_sun_shadows: false,
         occlusion: false,
@@ -681,6 +692,7 @@ fn parse_args() -> Result<Args, String> {
             "--screenshot" => args.screenshot = Some(value(&mut it, "--screenshot")?),
             "--no-normal-maps" => args.no_normal_maps = true,
             "--no-shadows" => args.no_shadows = true,
+            "--force-normal-mip0" => args.force_normal_mip0 = true,
             "--sun-shadows" => args.sun_shadows = true,
             "--mobile-sun-shadows" => args.mobile_sun_shadows = true,
             "--occlusion" => args.occlusion = true,
@@ -1014,6 +1026,24 @@ fn run() -> Result<(), String> {
     if args.roughness_curve_mudcrab {
         convert::set_roughness_curve_mudcrab(true);
         startup_log::log("roughness curve override: mudcrab");
+    }
+    // §163 diagnostic: force normal maps to mip 0. Applied
+    // ONLY in screenshot mode — the windowed path logs and
+    // ignores the flag, and Android never parses CLI flags,
+    // so the phone build cannot reach the gate. The decoders
+    // read the static at image-build time (convert::
+    // apply_force_normal_mip0, via texdecode's Normal arm).
+    if args.force_normal_mip0 {
+        if args.screenshot.is_some() {
+            convert::set_force_normal_mip0(true);
+            startup_log::log(
+                "normal-map mip0: FORCED (cli --force-normal-mip0, screenshot-only §163 diagnostic)",
+            );
+        } else {
+            startup_log::log(
+                "normal-map mip0: --force-normal-mip0 ignored outside screenshot mode (§163 diagnostic gate)",
+            );
+        }
     }
     // M8: on Android there are no CLI flags and the compile-time
     // test-data path does not exist on the phone. Find Skyrim.esm on
