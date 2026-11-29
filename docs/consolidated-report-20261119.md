@@ -11840,3 +11840,61 @@ PH1–PH5; 5 s sconce close-up + build-log track line; window
 panes day shot; the five guards on camera; Embry two-angle
 probe; F14 horn-distance probe; inn LGTM fade line from the
 startup log. Each item reports PASS / FAIL / INCONCLUSIVE.
+
+## §139 — Falloff determination (Church evidence protocol; Jarvis-verified) (2026-11-29)
+
+Church's evidence handoff (docs/riverwood-falloff-evidence-
+church-handoff-draft.md) DETERMINES the falloff question Dylan's
+correction #7 posed. Jarvis verified the load-bearing source
+claims: pbr_lighting.wesl:147 reads exactly `let att = range /
+(3.0 * max(distance, 0.001));` (Law B in the vendored shader);
+scene.rs's skyrim_falloff + its test pin the linear values
+(att(1 m) = 0.8633, att(5 m) = 0.3164 at R = 7.314); the Nexus
+ISL page (mod 153542) independently confirms "The red line
+represents vanilla falloff, where F controls fade and r controls
+radius."
+
+DETERMINATION: Skyrim SE point-light attenuation is the LINEAR
+ramp Fade × max(0, 1 − d/Radius), zero at Radius, Fade a pure
+intensity multiplier. Confidence: HIGH that the 1/d Law B now
+running in our shader is NOT Skyrim's law (it is OpenMW's
+effective default, adopted 2026-11-19 on histogram aesthetics at
+K = 30,000, with its own A/B note recording K_B ≈ 23,000 would
+match the mean — never applied; K itself was fit to the older
+inverse-square law's mean and is NOT evidence under any law —
+it must be re-derived when the law is implemented).
+MODERATE-HIGH on linear vs the squared-ramp cousin; the residue
+is assigned to (a) the ISL author's Desmos graph "ISL Calcs v2,"
+whose red-curve formula is JavaScript-locked to text fetch —
+Jarvis has a live-browser read of it in flight; and (b) the
+pre-registered arbitration protocol (discriminating ratios
+att(0.3)/att(2): LIN 1.32 / Law B 6.67 / ISQ 44.9 / SQR 1.74 —
+normalization-free) on the controlled scene, run against the
+acceptance build. The contradiction's anatomy, for the record:
+the vendored shader's own comment block claims LINEAR (citing
+Community Shaders ISL docs) above a Law B body; scene.rs asserts
+the vendored code implements the linear shape — false against
+the file it points at; the CPU mirror's only production callers
+are the inventory preview rig, so the world has never run the
+documented law. Effective world arithmetic today: 30,000 × fade
+÷ 4π ≈ 2,387 × Law B → at 0.3 m from the inn's R = 7.314 m
+fade-1.0 light, ≈8.5× the linear value — the arithmetic behind
+the Embry suspicion (Embry himself stays SUSPECTED until the
+§6.3 two-angle probe runs). Evidence base: LIGH DATA has no
+per-record shaping parameter beyond Radius + Fade (FNAM ~0.1–10,
+inn bases 1.0); CK wiki (Radius = maximum radius; Falloff
+Exponent is spotlights-only; Fade ~1.00–2.50); Community
+Shaders' ISL source hooks the engine "default linear falloff"
+with mode flags Linear vs InverseSquare and NO 1/d mode; no INI
+parameterizes the law (negative finding). The in-tree
+"terminology trap" note (Gamebryo (c+l·d+q·d²) vocabulary) was
+assessed and rejected as a reading of CS's usage.
+
+DISPATCHED on the determination (Dylan's Phase 2 ownership:
+Ultron owns correct light attenuation): Ultron's scoped
+implementation — shader body, CPU mirror, test, and BOTH files'
+comments land on the same law in ONE commit (the present defect
+is precisely that they didn't); K re-derived with its method
+stated in the commit; nothing else changes. This lands in the
+TREE for a post-acceptance build; the §138.3 acceptance build
+scope is unchanged (it does not carry the falloff change).
