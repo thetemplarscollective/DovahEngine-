@@ -12101,3 +12101,76 @@ field layout outright and transfers to chunks. Second: altar
 block 0 tracks 41–45 (148 bytes, two chunks; Pauldrons store
 no f32 record) — the smallest specimen exercising dynamic-
 track records + chunks together.
+
+## §144 — THE SPLINE DECODER IS PROVEN: dynamic animation decodes from Skyrim's own data (EDI Round 2, 8dc2b2a; Jarvis-verified) (2026-11-29)
+
+Commit 8dc2b2a (8 files, dovah-hkx only; Jarvis re-ran the
+crate suite: 18 passed / 0 failed; per-track graduation flags
+verified in sampler.rs). Handoff: docs/riverwood-hkx-spline2-
+edi-handoff-draft.md.
+TEST 1 — THE 40-BIT GROUP LAYOUT IS PROVEN: LSB-first stream of
+three 12-bit offset-binary fields holding the three smallest-
+magnitude quaternion components in component order at 1/√2
+scale (component = (code − 2048)/2047/√2), then a 4-bit tail —
+low 2 bits = dropped (argmax) component index, bit 2 = its
+sign, dropped = ±√(1 − Σ stored²); bit 3 was 0 in every ground-
+truth case. Three independent proof legs: (a) SCALE — argmax
+consistency bounds the scale per record; the corpus bound's
+minimum is 0.7068 and its 5th percentile is 0.7071 = 1/√2
+exactly (saturation), zero violations; (b) GROUND TRUTH —
+N = 3,407 Tier-A static groups across 53 clips: the ten modal
+groups decode to their skeleton reference rotations at max
+error 0.163°; corpus re-score 20.3% of groups within 1° of
+reference (the unposed bones) vs 0.000% for EVERY refuted
+layout (all 4-field layouts, 696 brute-forced width tuples,
+two's-complement, unscaled smallest-three, the ratio model);
+(c) groups encode ABSOLUTE rotations (an intermediate "delta
+encoding" reading was a numpy artifact in EDI's own scoring
+scripts — retracted in the handoff, on record here).
+TEST 2 — ALTAR BLOCK 0 fully walked, every byte accounted
+(record-stream coords 496–644 = file 896–1044): translation
+chunks, record-style rotation groups, Pauldron f32 records
+found (Round 1's puzzle resolved), refined header semantics
+verified everywhere: b1 bits 4–6 = DYNAMIC TRANSLATION channel
+mask (correcting Round 1's rotation reading); b2: 0 =
+reference, 1–15 = static group, ≥16 = rotation chunk.
+CHUNK APPLICATION — PROVEN: walk block 0 segments byte-exactly
+(72 rotation + 3 translation chunks; 1,976 control points, 0
+invalid; loop closure median 0.00° / max 0.05°); idle blocks
+0+1 segment byte-exactly with block-boundary chaining EXACTLY
+0.000° across all 66 shared tracks. Kind-1 = keyed splines at
+distinct knot frames; KIND-3 = DEGREE-2 B-SPLINE (knots =
+points + 3, de Boor; last knot multiplicity 4 makes the last
+stored point the boundary key) — alternatives refuted by the
+seam (0.24–0.27° median error vs 0.000°). Landing corrections
+caught by the self-check: kind-1 rotation chunks pad to a
+4-byte boundary; translation-chunk u16 data is point-major;
+Round 1's "49 chunks" was the scanner's count — the true walk
+finds 75 in walk block 0. One documented data property: the
+step into a block's final frame can run ~4× the track's median
+step (worst 0.76°, one frame, idle L Calf).
+GRADUATION (the self-check is asserted in tests — every frame
+of both clips sampled; locked bones' translation lengths equal
+references, idle max deviation 6.8e-5; measured exemptions:
+AnimObject, Camera, Pauldrons band-checked at 0.35, the
+"Weapon" mount at 0.259): mt_walkforward — 72 rotation tracks
++ COM + both Pauldron translations evaluate dynamically (thigh
+swing > 5°, loop closure ≤ 0.5° asserted); mt_idle — 75 tracks
+(block 0) / 66 (block 1) + translations; altar_leftidle — its
+2 chunk tracks; bed_leftsleep — fully evaluated from static
+records (held poses are real evaluations now, not reference
+stand-ins). dynamic_tracks_evaluated is true only when the
+active block segments exactly; any segmentation failure falls
+back to reference pose with the flag false — fail-closed.
+NOT YET PROVEN (stated, not smoothed): kind-3 TRANSLATION
+chunks (no specimen in the measured clips; model by analogy,
+fail-closed), the 2047 vs 2047.5 divisor micro-variant (below
+measurable precision), scale channels (absent from the
+measured grammar; reference scale used).
+STATUS CHANGE: the animation DECODER is complete and proven
+for the measured corpus. NPC ANIMATION IN THE ENGINE is still
+NOT implemented — integration (weight retention → per-frame
+skinning → Orgnar idle on desktop) is the next slice,
+dispatched to EDI under Dylan's Phase-2 priority 5, now
+unblocked. No APK carries any of this; the phone has seen none
+of it.
