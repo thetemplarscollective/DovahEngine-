@@ -91,7 +91,7 @@ use crate::cell::{CellData, DoorTrigger, PlacedObject, SceneTarget};
 use crate::dialogue::{
     is_facing_target, nearest_npc_in_range_facing, DialogueIndex, GameStrings, TalkableNpcs,
 };
-use crate::doors::{Doors, USE_RANGE_M};
+use crate::doors::{nearest_door_in_range_facing, Doors};
 use crate::interact::{in_use_range, Containers, Pickupables};
 use crate::inventory::{prettify_edid, ItemCatalog, ItemDef};
 use crate::pause::GameSettings;
@@ -789,6 +789,9 @@ fn door_destination_name(
 /// stays testable without a Bevy world.
 struct CrosshairInputs<'a> {
     doors: &'a Doors,
+    /// The scene's floor grid, for the shared door resolver's
+    /// floor-aware reachability (§134 door fix).
+    floor_grid: Option<&'a crate::scene::FloorGrid>,
     talkable: &'a TalkableNpcs,
     pickupables: &'a Pickupables,
     containers: &'a Containers,
@@ -802,32 +805,6 @@ struct CrosshairInputs<'a> {
     strings: Option<&'a GameStrings>,
     names: &'a HashMap<u32, String>,
     defs: &'a HashMap<u32, ItemDef>,
-}
-
-/// Nearest door in USE range AND in the player's forward cone
-/// (mirrors `nearest_door_in_range`'s range rule — horizontal
-/// distance to the ref — plus the facing check). Pure.
-fn nearest_door_in_range_facing(doors: &Doors, feet: Vec3, forward: Vec3) -> Option<u32> {
-    let mut best: Option<(u32, f32)> = None;
-    for (ref_form_id, door) in &doors.doors {
-        let dx = feet.x - door.plane_point.x;
-        let dz = feet.z - door.plane_point.z;
-        let dist = (dx * dx + dz * dz).sqrt();
-        if dist > USE_RANGE_M {
-            continue;
-        }
-        if !is_facing_target(feet, forward, door.plane_point) {
-            continue;
-        }
-        let better = match best {
-            None => true,
-            Some((_, d)) => dist < d,
-        };
-        if better {
-            best = Some((*ref_form_id, dist));
-        }
-    }
-    best.map(|(id, _)| id)
 }
 
 /// Nearest pickupable in USE range AND in the player's forward
@@ -903,7 +880,9 @@ fn resolve_crosshair(inputs: &CrosshairInputs, feet: Vec3, forward: Vec3) -> Cro
     // the generic "Wooden Door" of its base record); a room door
     // (no trigger) shows the door record's FULL, which is what
     // the real game shows for room doors.
-    if let Some(ref_id) = nearest_door_in_range_facing(inputs.doors, feet, forward) {
+    if let Some(ref_id) =
+        nearest_door_in_range_facing(inputs.doors, inputs.floor_grid, feet, forward)
+    {
         if let Some(obj) = inputs.cell_objects.iter().find(|o| o.ref_form_id == ref_id) {
             let name = match inputs.door_targets.iter().find(|t| t.ref_form_id == ref_id) {
                 Some(trigger) => {
@@ -988,6 +967,7 @@ fn resolve_crosshair(inputs: &CrosshairInputs, feet: Vec3, forward: Vec3) -> Cro
 #[derive(SystemParam)]
 struct HudDriveParams<'w> {
     doors: Option<Res<'w, Doors>>,
+    floor_grid: Option<Res<'w, crate::scene::FloorGrid>>,
     talkable: Option<Res<'w, TalkableNpcs>>,
     pickupables: Option<Res<'w, Pickupables>>,
     containers: Option<Res<'w, Containers>>,
@@ -1063,6 +1043,7 @@ fn drive_ruffle_hud_state(
     let empty_names: HashMap<u32, String> = HashMap::new();
     let inputs = CrosshairInputs {
         doors: params.doors.as_deref().unwrap_or(&empty_doors),
+        floor_grid: params.floor_grid.as_deref(),
         talkable: params.talkable.as_deref().unwrap_or(&empty_talkable),
         pickupables: params.pickupables.as_deref().unwrap_or(&empty_pickupables),
         containers: params.containers.as_deref().unwrap_or(&empty_containers),
@@ -1961,6 +1942,7 @@ mod tests {
         fn inputs(&self) -> CrosshairInputs<'_> {
             CrosshairInputs {
                 doors: &self.doors,
+                floor_grid: None,
                 talkable: &self.talkable,
                 pickupables: &self.pickupables,
                 containers: &self.containers,
@@ -2025,6 +2007,67 @@ mod tests {
         assert_eq!(
             resolve_crosshair(&fixture.inputs(), Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0)),
             CrosshairTarget::None
+        );
+    }
+
+    #[test]
+    fn crosshair_trader_ground_floor_never_names_the_upper_door() {
+        // U8, crosshair half (§134 test plan): on the Trader's
+        // ground floor, facing the upper door's XZ from the §89
+        // position (upper door inside horizontal range, ground
+        // door outside it), the crosshair must name NOTHING —
+        // the upper door is on another floor and the shared
+        // floor-aware resolver rejects it. The deleted
+        // horizontal-only duplicate named the upper door here.
+        // Facing the ground door from its own floor still names
+        // it, exactly as before.
+        let mut fixture = CrosshairFixture::default();
+        let lower = crate::coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        let upper = crate::coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        for (id, pos) in [(0x133e9u32, lower), (0x70e68, upper)] {
+            fixture.doors.doors.insert(
+                id,
+                DoorRuntime::new(
+                    id,
+                    &Transform::from_translation(pos),
+                    1.4,
+                    true,
+                    DoorAnim::fallback(),
+                    false,
+                ),
+            );
+            fixture.objects.push(PlacedObject {
+                ref_form_id: id,
+                base_form_id: 0x1,
+                base_type: "DOOR".to_string(),
+                base_edid: "WoodenDoor01".to_string(),
+                model_path: None,
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0],
+                scale: 1.0,
+                bounds: None,
+                light: None,
+                is_actor: false,
+                is_creature: false,
+                actor_models: Vec::new(),
+                xtel: None,
+            });
+        }
+        // §89 feet, facing the upper door: no target.
+        let feet = Vec3::new(upper.x, 0.0, upper.z - 1.91);
+        assert_eq!(
+            resolve_crosshair(&fixture.inputs(), feet, Vec3::new(0.0, 0.0, 1.0)),
+            CrosshairTarget::None
+        );
+        // At the ground door, facing it: named as before.
+        let feet = Vec3::new(lower.x + 1.5, 0.0, lower.z);
+        assert_eq!(
+            resolve_crosshair(&fixture.inputs(), feet, Vec3::new(-1.0, 0.0, 0.0)),
+            CrosshairTarget::Target {
+                name: "Open Wooden Door 01".to_string(),
+                weight: None,
+                cost: None,
+            }
         );
     }
 

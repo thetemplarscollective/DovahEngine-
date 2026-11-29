@@ -315,7 +315,7 @@ pub fn pickup_use(
     touch: Option<Res<TouchInputState>>,
     player: Query<&Transform, With<Player>>,
     pickupables: Option<ResMut<Pickupables>>,
-    doors: Option<Res<doors::Doors>>,
+    door_targeting: doors::DoorTargeting,
     talkable: Option<Res<crate::dialogue::TalkableNpcs>>,
     catalog: Option<Res<ItemCatalog>>,
     mut inventory: ResMut<Inventory>,
@@ -366,10 +366,8 @@ pub fn pickup_use(
     // facing cone, or an unfaced NPC in range + a faced pickup
     // means USE does nothing at all.
     let forward = *player_transform.forward();
-    if let Some(doors) = doors {
-        if doors::nearest_door_in_range(&doors, feet).is_some() {
-            return;
-        }
+    if door_targeting.action_target(feet).is_some() {
+        return;
     }
     if let Some(talkable) = talkable {
         if crate::dialogue::nearest_npc_in_range_facing(&talkable, feet, forward).is_some() {
@@ -467,7 +465,7 @@ pub fn container_use(
     player: Query<&Transform, With<Player>>,
     pickupables: Option<Res<Pickupables>>,
     containers: Option<ResMut<Containers>>,
-    doors: Option<Res<doors::Doors>>,
+    door_targeting: doors::DoorTargeting,
     talkable: Option<Res<crate::dialogue::TalkableNpcs>>,
     catalog: Option<Res<ItemCatalog>>,
     mut inventory: ResMut<Inventory>,
@@ -513,10 +511,8 @@ pub fn container_use(
     // containers. The NPC check is facing-aware (v0.4.14):
     // dialogue_use only spends the press for a FACED npc.
     let forward = *player_transform.forward();
-    if let Some(doors) = doors {
-        if doors::nearest_door_in_range(&doors, feet).is_some() {
-            return;
-        }
+    if door_targeting.action_target(feet).is_some() {
+        return;
     }
     if let Some(talkable) = talkable {
         if crate::dialogue::nearest_npc_in_range_facing(&talkable, feet, forward).is_some() {
@@ -828,6 +824,123 @@ mod tests {
         assert_eq!(inventory.count(0x300), 0);
         let pickupables = app.world().resource::<Pickupables>();
         assert!(pickupables.items.contains_key(&0x600ee));
+    }
+
+    /// U9 (§134 test plan) — suppression parity at the §89
+    /// geometry: the player stands on the Trader's ground floor
+    /// where the UPPER door is inside horizontal range but on
+    /// another floor (unreachable under the floor-aware rule)
+    /// and the ground door is beyond horizontal range. The
+    /// shared action resolver returns None there, so the press
+    /// must NOT be suppressed by the upper door — the pickup in
+    /// range proceeds. (Pre-fix, the eye gate admitted the
+    /// upper door and this press was spent on the wrong floor's
+    /// door instead.)
+    #[test]
+    fn pickup_not_suppressed_by_unreachable_stacked_door() {
+        use bevy::app::{App, Update};
+        use bevy::input::InputPlugin;
+
+        let upper = coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        let lower = coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        // The U2 feet: 1.91 m from the upper door's XZ on the
+        // side away from the ground door (2.87 m from it).
+        let feet = Vec3::new(upper.x, 0.0, upper.z - 1.91);
+        let pickup_pos = feet + Vec3::new(0.5, 0.0, 0.0);
+
+        let mut app = App::new();
+        app.add_plugins(bevy::MinimalPlugins)
+            .add_plugins(InputPlugin)
+            .insert_resource(Pickupables {
+                items: [(
+                    0x600ee,
+                    Pickupable {
+                        base_form_id: 0x300,
+                        position: pickup_pos,
+                        rotation: Quat::IDENTITY,
+                        harvest_name: None,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            })
+            .insert_resource(Inventory::default())
+            .insert_resource(crate::inventory::InventoryOpen(false));
+        let mut catalog = ItemCatalog {
+            built: true,
+            ..Default::default()
+        };
+        catalog.defs.insert(
+            0x300,
+            crate::inventory::ItemDef {
+                base_form_id: 0x300,
+                name: "Basic Tankard 01".to_string(),
+                kind: crate::inventory::ItemKind::Misc,
+                value: 1,
+                weight: 0.5,
+                damage: 0,
+                speed: 1.0,
+                reach: 1.0,
+                is_bow: false,
+                projectile_model: None,
+                projectile_speed: 0.0,
+                projectile_gravity: 0.0,
+                armor_rating: 0.0,
+                slot: None,
+                worn_model: None,
+                description: None,
+                effects: Vec::new(),
+                ground_model: None,
+            },
+        );
+        app.insert_resource(catalog);
+        // Both Trader doors, with base_y set from the plane
+        // point as `DoorRuntime::new` does in production.
+        let mut doors = doors::Doors::default();
+        for (id, point) in [(0x70e68u32, upper), (0x133e9, lower)] {
+            doors.doors.insert(
+                id,
+                doors::DoorRuntime {
+                    ref_form_id: id,
+                    anim: doors::DoorAnim {
+                        open_angle: -0.3,
+                        duration: 0.6,
+                    },
+                    width: 1.37,
+                    plane_point: point,
+                    plane_normal: Vec3::Z,
+                    lateral: Vec3::X,
+                    base_y: point.y,
+                    has_xtel: true,
+                    transition_requested: false,
+                    angle: 0.0,
+                    target_angle: 0.0,
+                },
+            );
+        }
+        app.insert_resource(doors);
+        // The player at eye height above the §89 feet.
+        app.world_mut().spawn((
+            Transform::from_translation(feet + Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0)),
+            Player,
+        ));
+        app.world_mut().spawn((
+            Transform::from_translation(pickup_pos),
+            SceneEntity,
+        ));
+        app.insert_resource(TouchInputState {
+            use_pressed: true,
+            ..Default::default()
+        });
+        app.add_systems(Update, pickup_use);
+        app.update();
+
+        // The press reached the pickup: the upper door did not
+        // suppress it.
+        let inventory = app.world().resource::<Inventory>();
+        assert_eq!(inventory.count(0x300), 1);
+        let pickupables = app.world().resource::<Pickupables>();
+        assert!(!pickupables.items.contains_key(&0x600ee));
     }
 
     /// The FLOR proof: two rabbits and their ring share one

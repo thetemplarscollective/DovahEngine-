@@ -57,6 +57,7 @@
 use crate::scene::Player;
 use crate::touch::TouchInputState;
 use bevy::ecs::prelude::*;
+use bevy::ecs::system::SystemParam;
 use bevy::input::keyboard::KeyCode;
 use bevy::input::ButtonInput;
 use bevy::math::Vec3;
@@ -67,18 +68,17 @@ use std::collections::{HashMap, HashSet};
 /// How close the player must be (feet to door ref, horizontal) to
 /// USE a door.
 pub const USE_RANGE_M: f32 = 2.5;
-/// How far the door ref may sit above or below the player's EYE
-/// (feet + EYE_HEIGHT) for a USE press to target it. Mirrors
-/// `interact.rs`'s USE_HEIGHT_M — the same vertical gate the
-/// pickup/container targeting uses. Without it, stacked doors
-/// (the Riverwood Trader's two load doors are ~1 m apart
-/// horizontally but 3.4 m apart vertically) let a USE press on
-/// one floor target the other floor's door.
-pub const USE_HEIGHT_M: f32 = 2.0;
 /// Lateral slack around the doorway when testing a plane crossing.
 const DOORWAY_MARGIN_M: f32 = 0.3;
-/// Doorway height above the door ref's base, in metres.
-const DOORWAY_HEIGHT_M: f32 = 2.6;
+/// Doorway height above the door ref's base, in metres. Also the
+/// upper end of the door-targeting reachability interval
+/// (`resolve_door_target`): a door whose floor sits more than
+/// this above the player's floor is on another level and cannot
+/// be targeted. One definition for the crossing window and for
+/// targeting (§134 door fix — the eye-based gate it replaces let
+/// a USE press on the Trader's ground floor target the upper
+/// door, 3.43 m up but only 1.73 m above the eye).
+pub(crate) const DOORWAY_HEIGHT_M: f32 = 2.6;
 /// How far BELOW the door ref's base a crossing still counts, in
 /// metres. Matches the M9 proximity edge's vertical tolerance
 /// (DOOR_TRIGGER_HEIGHT_M in lib.rs): a player who reaches a
@@ -89,8 +89,11 @@ const DOORWAY_HEIGHT_M: f32 = 2.6;
 /// the player's feet at base_y - 1.35). False-fire risk (walking
 /// under a doorway) is the same as the proximity edge already
 /// accepts, and the door must still be open enough + the player
-/// must cross the plane within the doorway width.
-const DOORWAY_BELOW_M: f32 = 2.0;
+/// must cross the plane within the doorway width. Also the lower
+/// end of the door-targeting reachability interval
+/// (`resolve_door_target`): a door whose floor sits more than
+/// this below the player's floor cannot be targeted.
+pub(crate) const DOORWAY_BELOW_M: f32 = 2.0;
 /// Fallback open angle (radians) when a door NIF carries no
 /// parseable animation: 90 deg, the walk-through-door swing, with
 /// the negative sign both real door NIFs use.
@@ -397,21 +400,120 @@ pub fn use_door_fires(door: &mut DoorRuntime) -> bool {
     true
 }
 
-/// Nearest door within USE range of the player, or `None`. Pure —
-/// unit-tested. The gate matches the pickup/container USE gate
-/// (`interact.rs::in_use_range`): horizontal distance from the
-/// feet ≤ USE_RANGE_M, vertical distance from the EYE (feet +
-/// EYE_HEIGHT) to the door ref ≤ USE_HEIGHT_M. Candidates are
-/// ranked by 3D distance from the feet — horizontal-only ranking
-/// let a USE press on one floor target a stacked door on the
-/// other floor (the Riverwood Trader's doors are ~1 m apart
-/// horizontally, 3.4 m apart vertically; from the ground floor
-/// the upper door sits 1.73 m above the eye, so it passes the
-/// vertical gate — only the 3D ranking makes the bottom door
-/// win).
-pub fn nearest_door_in_range(doors: &Doors, feet: Vec3) -> Option<u32> {
-    let eye_y = feet.y + crate::player::EYE_HEIGHT;
-    let mut best: Option<(u32, f32)> = None;
+/// The height of the surface the player is standing on, in Bevy
+/// metres: the greatest `FloorGrid` height at the feet that is
+/// ≤ feet + STEP_HEIGHT — the same step-adjusted probe movement
+/// uses (`player.rs`), so a grounded player's floor is their
+/// support even on a slope, and a jump or fall past a doorway
+/// does not change which floor the player belongs to mid-air.
+/// With no grid, or no recorded height at or below the probe
+/// (grid hole, exterior terrain cell), the feet themselves are
+/// the floor. Pure — unit-tested.
+pub fn player_floor_height(grid: Option<&crate::scene::FloorGrid>, feet: Vec3) -> f32 {
+    let Some(grid) = grid else {
+        return feet.y;
+    };
+    let probe = feet.y + crate::player::STEP_HEIGHT;
+    grid.heights_at(feet.x, feet.z)
+        .iter()
+        .copied()
+        .filter(|h| *h <= probe)
+        .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .unwrap_or(feet.y)
+}
+
+/// The height of the surface a door serves, in Bevy metres: the
+/// `FloorGrid` height at the door's position CLOSEST to the
+/// door's authored base height — the ref height selects which of
+/// the stacked surfaces in that cell is this door's floor. With
+/// no grid, or no recorded height in the cell, the authored base
+/// height itself. Pure — unit-tested.
+pub fn door_floor_height(door: &DoorRuntime, grid: Option<&crate::scene::FloorGrid>) -> f32 {
+    let Some(grid) = grid else {
+        return door.base_y;
+    };
+    grid.heights_at(door.plane_point.x, door.plane_point.z)
+        .iter()
+        .copied()
+        .min_by(|a, b| {
+            (a - door.base_y)
+                .abs()
+                .partial_cmp(&(b - door.base_y).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or(door.base_y)
+}
+
+/// How one door's floor relates to the player's floor (§134 door
+/// fix). Doors are floor-anchored objects: targeting compares
+/// FLOORS, not the eye — the eye rule it replaces admitted the
+/// Riverwood Trader's upper door from the ground floor (3.43 m
+/// above the feet is only 1.73 m above the eye).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DoorFloorRelation {
+    /// Height of the surface the player is standing on.
+    pub player_floor_y: f32,
+    /// Height of the surface the door serves.
+    pub door_floor_y: f32,
+    /// `player_floor_y - door_floor_y` (signed).
+    pub signed_delta: f32,
+    /// `signed_delta.abs()`.
+    pub floor_delta: f32,
+    /// The door is on a reachable level: the signed delta lies
+    /// in the doorway's own crossing window,
+    /// `[-DOORWAY_BELOW_M, +DOORWAY_HEIGHT_M]`.
+    pub reachable: bool,
+    /// The two surfaces are within one walkable step
+    /// (STEP_HEIGHT) — the same level for targeting purposes.
+    pub same_floor: bool,
+}
+
+/// The floor relation between the player at `feet` and one door.
+/// Pure — unit-tested.
+pub fn door_floor_relation(
+    door: &DoorRuntime,
+    grid: Option<&crate::scene::FloorGrid>,
+    feet: Vec3,
+) -> DoorFloorRelation {
+    let player_floor_y = player_floor_height(grid, feet);
+    let door_floor_y = door_floor_height(door, grid);
+    let signed_delta = player_floor_y - door_floor_y;
+    let floor_delta = signed_delta.abs();
+    DoorFloorRelation {
+        player_floor_y,
+        door_floor_y,
+        signed_delta,
+        floor_delta,
+        reachable: (-DOORWAY_BELOW_M..=DOORWAY_HEIGHT_M).contains(&signed_delta),
+        same_floor: floor_delta <= crate::player::STEP_HEIGHT,
+    }
+}
+
+/// THE shared door resolver (§134 door fix): the one
+/// candidate-filtering/ranking implementation behind both the
+/// USE action (`nearest_door_in_range`) and the crosshair
+/// (`nearest_door_in_range_facing`) — §94 point 4. `forward:
+/// None` is action mode (no facing test); `forward: Some(v)` is
+/// crosshair mode (the facing cone is required). Gates, in
+/// order: horizontal distance from the feet ≤ USE_RANGE_M;
+/// floor reachability (`door_floor_relation` — replaces the old
+/// eye gate for doors; the eye rule stays in
+/// `interact.rs::in_use_range`, where pickups/containers/NPCs
+/// belong); the facing test in crosshair mode only. Ranking is
+/// lexicographic and deterministic: same-floor tier first
+/// (|Δ| ≤ STEP_HEIGHT), then smaller |Δ|, then smaller 3D
+/// distance from the feet (the pre-fix ranking metric), then
+/// smaller ref form ID (the pre-fix code resolved exact ties by
+/// HashMap iteration order). Pure — unit-tested.
+pub fn resolve_door_target(
+    doors: &Doors,
+    grid: Option<&crate::scene::FloorGrid>,
+    feet: Vec3,
+    forward: Option<Vec3>,
+) -> Option<u32> {
+    // (ref, same-floor tier, |Δ|, 3D distance) — compared
+    // lexicographically; the ref ID breaks exact ties.
+    let mut best: Option<(u32, bool, f32, f32)> = None;
     for (ref_form_id, door) in &doors.doors {
         let dx = feet.x - door.plane_point.x;
         let dz = feet.z - door.plane_point.z;
@@ -419,32 +521,104 @@ pub fn nearest_door_in_range(doors: &Doors, feet: Vec3) -> Option<u32> {
         if horizontal > USE_RANGE_M {
             continue;
         }
-        let vertical = (eye_y - door.plane_point.y).abs();
-        if vertical > USE_HEIGHT_M {
+        let relation = door_floor_relation(door, grid, feet);
+        if !relation.reachable {
             continue;
         }
+        if let Some(forward) = forward {
+            if !crate::dialogue::is_facing_target(feet, forward, door.plane_point) {
+                continue;
+            }
+        }
         let dy = feet.y - door.plane_point.y;
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        let dist3d = (dx * dx + dy * dy + dz * dz).sqrt();
+        let candidate = (*ref_form_id, relation.same_floor, relation.floor_delta, dist3d);
+        // Lexicographic: same-floor tier, then |Δ|, then 3D
+        // distance, then ref ID.
         let better = match best {
             None => true,
-            Some((_, d)) => dist < d,
+            Some((best_id, best_same, best_delta, best_dist)) => {
+                if candidate.1 != best_same {
+                    candidate.1
+                } else if candidate.2 != best_delta {
+                    candidate.2 < best_delta
+                } else if candidate.3 != best_dist {
+                    candidate.3 < best_dist
+                } else {
+                    candidate.0 < best_id
+                }
+            }
         };
         if better {
-            best = Some((*ref_form_id, dist));
+            best = Some(candidate);
         }
     }
-    best.map(|(id, _)| id)
+    best.map(|(id, _, _, _)| id)
+}
+
+/// Action-mode wrapper over `resolve_door_target` (no facing
+/// test): what a USE press targets. `door_use` and the
+/// pickup/container suppression checks all call this, so a press
+/// is spent by exactly the door the suppression checks see.
+pub fn nearest_door_in_range(
+    doors: &Doors,
+    grid: Option<&crate::scene::FloorGrid>,
+    feet: Vec3,
+) -> Option<u32> {
+    resolve_door_target(doors, grid, feet, None)
+}
+
+/// Crosshair-mode wrapper over `resolve_door_target` (facing
+/// required): the door the crosshair names — the same gates and
+/// ranking as the action, so the name matches the press (§94
+/// point 4). Moved here from `ruffle.rs`, whose horizontal-only
+/// duplicate is deleted.
+pub fn nearest_door_in_range_facing(
+    doors: &Doors,
+    grid: Option<&crate::scene::FloorGrid>,
+    feet: Vec3,
+    forward: Vec3,
+) -> Option<u32> {
+    resolve_door_target(doors, grid, feet, Some(forward))
+}
+
+/// The door-targeting inputs bundled as one `SystemParam`: the
+/// pickup/container USE systems sit at Bevy's 16-parameter cap,
+/// so the floor grid cannot arrive as a new parameter there.
+/// Both accessors go through the shared resolver, so suppression
+/// checks and the crosshair can never drift from `door_use`.
+#[derive(SystemParam)]
+pub struct DoorTargeting<'w> {
+    doors: Option<Res<'w, Doors>>,
+    floor_grid: Option<Res<'w, crate::scene::FloorGrid>>,
+}
+
+impl DoorTargeting<'_> {
+    /// The door a USE press at `feet` would target, if any.
+    pub fn action_target(&self, feet: Vec3) -> Option<u32> {
+        self.doors.as_deref().and_then(|doors| {
+            nearest_door_in_range(doors, self.floor_grid.as_deref(), feet)
+        })
+    }
+
+    /// The door the crosshair at `feet` facing `forward` names,
+    /// if any.
+    pub fn facing_target(&self, feet: Vec3, forward: Vec3) -> Option<u32> {
+        self.doors.as_deref().and_then(|doors| {
+            nearest_door_in_range_facing(doors, self.floor_grid.as_deref(), feet, forward)
+        })
+    }
 }
 
 /// The USE-target geometry for one door (Order 8): horizontal
 /// distance from the feet, vertical distance from the EYE (feet
-/// + EYE_HEIGHT — the targeting gate measures from the eye) and
-/// from the FEET, and the 3D distance from the feet (the
-/// ranking metric). The two verticals differ by exactly
-/// EYE_HEIGHT when the door is below the eye; both are logged
-/// because the order asked for feet-to-door and the gate uses
-/// the eye. Pure — unit-tested with the Trader's real stacked
-/// trigger positions.
+/// + EYE_HEIGHT) and from the FEET, and the 3D distance from
+/// the feet. The two verticals differ by exactly EYE_HEIGHT
+/// when the door is below the eye. Both are logged because the
+/// order asked for feet-to-door and the pre-§134 gate used the
+/// eye; the floor-aware gate's own quantities are logged
+/// alongside (see `door_use`). Pure — unit-tested with the
+/// Trader's real stacked trigger positions.
 pub fn door_target_distances(feet: Vec3, plane_point: Vec3) -> (f32, f32, f32, f32) {
     let dx = feet.x - plane_point.x;
     let dz = feet.z - plane_point.z;
@@ -470,6 +644,7 @@ pub(crate) fn door_use(
     touch: Option<Res<TouchInputState>>,
     player: Query<&Transform, With<Player>>,
     mut doors: Option<ResMut<Doors>>,
+    floor_grid: Option<Res<crate::scene::FloorGrid>>,
     mut memory: ResMut<DoorMemory>,
     inventory_open: Option<Res<crate::inventory::InventoryOpen>>,
     dialogue_open: Option<Res<crate::dialogue::DialogueOpen>>,
@@ -500,10 +675,11 @@ pub(crate) fn door_use(
         player_transform.translation.y - crate::player::EYE_HEIGHT,
         player_transform.translation.z,
     );
-    let Some(ref_form_id) = nearest_door_in_range(doors, feet) else {
+    let grid = floor_grid.as_deref();
+    let Some(ref_form_id) = nearest_door_in_range(doors, grid, feet) else {
         return;
     };
-    let Some(door) = doors.doors.get_mut(&ref_form_id) else {
+    let Some(door_ref) = doors.doors.get(&ref_form_id) else {
         return;
     };
     // Order 8: log the press-time targeting geometry — the ref,
@@ -511,12 +687,20 @@ pub(crate) fn door_use(
     // distance. This is the evidence that settles which door a
     // USE press targeted (the Trader's stacked doors are ~1 m
     // apart horizontally, 3.4 m vertically). The `press: use`
-    // line below is unchanged.
+    // line below is unchanged. §134: the floor terms are
+    // APPENDED (support height, door floor height, and their
+    // delta — the quantities the floor-aware resolver gates on),
+    // so the existing fields keep their order and wording.
     let (horizontal, vertical_eye, vertical_feet, dist3d) =
-        door_target_distances(feet, door.plane_point);
+        door_target_distances(feet, door_ref.plane_point);
+    let relation = door_floor_relation(door_ref, grid, feet);
     crate::startup_log::log(&format!(
-        "use door: target ref {ref_form_id:#010x} horizontal {horizontal:.2} m, vertical (eye) {vertical_eye:.2} m, vertical (feet) {vertical_feet:.2} m, 3D {dist3d:.2} m"
+        "use door: target ref {ref_form_id:#010x} horizontal {horizontal:.2} m, vertical (eye) {vertical_eye:.2} m, vertical (feet) {vertical_feet:.2} m, 3D {dist3d:.2} m, floor delta {:.2} m (support {:.2} m, door floor {:.2} m)",
+        relation.floor_delta, relation.player_floor_y, relation.door_floor_y
     ));
+    let Some(door) = doors.doors.get_mut(&ref_form_id) else {
+        return;
+    };
     // Skyrim rule (Dylan 2026-11-20): USE on a load door
     // transitions — the player never walks through it. The USE
     // press requests the transition; `door_transition` fires it
@@ -910,74 +1094,94 @@ mod tests {
         let mut near = test_door();
         near.ref_form_id = 0x1;
         near.plane_point = Vec3::new(1.0, 0.0, 0.0);
+        near.base_y = 0.0;
         let mut far = test_door();
         far.ref_form_id = 0x2;
         far.plane_point = Vec3::new(2.0, 0.0, 0.0);
+        far.base_y = 0.0;
         let mut out = test_door();
         out.ref_form_id = 0x3;
         out.plane_point = Vec3::new(10.0, 0.0, 0.0);
+        out.base_y = 0.0;
         doors.doors.insert(0x1, near);
         doors.doors.insert(0x2, far);
         doors.doors.insert(0x3, out);
-        assert_eq!(nearest_door_in_range(&doors, Vec3::ZERO), Some(0x1));
+        assert_eq!(nearest_door_in_range(&doors, None, Vec3::ZERO), Some(0x1));
         assert_eq!(
-            nearest_door_in_range(&doors, Vec3::new(20.0, 0.0, 0.0)),
+            nearest_door_in_range(&doors, None, Vec3::new(20.0, 0.0, 0.0)),
             None
         );
     }
 
-    #[test]
-    fn nearest_door_stacked_trader_doors_each_floor_wins_its_own() {
-        // The Riverwood Trader's two load doors, real trigger
-        // positions from Skyrim.esm (probe 2026-11-20): ~1 m
-        // apart horizontally, 3.4 m apart vertically.
-        // Horizontal-only ranking let a USE press on one floor
-        // target the other floor's door (Dylan 2026-11-20: the
-        // bottom door put him upstairs).
+    /// The Riverwood Trader's two load doors, real trigger
+    /// positions from Skyrim.esm (probe 2026-11-20): ~1 m apart
+    /// horizontally, 3.43 m apart vertically. `base_y` is set
+    /// from the plane point, exactly as `DoorRuntime::new` sets
+    /// it from the ref transform in production.
+    fn trader_doors() -> Doors {
         let mut doors = Doors::default();
         let mut upper = test_door();
         upper.ref_form_id = 0x70e68;
         upper.plane_point =
             crate::coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        upper.base_y = upper.plane_point.y;
         let mut lower = test_door();
         lower.ref_form_id = 0x133e9;
         lower.plane_point =
             crate::coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        lower.base_y = lower.plane_point.y;
         doors.doors.insert(0x70e68, upper);
         doors.doors.insert(0x133e9, lower);
-        // Ground floor, standing at the bottom door: the bottom
-        // door wins. The upper door is 1.73 m above the eye, so
-        // it passes the vertical gate — the 3D ranking is what
-        // decides it.
-        let ground_feet =
-            crate::coords::to_bevy_position([-191.3, -516.9, -0.0]);
+        doors
+    }
+
+    fn trader_upper_point() -> Vec3 {
+        crate::coords::to_bevy_position([-191.4, -449.7, 240.0])
+    }
+
+    fn trader_lower_point() -> Vec3 {
+        crate::coords::to_bevy_position([-191.3, -516.9, -0.0])
+    }
+
+    #[test]
+    fn nearest_door_stacked_trader_doors_each_floor_wins_its_own() {
+        // U3 + U4 (§134 test plan): at either Trader door, that
+        // floor's door wins. Horizontal-only ranking let a USE
+        // press on one floor target the other floor's door
+        // (Dylan 2026-11-20: the bottom door put him upstairs);
+        // the eye gate + 3D ranking (95aa155) fixed the
+        // at-the-door cases but not §89's — the floor gate now
+        // hard-rejects the other floor's door in both directions
+        // (Δ = ∓3.43 m, outside [-2.0, +2.6]).
+        let doors = trader_doors();
+        // Ground floor, standing at the bottom door (U3).
         assert_eq!(
-            nearest_door_in_range(&doors, ground_feet),
+            nearest_door_in_range(&doors, None, trader_lower_point()),
             Some(0x133e9)
         );
-        // Upper floor, standing at the upper door: the upper
-        // door wins. The bottom door is 5.13 m below the eye,
-        // so the vertical gate excludes it outright.
-        let upper_feet =
-            crate::coords::to_bevy_position([-191.4, -449.7, 240.0]);
+        // Upper floor, standing at the upper door (U4).
         assert_eq!(
-            nearest_door_in_range(&doors, upper_feet),
+            nearest_door_in_range(&doors, None, trader_upper_point()),
             Some(0x70e68)
         );
     }
 
     #[test]
-    fn nearest_door_five_metres_below_the_eye_is_out_of_range() {
+    fn door_well_above_the_players_floor_is_unreachable() {
+        // The pre-fix form of this test measured the EYE gate
+        // (feet 3.3 m above the door = eye 5.0 m above it). The
+        // eye gate is deleted for doors; the floor rule reaches
+        // the same verdict by its own mechanism: with no grid
+        // the feet are the player's floor, so Δ = +3.3 m exceeds
+        // the +2.6 m reachability bound.
         let mut doors = Doors::default();
         let mut below = test_door();
         below.ref_form_id = 0x1;
         below.plane_point = Vec3::new(0.0, 0.0, 0.0);
+        below.base_y = 0.0;
         doors.doors.insert(0x1, below);
-        // Feet 3.3 m above the door: the eye is 5.0 m above it.
-        // Horizontal distance is 0, but the vertical gate
-        // excludes it.
         assert_eq!(
-            nearest_door_in_range(&doors, Vec3::new(0.0, 3.3, 0.0)),
+            nearest_door_in_range(&doors, None, Vec3::new(0.0, 3.3, 0.0)),
             None
         );
     }
@@ -988,14 +1192,236 @@ mod tests {
         let mut only = test_door();
         only.ref_form_id = 0x1;
         only.plane_point = Vec3::new(1.0, 0.0, 0.0);
+        only.base_y = 0.0;
         doors.doors.insert(0x1, only);
         // In range: picked, as before.
-        assert_eq!(nearest_door_in_range(&doors, Vec3::ZERO), Some(0x1));
+        assert_eq!(nearest_door_in_range(&doors, None, Vec3::ZERO), Some(0x1));
         // Beyond horizontal range: none, as before.
         assert_eq!(
-            nearest_door_in_range(&doors, Vec3::new(20.0, 0.0, 0.0)),
+            nearest_door_in_range(&doors, None, Vec3::new(20.0, 0.0, 0.0)),
             None
         );
+    }
+
+    #[test]
+    fn s89_regression_ground_door_in_range_wins() {
+        // U1 (§134 test plan): the §89 phone geometry — feet on
+        // the ground floor at the upper door's logged distances
+        // (horizontal 1.91 m, feet-vertical 3.43 m, 3D 3.92 m),
+        // with the ground door also inside horizontal range
+        // (2.14 m). The pre-fix resolver returned the UPPER door
+        // here (USE #9, §89). The upper door's floor relation
+        // must be unreachable (Δ = -3.43 < -2.0) and the press
+        // must land on the ground door.
+        let doors = trader_doors();
+        let upper = trader_upper_point();
+        let feet = Vec3::new(upper.x + 1.91, 0.0, upper.z);
+        let upper_door = doors.get(0x70e68).unwrap();
+        let relation = door_floor_relation(upper_door, None, feet);
+        assert!(!relation.reachable, "relation {relation:?}");
+        assert!((relation.signed_delta - (-3.43)).abs() < 0.01);
+        assert_eq!(
+            nearest_door_in_range(&doors, None, feet),
+            Some(0x133e9)
+        );
+    }
+
+    #[test]
+    fn s89_regression_ground_door_out_of_range_is_none() {
+        // U2 (§134 test plan): the same §89 feet with the ground
+        // door beyond horizontal range (2.87 m). The correct
+        // answer is NO door — never the upper door, which is
+        // what the pre-fix code returned by construction.
+        let doors = trader_doors();
+        let upper = trader_upper_point();
+        // 1.91 m from the upper door's XZ (the §89 horizontal),
+        // on the side away from the ground door.
+        let feet = Vec3::new(upper.x, 0.0, upper.z - 1.91);
+        assert_eq!(nearest_door_in_range(&doors, None, feet), None);
+        // And the facing (crosshair) mode agrees.
+        let forward = Vec3::new(0.0, 0.0, 1.0);
+        assert_eq!(
+            nearest_door_in_range_facing(&doors, None, feet, forward),
+            None
+        );
+    }
+
+    #[test]
+    fn upper_floor_player_gets_the_upper_door() {
+        // U5 (§134 test plan): feet on the upper floor within
+        // horizontal range of both doors' XZs. The upper door
+        // wins; the ground door's relation is unreachable
+        // (Δ = +3.43 > +2.6) — the symmetric arm of §89.
+        let doors = trader_doors();
+        let upper = trader_upper_point();
+        let feet = Vec3::new(upper.x + 1.0, upper.y, upper.z);
+        let lower_door = doors.get(0x133e9).unwrap();
+        let relation = door_floor_relation(lower_door, None, feet);
+        assert!(!relation.reachable, "relation {relation:?}");
+        assert!((relation.signed_delta - 3.43).abs() < 0.01);
+        assert_eq!(
+            nearest_door_in_range(&doors, None, feet),
+            Some(0x70e68)
+        );
+    }
+
+    #[test]
+    fn porch_and_reachability_boundaries() {
+        // U7 (§134 test plan): a single door, no grid (the feet
+        // are the player's floor). The inn porch approach —
+        // support 1.35 m below the door floor — is inside the
+        // reachability interval and selected. The interval
+        // endpoints are the doorway constants themselves:
+        // exactly -2.0 / +2.6 reachable, 0.01 beyond not.
+        let mut doors = Doors::default();
+        let mut only = test_door();
+        only.ref_form_id = 0x1;
+        only.plane_point = Vec3::new(1.0, 0.0, 0.0);
+        only.base_y = 0.0;
+        doors.doors.insert(0x1, only);
+        let at = |y: f32| nearest_door_in_range(&doors, None, Vec3::new(0.0, y, 0.0));
+        assert_eq!(at(-1.35), Some(0x1), "porch approach");
+        assert_eq!(at(-2.0), Some(0x1), "lower endpoint inclusive");
+        assert_eq!(at(-2.01), None, "below the interval");
+        assert_eq!(at(2.6), Some(0x1), "upper endpoint inclusive");
+        assert_eq!(at(2.61), None, "above the interval");
+    }
+
+    #[test]
+    fn facing_mode_parity_and_facing_away() {
+        // U8, doors half (§134 test plan): action and facing
+        // modes return the same ref when the player faces the
+        // correct-floor door; facing away, the facing mode
+        // returns None while the action mode still returns the
+        // door (P12/P13 — the modes may differ ONLY by the
+        // facing test).
+        let doors = trader_doors();
+        let lower = trader_lower_point();
+        // 1.5 m from the ground door, on the ground floor.
+        let feet = Vec3::new(lower.x + 1.5, 0.0, lower.z);
+        let toward = Vec3::new(-1.0, 0.0, 0.0);
+        let away = Vec3::new(1.0, 0.0, 0.0);
+        assert_eq!(nearest_door_in_range(&doors, None, feet), Some(0x133e9));
+        assert_eq!(
+            nearest_door_in_range_facing(&doors, None, feet, toward),
+            Some(0x133e9)
+        );
+        assert_eq!(nearest_door_in_range_facing(&doors, None, feet, away), None);
+        assert_eq!(nearest_door_in_range(&doors, None, feet), Some(0x133e9));
+    }
+
+    /// A FloorGrid with two flat stacked surfaces 3.43 m apart
+    /// (y = 0 and y = 3.43) over a 4x4 m footprint at the origin.
+    fn stacked_floor_grid() -> crate::scene::FloorGrid {
+        let bounds = crate::scene::RoomBounds {
+            min: Vec3::new(-5.0, -5.0, -5.0),
+            max: Vec3::new(5.0, 10.0, 5.0),
+            floor_y: 0.0,
+        };
+        let mut grid = crate::scene::FloorGrid::new(&bounds);
+        for y in [0.0, 3.43] {
+            // Two up-facing triangles per level (winding chosen
+            // so the normals point +Y).
+            grid.add_triangle(
+                Vec3::new(-2.0, y, -2.0),
+                Vec3::new(-2.0, y, 2.0),
+                Vec3::new(2.0, y, 2.0),
+            );
+            grid.add_triangle(
+                Vec3::new(-2.0, y, -2.0),
+                Vec3::new(2.0, y, 2.0),
+                Vec3::new(2.0, y, -2.0),
+            );
+        }
+        grid.finish();
+        grid
+    }
+
+    #[test]
+    fn grid_derived_stacked_floors() {
+        // U10 (§134 test plan): floors come from the grid, not
+        // raw feet Y. Feet perturbed ±0.2 m (step/slope noise)
+        // still read their own surface; each door's floor is the
+        // stacked surface nearest its authored base height, even
+        // in a shared cell; empty cells fall back to feet/base.
+        let grid = stacked_floor_grid();
+        let g = Some(&grid);
+        // Player floor: lower surface, robust to perturbation.
+        assert!((player_floor_height(g, Vec3::new(0.0, 0.0, 0.0)) - 0.0).abs() < 1e-4);
+        assert!((player_floor_height(g, Vec3::new(0.0, 0.2, 0.0)) - 0.0).abs() < 1e-4);
+        assert!((player_floor_height(g, Vec3::new(0.0, -0.2, 0.0)) - 0.0).abs() < 1e-4);
+        // Player floor: upper surface, robust to perturbation.
+        assert!((player_floor_height(g, Vec3::new(0.0, 3.43, 0.0)) - 3.43).abs() < 1e-4);
+        assert!((player_floor_height(g, Vec3::new(0.0, 3.63, 0.0)) - 3.43).abs() < 1e-4);
+        assert!((player_floor_height(g, Vec3::new(0.0, 3.23, 0.0)) - 3.43).abs() < 1e-4);
+        // Door floors in the same cell: base_y selects the level.
+        let mut lower = test_door();
+        lower.plane_point = Vec3::new(0.5, 0.0, 0.0);
+        lower.base_y = 0.0;
+        let mut upper = test_door();
+        upper.plane_point = Vec3::new(0.5, 3.43, 0.0);
+        upper.base_y = 3.43;
+        assert!((door_floor_height(&lower, g) - 0.0).abs() < 1e-4);
+        assert!((door_floor_height(&upper, g) - 3.43).abs() < 1e-4);
+        // Empty-cell fallbacks (outside the 4x4 footprint):
+        // player floor = feet Y, door floor = authored base.
+        assert_eq!(player_floor_height(g, Vec3::new(4.0, 1.25, 4.0)), 1.25);
+        let mut stray = test_door();
+        stray.plane_point = Vec3::new(4.0, 2.5, 4.0);
+        stray.base_y = 2.5;
+        assert_eq!(door_floor_height(&stray, g), 2.5);
+        // No-grid fallbacks.
+        assert_eq!(player_floor_height(None, Vec3::new(0.0, 1.25, 0.0)), 1.25);
+        assert_eq!(door_floor_height(&stray, None), 2.5);
+    }
+
+    #[test]
+    fn airborne_feet_keep_the_ground_floor_identity() {
+        // U11 (§134 test plan): feet at a jump apex (1.2 m above
+        // the ground surface, grid present) still belong to the
+        // ground floor — the step-adjusted probe reads the
+        // support, not the raw feet Y — and the stacked upper
+        // door stays unreachable.
+        let grid = stacked_floor_grid();
+        let feet = Vec3::new(0.0, 1.2, 0.0);
+        assert!((player_floor_height(Some(&grid), feet) - 0.0).abs() < 1e-4);
+        let mut doors = Doors::default();
+        let mut lower = test_door();
+        lower.ref_form_id = 0x1;
+        lower.plane_point = Vec3::new(0.5, 0.0, 0.0);
+        lower.base_y = 0.0;
+        let mut upper = test_door();
+        upper.ref_form_id = 0x2;
+        upper.plane_point = Vec3::new(0.5, 3.43, 0.0);
+        upper.base_y = 3.43;
+        doors.doors.insert(0x1, lower);
+        doors.doors.insert(0x2, upper);
+        assert_eq!(
+            nearest_door_in_range(&doors, Some(&grid), feet),
+            Some(0x1)
+        );
+    }
+
+    #[test]
+    fn identical_geometry_tie_breaks_on_ref_id() {
+        // U12 (§134 test plan): two doors at identical geometry
+        // tie on every ranking term; the lower ref ID wins,
+        // deterministically, across repeated calls (the pre-fix
+        // code resolved ties by HashMap iteration order).
+        let mut doors = Doors::default();
+        for id in [0x200u32, 0x100] {
+            let mut door = test_door();
+            door.ref_form_id = id;
+            door.plane_point = Vec3::new(1.0, 0.0, 0.0);
+            door.base_y = 0.0;
+            doors.doors.insert(id, door);
+        }
+        for _ in 0..3 {
+            assert_eq!(
+                nearest_door_in_range(&doors, None, Vec3::ZERO),
+                Some(0x100)
+            );
+        }
     }
 
     #[test]
