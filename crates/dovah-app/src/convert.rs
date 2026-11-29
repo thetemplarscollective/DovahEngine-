@@ -1092,6 +1092,7 @@ mod tests {
             uv_offset: [0.0, 0.0],
             uv_scale: [1.0, 1.0],
             uv_offset_anim: None,
+            emissive_color_anim: None,
             bounding_sphere: None,
             skinned: false,
             parent_node: String::new(),

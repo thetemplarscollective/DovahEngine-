@@ -78,6 +78,12 @@ impl Plugin for ScreenshotPlugin {
                 Update,
                 crate::uvanim::animate_uv_scroll.run_if(in_state(crate::AppState::InGame)),
             )
+            // Emissive flicker (emissive_anim.rs): same split.
+            .add_systems(
+                Update,
+                crate::emissive_anim::animate_emissive_color
+                    .run_if(in_state(crate::AppState::InGame)),
+            )
             // Sawmill blade (sawmill.rs): same split.
             .add_systems(
                 Update,

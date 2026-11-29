@@ -184,6 +184,11 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(
                 Update,
+                crate::emissive_anim::animate_emissive_color
+                    .run_if(in_state(crate::AppState::InGame)),
+            )
+            .add_systems(
+                Update,
                 crate::sawmill::animate_sawmill_blade.run_if(in_state(crate::AppState::InGame)),
             );
     }

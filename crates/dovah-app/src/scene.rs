@@ -633,6 +633,12 @@ struct CachedSubmesh {
     /// `UvScroll` component per placement. `None` for meshes
     /// whose shader carries no VOffset controller.
     uv_offset_anim: Option<dovah_nif::UvOffsetAnim>,
+    /// Emissive-color animation (§135): the shader color
+    /// controller's emissive flicker (candle fixtures), from
+    /// which the scene build derives the `EmissiveAnim`
+    /// component per placement. `None` for meshes whose
+    /// shader carries no emissive-color controller.
+    emissive_color_anim: Option<dovah_nif::EmissiveColorAnim>,
     uv_offset: [f32; 2],
     uv_scale: [f32; 2],
     /// Local-space vertex positions for floor-grid
@@ -723,6 +729,12 @@ struct MaterialCacheKey {
     palette_color: bool,
     palette_alpha: bool,
     uv_anim_bits: u64,
+    // §135: the emissive-color animation hash (0 when the
+    // shape carries none). An animated material's emissive
+    // is rewritten per frame, so it must never collide with
+    // a static material that merely shares its textures and
+    // static emissive.
+    emissive_anim_bits: u64,
 }
 
 /// P2: is this a texture path worth resolving? Any path
@@ -832,6 +844,7 @@ fn material_cache_key(
     shader_material: &Option<dovah_nif::ShaderMaterial>,
     effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
     uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
+    emissive_color_anim: &Option<dovah_nif::EmissiveColorAnim>,
 ) -> (MaterialCacheKey, f32, f32, [f32; 3]) {
     // M1b: per-material roughness + reflectance + specular
     // tint from the NIF's gloss/specular (was a flat 0.9 /
@@ -888,6 +901,11 @@ fn material_cache_key(
         palette_color,
         palette_alpha,
         uv_anim_bits: uv_offset_anim
+            .as_ref()
+            .map_or(0, |a| a.cache_bits()),
+        // §135: the emissive-animation hash (0 when the shape
+        // carries no flicker).
+        emissive_anim_bits: emissive_color_anim
             .as_ref()
             .map_or(0, |a| a.cache_bits()),
     };
@@ -1697,6 +1715,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         shader_material: &Option<dovah_nif::ShaderMaterial>,
         effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
         uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
+        emissive_color_anim: &Option<dovah_nif::EmissiveColorAnim>,
         uv_offset: [f32; 2],
         uv_scale: [f32; 2],
     ) -> Option<Handle<StandardMaterial>> {
@@ -1734,6 +1753,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             shader_material,
             effect_shader,
             uv_offset_anim,
+            emissive_color_anim,
         );
         if let Some(entry) = self.progress.material_cache.get(&key) {
             return Some(entry.clone());
@@ -1753,6 +1773,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 shader_material,
                 effect_shader,
                 uv_offset_anim,
+                emissive_color_anim,
                 uv_offset,
                 uv_scale,
             ));
@@ -2126,6 +2147,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         shader_material: &Option<dovah_nif::ShaderMaterial>,
         effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
         uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
+        emissive_color_anim: &Option<dovah_nif::EmissiveColorAnim>,
         uv_offset: [f32; 2],
         uv_scale: [f32; 2],
     ) -> Handle<StandardMaterial> {
@@ -2161,6 +2183,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             shader_material,
             effect_shader,
             uv_offset_anim,
+            emissive_color_anim,
         );
         if let Some(entry) = self.progress.material_cache.get(&key) {
             return entry.clone();
@@ -2481,6 +2504,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     &sub.shader_material,
                     &sub.effect_shader,
                     &sub.uv_offset_anim,
+                    &sub.emissive_color_anim,
                     sub.uv_offset,
                     sub.uv_scale,
                 )
@@ -2644,6 +2668,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         entry.uv_scale,
                     )
                 });
+                // §135: emissive flicker — the cached animation
+                // plus this placement's material handle.
+                let flicker = entry.emissive_color_anim.as_ref().map(|a| {
+                    crate::emissive_anim::emissive_anim_spawn(entry.material.clone(), a)
+                });
                 // Bevy 0.20 has no Bundle impl for Option<T>, so
                 // panels spawn through the two-armed form; the
                 // mill wheel is inserted after the spawn.
@@ -2673,6 +2702,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 }
                 if let Some(scroll) = scroll {
                     entity.insert(scroll);
+                }
+                if let Some(flicker) = flicker {
+                    entity.insert(flicker);
                 }
                 // Melee: every part of an actor carries the
                 // actor's ref, so the death system can find the
@@ -2888,6 +2920,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             &sub.shader_material,
                             &sub.effect_shader,
                             &sub.uv_offset_anim,
+                            &sub.emissive_color_anim,
                             sub.uv_offset,
                             sub.uv_scale,
                         ) {
@@ -2910,6 +2943,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     &sub.shader_material,
                                     &sub.effect_shader,
                                     &sub.uv_offset_anim,
+                                    &sub.emissive_color_anim,
                                     sub.uv_offset,
                                     sub.uv_scale,
                                 )
@@ -2942,7 +2976,13 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             // static mesh (the flame Plane03
                             // sheet is opaque and would
                             // otherwise merge).
-                            || sub.uv_offset_anim.is_some();
+                            || sub.uv_offset_anim.is_some()
+                            // §135: an emissive-flickered sub-mesh
+                            // is animated too — its material's
+                            // emissive changes per frame, driven
+                            // by a component merged placements
+                            // never carry.
+                            || sub.emissive_color_anim.is_some();
                         let mergeable = crate::merge::mergeable(
                             sub.alpha_blend,
                             has_vertex_colors,
@@ -2976,6 +3016,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             spin_local,
                             blade_local: blade_local.clone(),
                             uv_offset_anim: sub.uv_offset_anim.clone(),
+                            emissive_color_anim: sub.emissive_color_anim.clone(),
                             uv_offset: sub.uv_offset,
                             uv_scale: sub.uv_scale,
                             positions: Arc::new(positions),
@@ -2985,6 +3026,17 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             tangents: Arc::new(tangents),
                             mergeable,
                         });
+                        // §135 acceptance log check: the
+                        // flicker track is reported at build
+                        // (once per NIF build — the entries
+                        // are cached afterwards).
+                        if let Some(anim) = &sub.emissive_color_anim {
+                            crate::startup_log::log(&format!(
+                                "material: emissive-color animation on {nif_path} ({} keys, {:.4}s cycle)",
+                                anim.keys.len(),
+                                anim.duration
+                            ));
+                        }
                         // Rendering round 3: a mergeable
                         // placement accumulates into the merge
                         // set instead of spawning an entity —
@@ -3035,6 +3087,16 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                 sub.uv_scale,
                             )
                         });
+                        // §135: emissive flicker — the candle
+                        // fixtures' color-controller animation.
+                        // The component carries the material
+                        // handle (cloned: the spawn below moves
+                        // the original into MeshMaterial3d) so
+                        // the animation system can write its
+                        // emissive.
+                        let flicker = sub.emissive_color_anim.as_ref().map(|a| {
+                            crate::emissive_anim::emissive_anim_spawn(material.clone(), a)
+                        });
                         let t_spawn = Instant::now();
                         let mut entity = if let Some(panel) = panel {
                             self.commands.spawn((
@@ -3061,6 +3123,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         }
                         if let Some(scroll) = scroll {
                             entity.insert(scroll);
+                        }
+                        if let Some(flicker) = flicker {
+                            entity.insert(flicker);
                         }
                         // Melee: every part of an actor
                         // carries the actor's ref, so the
@@ -5891,6 +5956,7 @@ mod tests {
             spin_local: None,
             blade_local: None,
             uv_offset_anim: None,
+            emissive_color_anim: None,
             uv_offset: [0.0, 0.0],
             uv_scale: [1.0, 1.0],
             positions: Arc::new(vec![]),
@@ -6182,6 +6248,7 @@ mod tests {
                 &None,
                 effect,
                 anim,
+                &None,
             )
             .0
         };
@@ -6726,6 +6793,7 @@ mod tests {
             palette_color: false,
             palette_alpha: false,
             uv_anim_bits: 0,
+            emissive_anim_bits: 0,
         };
         let normal_in_diffuse: MaterialCacheKey = MaterialCacheKey {
             diffuse: Some("Stone\\StoneFloor01_n.dds".to_string()),
@@ -6744,6 +6812,7 @@ mod tests {
             palette_color: false,
             palette_alpha: false,
             uv_anim_bits: 0,
+            emissive_anim_bits: 0,
         };
         assert_ne!(normal_in_normal, normal_in_diffuse);
     }

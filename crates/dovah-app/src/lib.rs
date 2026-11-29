@@ -127,6 +127,9 @@ mod save;
 /// keyframed performance from its NIF's direct
 /// `NiTransformController` (private — same shape as `mill`).
 mod sawmill;
+/// Emissive-color animation (§135): the candle flicker
+/// (private — same shape as `uvanim`).
+mod emissive_anim;
 mod uvanim;
 pub mod scene;
 mod screenshot;

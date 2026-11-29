@@ -1263,6 +1263,15 @@ pub enum Block {
     FloatInterpolator(FloatInterpolatorBlock),
     /// Parsed `NiFloatData` (E1): a keyframed float curve.
     FloatData(FloatDataBlock),
+    /// Parsed `BSLightingShaderPropertyColorController`
+    /// (§135): a keyframed color animation attached to a
+    /// shader property (the candle emissive flicker).
+    ShaderColorController(ShaderColorControllerBlock),
+    /// Parsed `NiPoint3Interpolator` (§135): the bridge from
+    /// a shader color controller to its `NiPosData`.
+    Point3Interpolator(Point3InterpolatorBlock),
+    /// Parsed `NiPosData` (§135): a keyframed point3 curve.
+    PosData(PosDataBlock),
     /// Parsed `bhkCollisionObject`: node -> rigid body link.
     CollisionObject(CollisionObjectBlock),
     /// Parsed `bhkRigidBody` / `bhkRigidBodyT`.
@@ -1340,6 +1349,9 @@ impl Block {
             }
             Block::FloatInterpolator(_) => "NiFloatInterpolator",
             Block::FloatData(_) => "NiFloatData",
+            Block::ShaderColorController(_) => "BSLightingShaderPropertyColorController",
+            Block::Point3Interpolator(_) => "NiPoint3Interpolator",
+            Block::PosData(_) => "NiPosData",
             Block::CollisionObject(_) => "bhkCollisionObject",
             // A T body always carries its transform (a bad quat
             // degrades the whole block to Unknown at parse time),
@@ -1584,6 +1596,170 @@ impl UvOffsetAnim {
     }
 }
 
+/// An emissive-color animation for one shape (§135): a
+/// `BSLightingShaderPropertyColorController` driving the
+/// shader's emissive color through `NiPosData` keys — the
+/// candle flicker in the CandleHorn* fixtures. Like the E1
+/// float animations, the animation lives in a shader-property
+/// controller chain (controller → `NiPoint3Interpolator` →
+/// `NiPosData`), NOT in a particle system: the wall sconce's
+/// chain carries 7 quadratic keys over 1.6667 s, looping,
+/// proven byte-exact on `CandleHornWall01.nif` and
+/// `CandleHornChandelier01.nif` by the §135 candle probe.
+///
+/// Key values are the AUTHORED (sRGB) emissive colors, times
+/// relative to the cycle start (`start_time` subtracted at
+/// resolve time). [`EmissiveColorAnim::eval`] returns the
+/// render-ready value: interpolation happens in authored
+/// space (Gamebryo interpolates the property value itself),
+/// then the result is converted to linear and scaled by the
+/// shader's emissive multiple — the same conversion
+/// `NifFile::shader_emissive` applies to the static color, so
+/// `eval(0)` equals the shape's static `Mesh::emissive`
+/// whenever the first key is the authored color (it is, on
+/// every observed chain: key 0 == the shader's emissive color
+/// to the last bit).
+#[derive(Debug, Clone)]
+pub struct EmissiveColorAnim {
+    /// (time, sRGB color) keys with tangents, times relative
+    /// to the cycle start.
+    pub keys: Vec<VectorKey>,
+    /// The `NiPosData` interpolation type (the candle track is
+    /// Quadratic with zero tangents — a smoothstep blend).
+    pub key_type: KeyInterpolation,
+    /// Cycle length in seconds (`stop_time - start_time`).
+    pub duration: f32,
+    /// True when the controller loops (cycle bits == Loop).
+    pub looped: bool,
+    /// Playback speed multiplier (1.0 on every observed
+    /// controller).
+    pub frequency: f32,
+    /// Phase offset in seconds (0.0 on every observed
+    /// controller).
+    pub phase: f32,
+    /// The shader's emissive multiple, applied after the
+    /// sRGB→linear conversion (1.0 on the candle fixtures).
+    pub multiple: f32,
+}
+
+impl EmissiveColorAnim {
+    /// The authored (sRGB) emissive color at `t` seconds of
+    /// app time: frequency/phase applied, then wrapped
+    /// (looping) or clamped to the cycle, then interpolated
+    /// between keys by the track's interpolation type — LINEAR
+    /// for linear keys, cubic Hermite for quadratic keys. The
+    /// stored tangents are pre-scaled by the segment duration
+    /// (see [`FloatKey`]), so they enter the Hermite basis
+    /// as-is; the candle track's zero tangents make each
+    /// segment a smoothstep between its key colors.
+    pub fn eval_srgb(&self, t: f32) -> [f32; 3] {
+        if self.keys.is_empty() {
+            return [0.0, 0.0, 0.0];
+        }
+        if self.keys.len() == 1 || self.key_type == KeyInterpolation::Constant {
+            return self.keys[0].value;
+        }
+        let mut t = t * self.frequency + self.phase;
+        if self.looped {
+            if self.duration > 0.0 {
+                t = t.rem_euclid(self.duration);
+            }
+        } else if t > self.duration {
+            t = self.duration;
+        }
+        if t <= self.keys[0].time {
+            return self.keys[0].value;
+        }
+        for w in self.keys.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if t <= b.time {
+                let span = b.time - a.time;
+                if span <= 0.0 {
+                    return b.value;
+                }
+                let s = (t - a.time) / span;
+                let mut out = [0.0; 3];
+                match self.key_type {
+                    KeyInterpolation::Quadratic => {
+                        // Cubic Hermite basis; tangents are
+                        // pre-scaled (see the type doc), so no
+                        // extra × span.
+                        let s2 = s * s;
+                        let s3 = s2 * s;
+                        let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+                        let h10 = s3 - 2.0 * s2 + s;
+                        let h01 = -2.0 * s3 + 3.0 * s2;
+                        let h11 = s3 - s2;
+                        for (i, o) in out.iter_mut().enumerate() {
+                            *o = h00 * a.value[i]
+                                + h10 * a.fwd_tangent[i]
+                                + h01 * b.value[i]
+                                + h11 * b.bwd_tangent[i];
+                        }
+                    }
+                    _ => {
+                        // Linear (constant returned above):
+                        // plain interpolation between the key
+                        // colors.
+                        for (i, o) in out.iter_mut().enumerate() {
+                            *o = a.value[i] + (b.value[i] - a.value[i]) * s;
+                        }
+                    }
+                }
+                return out;
+            }
+        }
+        self.keys.last().map(|k| k.value).unwrap_or([0.0, 0.0, 0.0])
+    }
+
+    /// The render-ready emissive at `t`: the authored color
+    /// (see [`EmissiveColorAnim::eval_srgb`]) converted to
+    /// linear light and scaled by the shader's emissive
+    /// multiple — the value `StandardMaterial.emissive`
+    /// takes, identical in convention to the static
+    /// `Mesh::emissive`.
+    pub fn eval(&self, t: f32) -> [f32; 3] {
+        let c = self.eval_srgb(t);
+        [
+            srgb_to_linear(c[0]) * self.multiple,
+            srgb_to_linear(c[1]) * self.multiple,
+            srgb_to_linear(c[2]) * self.multiple,
+        ]
+    }
+
+    /// A hash of the whole animation (duration, loop flag,
+    /// frequency, phase, multiple, key type, key times +
+    /// values + tangents) for the renderer's material cache
+    /// key: two materials differing only in their flicker
+    /// must not share one material asset. The hash is
+    /// per-process (`DefaultHasher`) — the cache is in-memory
+    /// and per-run, so that is fine.
+    pub fn cache_bits(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.duration.to_bits().hash(&mut h);
+        self.looped.hash(&mut h);
+        self.frequency.to_bits().hash(&mut h);
+        self.phase.to_bits().hash(&mut h);
+        self.multiple.to_bits().hash(&mut h);
+        (self.key_type as u32).hash(&mut h);
+        for k in &self.keys {
+            k.time.to_bits().hash(&mut h);
+            for v in k.value {
+                v.to_bits().hash(&mut h);
+            }
+            for v in k.fwd_tangent {
+                v.to_bits().hash(&mut h);
+            }
+            for v in k.bwd_tangent {
+                v.to_bits().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+}
+
 /// A parsed `BSEffectShaderPropertyFloatController` /
 /// `BSLightingShaderPropertyFloatController` block (E1): a
 /// keyframed float animation attached to a SHADER PROPERTY
@@ -1657,6 +1833,77 @@ pub struct FloatDataBlock {
     /// The keys (time, value, tangents — tangents 0.0 for
     /// constant/linear keys).
     pub keys: Vec<FloatKey>,
+    /// Interpolation type of the key group.
+    pub key_type: KeyInterpolation,
+}
+
+/// A parsed `BSLightingShaderPropertyColorController` block
+/// (§135): a keyframed COLOR animation attached to a SHADER
+/// PROPERTY (not a node) — the target is the shader block
+/// index. The CandleHorn* fixtures' chains drive the shader's
+/// emissive color through `NiPosData` keys (the candle
+/// flicker).
+///
+/// SE layout (34 bytes, proven byte-exact on every color
+/// controller in `meshes\clutter\candles\candlehornwall01.nif`
+/// and `candlehornchandelier01.nif` by the §135 candle probe):
+/// the `NiSingleInterpController` base (i32 next, u16 flags,
+/// f32 frequency/phase/start/stop, i32 target, i32
+/// interpolator — 30 bytes, as [`ShaderFloatControllerBlock`])
+/// plus a trailing u32 controlled-color id.
+#[derive(Debug, Clone)]
+pub struct ShaderColorControllerBlock {
+    /// Controller flags (0x0048 on every color controller
+    /// seen). The cycle type is the low 2 bits (0 Loop, 1
+    /// Reverse, 2 Clamp — nif.xml `CycleType`).
+    pub flags: u16,
+    /// Playback speed multiplier (1.0 on every real controller).
+    pub frequency: f32,
+    /// Phase offset in seconds (0.0 on every real controller).
+    pub phase: f32,
+    /// First key time in seconds.
+    pub start_time: f32,
+    /// Last key time in seconds.
+    pub stop_time: f32,
+    /// Block index of the driven shader property.
+    pub target: i32,
+    /// Block index of the `NiPoint3Interpolator` that holds
+    /// the `NiPosData` ref.
+    pub interpolator: i32,
+    /// Which color this controller animates (1 = Emissive
+    /// Color on every observed chain — the only value the
+    /// resolver consumes).
+    pub controlled_color: u32,
+}
+
+/// A parsed `NiPoint3Interpolator` block (§135): the bridge
+/// from a shader color controller to its `NiPosData`.
+/// 16 bytes: the current value (3×f32, the -FLT_MAX "unset"
+/// sentinel when the data drives it — every candle
+/// interpolator carries it) + the i32 data ref. Proven 16/16
+/// on the candle NIFs' interpolators by the §135 candle
+/// probe.
+#[derive(Debug, Clone)]
+pub struct Point3InterpolatorBlock {
+    /// Current value (the "unset" sentinel -FLT_MAX when the
+    /// data drives the value — only the data ref is kept).
+    pub value: [f32; 3],
+    /// Block index of the `NiPosData` holding the keys.
+    pub data: i32,
+}
+
+/// A parsed `NiPosData` block (§135): a keyframed point3
+/// curve. Layout: the vec3 key group (u32 num keys, u32
+/// interpolation type, keys) — the same group layout as
+/// `NiTransformData`'s translation group (see
+/// `parse_vector_key_group`). Proven byte-exact on the
+/// candle NIFs' data blocks (7 quadratic keys, 288/288
+/// bytes) by the §135 candle probe.
+#[derive(Debug, Clone)]
+pub struct PosDataBlock {
+    /// The keys (time, value, tangents — tangents 0.0 for
+    /// constant/linear keys).
+    pub keys: Vec<VectorKey>,
     /// Interpolation type of the key group.
     pub key_type: KeyInterpolation,
 }
@@ -2048,6 +2295,12 @@ pub struct Mesh {
     /// `NiFloatData` keys (the flame atlas scroll). `None`
     /// when no VOffset controller targets the shape's shader.
     pub uv_offset_anim: Option<UvOffsetAnim>,
+    /// An emissive-color animation for this shape (§135): a
+    /// shader color controller driving the shader's emissive
+    /// color through `NiPosData` keys (the candle flicker).
+    /// `None` when no emissive-color controller targets the
+    /// shape's shader.
+    pub emissive_color_anim: Option<EmissiveColorAnim>,
     /// Bounding sphere (center, radius) from the geometry data.
     pub bounding_sphere: Option<(Vec3, f32)>,
     /// True when the geometry was reconstructed from the shape's
@@ -3329,6 +3582,74 @@ impl NifFile {
         None
     }
 
+    /// Resolve a shape's shader property to its emissive-color
+    /// animation (§135): the first shader COLOR controller
+    /// targeting this shader whose controlled color is
+    /// Emissive Color (1), with its interpolator → pos-data
+    /// chain resolved. `None` when the shader is not a lighting
+    /// shader, no emissive-color controller targets it, the
+    /// chain doesn't resolve, or the data is degenerate
+    /// (fewer than 2 keys, or a non-positive duration — a
+    /// 1-key or 0-length "animation" is static).
+    ///
+    /// The shader's own emissive multiple rides along on the
+    /// result: the controller animates the COLOR; the multiple
+    /// stays a static shader field (the same split as
+    /// [`NifFile::shader_emissive`]).
+    fn emissive_color_anim(&self, shader_index: i32) -> Option<EmissiveColorAnim> {
+        if shader_index < 0 {
+            return None;
+        }
+        let Block::LightingShaderProperty(prop) = self.block(shader_index)? else {
+            return None;
+        };
+        let multiple = prop.emissive_multiple;
+        for block in &self.blocks {
+            let Block::ShaderColorController(ctl) = block else {
+                continue;
+            };
+            if ctl.target != shader_index {
+                continue;
+            }
+            if ctl.controlled_color != 1 {
+                continue;
+            }
+            let Some(Block::Point3Interpolator(interp)) = self.block(ctl.interpolator) else {
+                continue;
+            };
+            let Some(Block::PosData(data)) = self.block(interp.data) else {
+                continue;
+            };
+            if data.keys.len() < 2 {
+                continue;
+            }
+            let duration = ctl.stop_time - ctl.start_time;
+            if duration <= 0.0 {
+                continue;
+            }
+            // Normalize key times to the cycle start.
+            let keys = data
+                .keys
+                .iter()
+                .map(|k| {
+                    let mut k = *k;
+                    k.time -= ctl.start_time;
+                    k
+                })
+                .collect();
+            return Some(EmissiveColorAnim {
+                keys,
+                key_type: data.key_type,
+                duration,
+                looped: ctl.flags & 0x0003 == 0,
+                frequency: ctl.frequency,
+                phase: ctl.phase,
+                multiple,
+            });
+        }
+        None
+    }
+
     fn mesh_from_geometry(
         &self,
         geometry: &Geometry,
@@ -3383,6 +3704,7 @@ impl NifFile {
             uv_offset,
             uv_scale,
             uv_offset_anim: self.uv_offset_anim(geometry.shader_property),
+            emissive_color_anim: self.emissive_color_anim(geometry.shader_property),
             bounding_sphere: Some(data.bounding_sphere),
             skinned: false,
             parent_node: parent_name.to_string(),
@@ -3464,6 +3786,7 @@ impl NifFile {
             uv_offset,
             uv_scale,
             uv_offset_anim: self.uv_offset_anim(shape.shader_property),
+            emissive_color_anim: self.emissive_color_anim(shape.shader_property),
             bounding_sphere: Some(shape.bounding_sphere),
             skinned: false,
             parent_node: parent_name.to_string(),
@@ -3606,6 +3929,7 @@ impl NifFile {
             uv_offset,
             uv_scale,
             uv_offset_anim: self.uv_offset_anim(shape.shader_property),
+            emissive_color_anim: self.emissive_color_anim(shape.shader_property),
             bounding_sphere: Some(shape.bounding_sphere),
             skinned: true,
             parent_node: parent_name.to_string(),
@@ -4882,6 +5206,26 @@ fn parse_block(
             .unwrap_or(Block::Unknown {
                 type_name: type_name.to_string(),
             }),
+        // Shader color controller + its interpolator / data
+        // (§135): the candle emissive-flicker chain. Same
+        // degrade-to-Unknown rule.
+        "BSLightingShaderPropertyColorController" => {
+            parse_shader_color_controller(&mut reader)
+                .map(Block::ShaderColorController)
+                .unwrap_or(Block::Unknown {
+                    type_name: type_name.to_string(),
+                })
+        }
+        "NiPoint3Interpolator" => parse_point3_interpolator(&mut reader)
+            .map(Block::Point3Interpolator)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPosData" => parse_pos_data(&mut reader)
+            .map(Block::PosData)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
         // Havok collision (per-object collision milestone): every
         // arm degrades to Unknown on a parse failure — collision
         // is never load-bearing for rendering, and a layout this
@@ -5307,6 +5651,75 @@ fn parse_float_data(reader: &mut Reader) -> Result<FloatDataBlock> {
         return Err(NifError::InvalidData("NiFloatData has trailing bytes"));
     }
     Ok(FloatDataBlock { keys, key_type })
+}
+
+/// Parse a `BSLightingShaderPropertyColorController` (§135):
+/// the `NiSingleInterpController` base (30 bytes, same as
+/// `NiTransformController`) plus a trailing u32 controlled-
+/// color id — 34 bytes exactly. Proven byte-exact on every
+/// color controller in the candle NIFs (34/34, trailing id 1)
+/// by the §135 candle probe. Trailing bytes mean the layout
+/// drifted; the block degrades to Unknown.
+fn parse_shader_color_controller(
+    reader: &mut Reader,
+) -> Result<ShaderColorControllerBlock> {
+    let _next = reader.i32("controller next")?;
+    let flags = reader.u16("controller flags")?;
+    let frequency = reader.f32("controller frequency")?;
+    let phase = reader.f32("controller phase")?;
+    let start_time = reader.f32("controller start")?;
+    let stop_time = reader.f32("controller stop")?;
+    let target = reader.i32("controller target")?;
+    let interpolator = reader.i32("controller interpolator")?;
+    let controlled_color = reader.u32("controlled color")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "shader color controller has trailing bytes",
+        ));
+    }
+    Ok(ShaderColorControllerBlock {
+        flags,
+        frequency,
+        phase,
+        start_time,
+        stop_time,
+        target,
+        interpolator,
+        controlled_color,
+    })
+}
+
+/// Parse a `NiPoint3Interpolator` block (§135): 16 bytes —
+/// the current value (3×f32, the -FLT_MAX "unset" sentinel
+/// when the data drives it) + the i32 data ref. Proven 16/16
+/// on the candle NIFs' interpolators by the §135 candle
+/// probe.
+fn parse_point3_interpolator(reader: &mut Reader) -> Result<Point3InterpolatorBlock> {
+    let value = [
+        reader.f32("interpolator value x")?,
+        reader.f32("interpolator value y")?,
+        reader.f32("interpolator value z")?,
+    ];
+    let data = reader.i32("interpolator data ref")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiPoint3Interpolator has trailing bytes",
+        ));
+    }
+    Ok(Point3InterpolatorBlock { value, data })
+}
+
+/// Parse a `NiPosData` block (§135): the vec3 key group
+/// (`parse_vector_key_group` — num keys, interpolation type,
+/// keys) with an exact-consumption check. Proven byte-exact
+/// on the candle NIFs' data blocks (7 quadratic keys,
+/// 288/288 bytes) by the §135 candle probe.
+fn parse_pos_data(reader: &mut Reader) -> Result<PosDataBlock> {
+    let (keys, key_type) = parse_vector_key_group(reader)?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData("NiPosData has trailing bytes"));
+    }
+    Ok(PosDataBlock { keys, key_type })
 }
 
 /// Parse a `NiSkinInstance` / `BSDismemberSkinInstance` (Skyrim SE
@@ -7226,6 +7639,309 @@ mod tests {
             data.keys.truncate(1);
         }
         assert!(nif.uv_offset_anim(0).is_none());
+    }
+
+    /// The CandleHornWall01 emissive track (§135 candle
+    /// probe): 7 quadratic keys over 1.6667 s, tangents all
+    /// zero, alternating the authored emissive color
+    /// (127/255, 104/255, 44/255) with a dimmer warm color.
+    fn candle_keys() -> Vec<VectorKey> {
+        let hi = [0.49803928, 0.4078432, 0.17254902];
+        let lo = [0.48723438, 0.38135195, 0.095077388];
+        let lo2 = [0.48331282, 0.37743038, 0.095077388];
+        let key = |time: f32, value: [f32; 3]| VectorKey {
+            time,
+            value,
+            fwd_tangent: [0.0; 3],
+            bwd_tangent: [0.0; 3],
+        };
+        vec![
+            key(0.0, hi),
+            key(0.16666667, lo),
+            key(0.5, hi),
+            key(0.6666667, lo),
+            key(0.8333334, hi),
+            key(1.0666667, lo2),
+            key(1.6666667, hi),
+        ]
+    }
+
+    #[test]
+    fn shader_color_controller_parses_candle_bytes() {
+        // The real block from CandleHornWall01.nif [5]: next
+        // -1, flags 0x0048, freq 1, phase 0, 0 -> 1.6666667,
+        // target 4, interpolator 6, controlled color 1.
+        let mut bytes = Vec::new();
+        push_i32(&mut bytes, -1);
+        push_u16(&mut bytes, 0x0048);
+        push_f32(&mut bytes, 1.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 0.0);
+        push_f32(&mut bytes, 1.6666667);
+        push_i32(&mut bytes, 4);
+        push_i32(&mut bytes, 6);
+        push_u32(&mut bytes, 1);
+        assert_eq!(bytes.len(), 34);
+        let block = parse_block(
+            "BSLightingShaderPropertyColorController",
+            &bytes,
+            &[],
+            BS_VERSION_SKYRIM_SE,
+        )
+        .unwrap();
+        let Block::ShaderColorController(ctl) = block else {
+            panic!("expected ShaderColorController");
+        };
+        assert_eq!(ctl.flags, 0x0048);
+        assert_eq!(ctl.frequency, 1.0);
+        assert_eq!(ctl.start_time, 0.0);
+        assert!((ctl.stop_time - 1.6666667).abs() < 1e-6);
+        assert_eq!(ctl.target, 4);
+        assert_eq!(ctl.interpolator, 6);
+        assert_eq!(ctl.controlled_color, 1);
+        // One extra byte: the layout drifted, degrade to
+        // Unknown rather than returning wrong fields.
+        bytes.push(0);
+        let block = parse_block(
+            "BSLightingShaderPropertyColorController",
+            &bytes,
+            &[],
+            BS_VERSION_SKYRIM_SE,
+        )
+        .unwrap();
+        assert!(matches!(block, Block::Unknown { .. }));
+    }
+
+    #[test]
+    fn point3_interpolator_parses_candle_bytes() {
+        // The real block from CandleHornWall01.nif [6]: the
+        // -FLT_MAX sentinel value + data ref 7.
+        let mut bytes = Vec::new();
+        push_f32(&mut bytes, f32::MIN);
+        push_f32(&mut bytes, f32::MIN);
+        push_f32(&mut bytes, f32::MIN);
+        push_i32(&mut bytes, 7);
+        assert_eq!(bytes.len(), 16);
+        let block = parse_block("NiPoint3Interpolator", &bytes, &[], BS_VERSION_SKYRIM_SE)
+            .unwrap();
+        let Block::Point3Interpolator(interp) = block else {
+            panic!("expected Point3Interpolator");
+        };
+        assert_eq!(interp.value, [f32::MIN; 3]);
+        assert_eq!(interp.data, 7);
+    }
+
+    #[test]
+    fn pos_data_parses_candle_bytes() {
+        // The real block from CandleHornWall01.nif [7]: 7
+        // quadratic keys, 288 bytes total.
+        let mut bytes = Vec::new();
+        push_u32(&mut bytes, 7);
+        push_u32(&mut bytes, 2);
+        for k in candle_keys() {
+            push_f32(&mut bytes, k.time);
+            for v in k.value {
+                push_f32(&mut bytes, v);
+            }
+            // File order: backward tangent first.
+            for v in k.bwd_tangent {
+                push_f32(&mut bytes, v);
+            }
+            for v in k.fwd_tangent {
+                push_f32(&mut bytes, v);
+            }
+        }
+        assert_eq!(bytes.len(), 288);
+        let block = parse_block("NiPosData", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        let Block::PosData(data) = block else {
+            panic!("expected PosData");
+        };
+        assert_eq!(data.key_type, KeyInterpolation::Quadratic);
+        assert_eq!(data.keys.len(), 7);
+        // The two endpoint colors of the flicker (§134
+        // census): key 0 is the authored emissive color, key
+        // 1 the dimmer warm color.
+        assert_eq!(data.keys[0].time, 0.0);
+        assert_eq!(data.keys[0].value, [0.49803928, 0.4078432, 0.17254902]);
+        assert_eq!(data.keys[1].value, [0.48723438, 0.38135195, 0.095077388]);
+        assert!((data.keys[6].time - 1.6666667).abs() < 1e-6);
+        assert!(data
+            .keys
+            .iter()
+            .all(|k| k.fwd_tangent == [0.0; 3] && k.bwd_tangent == [0.0; 3]));
+        // Trailing bytes degrade to Unknown.
+        bytes.push(0);
+        let block = parse_block("NiPosData", &bytes, &[], BS_VERSION_SKYRIM_SE).unwrap();
+        assert!(matches!(block, Block::Unknown { .. }));
+    }
+
+    /// The CandleHornWall01 chain as a hand-built `NifFile`:
+    /// [0] lighting shader (emissive = key 0's color, ×1.0),
+    /// [1] color controller (target 0), [2] point3
+    /// interpolator, [3] pos data (the real candle keys).
+    fn candle_anim_nif() -> NifFile {
+        let shader = Block::LightingShaderProperty(LightingShaderPropertyBlock {
+            net: ObjectNet {
+                name: String::new(),
+                extra_data: Vec::new(),
+                controller: 1,
+            },
+            shader_type: 0,
+            shader_flags_1: 0x82400301,
+            shader_flags_2: 0x00008001,
+            uv_offset: [0.0, 0.0],
+            uv_scale: [1.0, 1.0],
+            texture_set: -1,
+            emissive_color: [0.49803928, 0.4078432, 0.17254902],
+            emissive_multiple: 1.0,
+            texture_clamp_mode: 0,
+            alpha: 1.0,
+            refraction_strength: 0.0,
+            glossiness: 80.0,
+            specular_color: [1.0, 1.0, 1.0],
+            specular_strength: 1.0,
+            lighting_effect_1: 0.0,
+            lighting_effect_2: 0.0,
+            extra: ShaderTypeExtra::None,
+        });
+        let controller = Block::ShaderColorController(ShaderColorControllerBlock {
+            flags: 0x0048,
+            frequency: 1.0,
+            phase: 0.0,
+            start_time: 0.0,
+            stop_time: 1.6666667,
+            target: 0,
+            interpolator: 2,
+            controlled_color: 1,
+        });
+        let interpolator = Block::Point3Interpolator(Point3InterpolatorBlock {
+            value: [f32::MIN; 3],
+            data: 3,
+        });
+        let data = Block::PosData(PosDataBlock {
+            keys: candle_keys(),
+            key_type: KeyInterpolation::Quadratic,
+        });
+        NifFile {
+            version: 0x1402_0007,
+            user_version: 12,
+            bs_version: 100,
+            header_string: String::new(),
+            author: String::new(),
+            process_script: String::new(),
+            export_script: String::new(),
+            strings: Vec::new(),
+            blocks: vec![shader, controller, interpolator, data],
+            root_indices: vec![0],
+        }
+    }
+
+    #[test]
+    fn emissive_color_anim_resolves_from_blocks() {
+        let nif = candle_anim_nif();
+        let anim = nif.emissive_color_anim(0).expect("emissive color animation");
+        assert!((anim.duration - 1.6666667).abs() < 1e-6);
+        assert!(anim.looped);
+        assert_eq!(anim.key_type, KeyInterpolation::Quadratic);
+        assert_eq!(anim.keys.len(), 7);
+        assert_eq!(anim.multiple, 1.0);
+        // t=0: the authored emissive color, exactly.
+        assert_eq!(anim.eval_srgb(0.0), [0.49803928, 0.4078432, 0.17254902]);
+        // At key 1's time: the dimmer endpoint color.
+        let at1 = anim.eval_srgb(0.16666667);
+        for (a, b) in at1.iter().zip([0.48723438, 0.38135195, 0.095077388]) {
+            assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+        }
+        // Mid-segment with zero tangents: the Hermite blend
+        // is a smoothstep — at s=0.5 exactly the average of
+        // the two key colors.
+        let mid = anim.eval_srgb(0.083333336);
+        for (a, (x, y)) in mid.iter().zip([
+            (0.49803928f32, 0.48723438f32),
+            (0.4078432, 0.38135195),
+            (0.17254902, 0.095077388),
+        ]) {
+            assert!((a - (x + y) / 2.0).abs() < 1e-5, "{a} vs avg of {x} {y}");
+        }
+        // One full cycle later the value repeats (looping).
+        let wrapped = anim.eval_srgb(1.6666667 + 0.16666667);
+        for (a, b) in wrapped.iter().zip(at1) {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+        }
+        // eval(0) is the static emissive: sRGB→linear × the
+        // multiple, the Mesh::emissive convention.
+        let lin = anim.eval(0.0);
+        for (a, s) in lin.iter().zip([0.49803928f32, 0.4078432, 0.17254902]) {
+            assert!((a - srgb_to_linear(s)).abs() < 1e-7, "{a}");
+        }
+
+        // A controller driving a DIFFERENT color (0) does not
+        // resolve as an emissive animation.
+        let mut nif = candle_anim_nif();
+        if let Block::ShaderColorController(ctl) = &mut nif.blocks[1] {
+            ctl.controlled_color = 0;
+        }
+        assert!(nif.emissive_color_anim(0).is_none());
+        // A controller targeting a different shader does not
+        // resolve.
+        let mut nif = candle_anim_nif();
+        if let Block::ShaderColorController(ctl) = &mut nif.blocks[1] {
+            ctl.target = 99;
+        }
+        assert!(nif.emissive_color_anim(0).is_none());
+        // A dangling data ref does not resolve.
+        let mut nif = candle_anim_nif();
+        if let Block::Point3Interpolator(interp) = &mut nif.blocks[2] {
+            interp.data = 99;
+        }
+        assert!(nif.emissive_color_anim(0).is_none());
+        // A 1-key "animation" is static and does not resolve.
+        let mut nif = candle_anim_nif();
+        if let Block::PosData(data) = &mut nif.blocks[3] {
+            data.keys.truncate(1);
+        }
+        assert!(nif.emissive_color_anim(0).is_none());
+    }
+
+    #[test]
+    fn emissive_color_anim_eval_clamps_and_holds() {
+        // Non-looping: past the end, the last key holds.
+        let mut anim = EmissiveColorAnim {
+            keys: vec![
+                VectorKey {
+                    time: 0.0,
+                    value: [0.2, 0.4, 0.6],
+                    fwd_tangent: [0.0; 3],
+                    bwd_tangent: [0.0; 3],
+                },
+                VectorKey {
+                    time: 2.0,
+                    value: [0.8, 0.6, 0.4],
+                    fwd_tangent: [0.0; 3],
+                    bwd_tangent: [0.0; 3],
+                },
+            ],
+            key_type: KeyInterpolation::Linear,
+            duration: 2.0,
+            looped: false,
+            frequency: 1.0,
+            phase: 0.0,
+            multiple: 2.0,
+        };
+        assert_eq!(anim.eval_srgb(99.0), [0.8, 0.6, 0.4]);
+        // Linear mid-segment: the plain average.
+        assert_eq!(anim.eval_srgb(1.0), [0.5, 0.5, 0.5]);
+        // The multiple applies in eval, after conversion.
+        let lin = anim.eval(1.0);
+        assert!((lin[0] - srgb_to_linear(0.5) * 2.0).abs() < 1e-7);
+        // Constant tracks hold the first key at any time.
+        anim.key_type = KeyInterpolation::Constant;
+        assert_eq!(anim.eval_srgb(1.0), [0.2, 0.4, 0.6]);
+        // Cache bits distinguish tracks that differ only in a
+        // key value.
+        let mut other = anim.clone();
+        other.keys[1].value = [0.8, 0.6, 0.41];
+        assert_ne!(anim.cache_bits(), other.cache_bits());
     }
 
     fn lighting_nif_with_texset(slots: Vec<String>) -> NifFile {
