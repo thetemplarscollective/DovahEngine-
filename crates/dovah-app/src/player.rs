@@ -193,17 +193,24 @@ pub const RUN_SPEEDS: MoveSpeeds = MoveSpeeds {
 /// SPED — forward 500, back 270.84 units/s ÷ 70 (both the
 /// walk and run slots carry these values). Replaces the old
 /// sprint = run × 3 (12.0 m/s, ~68% faster than Skyrim's
-/// sprint). STRAFE is the one entry NOT from this record:
-/// the Sprinting record's Left/Right entries are 0 in both
-/// slots (it authoritatively drives forward/back only), so
-/// the lateral component falls back to `NPC_Default_MT`'s
-/// run strafe, 370 — a labelled cross-record fallback, not
-/// a measured sprint value; diagonal sprint is therefore
-/// exact forward, approximate lateral.
+/// sprint). STRAFE is 0 — the record's own Left/Right entries
+/// (SPED[1]/SPED[3] = 0 in both slots): while the sprint
+/// movement type is active there is no lateral sprint
+/// velocity in the game's data. Church's sprint-strafe ruling
+/// (§168, docs/riverwood-sprint-strafe-church-ruling.md): the
+/// 107-MOVT census shows every sprint record zeroing
+/// Left/Right, zero is the corpus's deliberate "no movement
+/// this way" idiom, and the GMST sprint settings are
+/// stamina-only — the earlier cross-record fallback to
+/// `NPC_Default_MT`'s run strafe (370) was NOT the game's
+/// behaviour and is removed. The records fix the lateral CAP;
+/// how a diagonal input's forward projection is weighted
+/// under this cap is the input-blend equation's open
+/// question, not settled by this constant.
 pub const SPRINT_SPEEDS: MoveSpeeds = MoveSpeeds {
     forward: 500.0 / 70.0,
     back: 270.84 / 70.0,
-    strafe: 370.0 / 70.0,
+    strafe: 0.0,
 };
 
 /// Horizontal velocity (m/s) for a movement wish, from a
@@ -214,7 +221,7 @@ pub const SPRINT_SPEEDS: MoveSpeeds = MoveSpeeds {
 /// through the table on an ellipse in facing space: the pure
 /// directions return exactly the table values (run forward
 /// 5.29, backpedal 2.93, strafe 5.29; sprint 7.14 / 3.87 /
-/// 5.29), and a diagonal is no faster than its components'
+/// 0), and a diagonal is no faster than its components'
 /// ellipse — diagonal-forward runs at 5.29, not 5.29·√2.
 /// `analog` scales the result for joystick deflection
 /// (keyboard passes 1.0). Pure — unit-tested.
@@ -844,16 +851,17 @@ mod tests {
         assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, -fwd, 1.0)) - 205.25 / 70.0).abs() < 0.01);
         assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, rgt, 1.0)) - 370.0 / 70.0).abs() < 0.01);
         // Sprint (NPC_Sprinting_MT 500/270.84; strafe is the
-        // labelled Default-MT fallback, 370).
+        // record's own Left/Right, 0 — Church's sprint-strafe
+        // ruling, §168: no lateral sprint velocity exists in
+        // the data; the old Default-MT 370 fallback was not
+        // the game's behaviour).
         assert!(
             (mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, fwd, 1.0)) - 500.0 / 70.0).abs() < 0.01
         );
         assert!(
             (mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, -fwd, 1.0)) - 270.84 / 70.0).abs() < 0.01
         );
-        assert!(
-            (mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, rgt, 1.0)) - 370.0 / 70.0).abs() < 0.01
-        );
+        assert!(mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, rgt, 1.0)) < 0.01);
         // Diagonal-forward is NOT faster than forward (the
         // ellipse blend): 5.29, not 5.29·√2 ≈ 7.48.
         let diag = wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd + rgt, 1.0);

@@ -144,3 +144,98 @@ without snags, timed traverse vs Skyrim's pace) is still
 owed. NPCs remain non-physical. Slice 2 (acceleration
 ramps, slope rule, water interaction) is untouched and
 unstarted.
+
+## Patch note — sprint-strafe ruling applied (§168); blend degeneracy FOUND, patch HELD uncommitted
+
+Church's sprint-strafe ruling (§168,
+docs/riverwood-sprint-strafe-church-ruling.md) applied to
+`crates/dovah-app/src/player.rs`:
+
+- `SPRINT_SPEEDS.strafe`: 370.0/70.0 (the labelled
+  cross-record fallback to NPC_Default_MT) → **0.0** — the
+  Sprinting record's own Left/Right (NPC_Sprinting_MT
+  SPED[1]/SPED[3] = 0 in both slots). RUN_SPEEDS.strafe
+  untouched (Default_MT's genuine 370).
+- The constant's doc comment rewritten to cite the ruling
+  (107-MOVT census: every sprint record zeroes Left/Right;
+  zero is the corpus's deliberate idiom; GMST sprint
+  settings are stamina-only). One consistency fix rode
+  along: `wish_velocity`'s doc table now reads sprint
+  7.14 / 3.87 / 0 (was 5.29 strafe).
+- The one slice-1 test asserting the fallback
+  (`speeds_come_from_the_movt_table`, pure-lateral sprint =
+  370/70) updated to assert the ruled value: pure lateral
+  sprint wish → magnitude < 0.01. That assertion's expected
+  behaviour is correct under the shipped formula (lateral
+  term (1/0)² = ∞ → zero velocity).
+
+**BLOCKER — the shipped ellipse degenerates at a zero cap.**
+Full lib suite with the patch: **575 passed / 1 failed /
+1 ignored** — the single failure is
+`speeds_come_from_the_movt_table`, at the pure-FORWARD
+sprint assertion (500/70), which returns NaN. Mechanism:
+for an axis-aligned wish the lateral component ur is
+exactly 0, so the ellipse's lateral term is 0/0 = NaN and
+the whole velocity is NaN. The back-pedal sprint assertion
+(270.84/70, same ur = 0) is NaN by the same mechanism,
+masked in the run by the earlier panic. Off-axis sprint
+wishes give ur/0 = ∞ → zero velocity. Net in-game effect
+if landed as-is: sprinting forward/back would produce NaN
+or zero displacement — the ruled constant cannot land on
+the shipped blend unchanged. The ruling and the tasking
+both fix the CAP only and leave the input-blend equation
+open ("do not alter the blend in this patch"), and any
+degenerate-case definition (zero the axis term vs project
+the wish onto the forward axis) IS a blend decision — so
+no guard was improvised here. The forward/back sprint
+assertions were NOT rewritten: their expectations are the
+correct record values, and they stand as the honest signal.
+
+**State:** patch applied in the working tree, NOT
+committed (a red suite is not landed on main). Needs a
+blend decision from the lead/owner: define wish_velocity's
+zero-cap semantics, as its own scoped change; this patch
+then lands green unchanged. Everything else in the suite
+is unaffected (SPRINT_SPEEDS is referenced only in
+player.rs).
+
+## Resolution — zero-cap rule decided (§171) and the strafe patch LANDED
+
+The lead's decision (§171): a movement cap of ZERO removes
+that axis from the blend entirely — its ellipse term is
+dropped and the wish's component on that axis is discarded.
+Implemented in `wish_velocity` as a general rule (any axis,
+any table — no sprint special case): the wish's components
+are zeroed on zero-cap axes before blending, each ellipse
+term is summed only for positive-cap axes, and the output
+direction is rebuilt from the surviving components. For
+positive caps the arithmetic is unchanged (the projection
+weighting question stays open, untouched).
+
+Pinned by a new unit test,
+`zero_cap_removes_the_axis_from_the_blend`, on a locally
+built table shaped like the Sprinting record (500 / 270.84 /
+0), plus a zero-forward-cap table for generality:
+
+- Pure-forward sprint = **500/70 exactly** (vector equality
+  within 1e-4; was NaN under the shipped ellipse).
+- Back-pedal sprint = **270.84/70 exactly** (was NaN by the
+  same mechanism, masked in the held run).
+- Pure-lateral sprint = **exactly Vec3::ZERO**, both ways.
+- **Diagonal sprint measured: 500/70 ≈ 7.1429 m/s, purely
+  forward** — lateral component exactly 0.0, vector equal to
+  fwd × (500/70) within 1e-4. The diagonal proceeds on its
+  forward component alone, per the decision; it does not
+  halt (the rejected ∞ behaviour) and does not drift
+  sideways.
+
+Landed as two separately identifiable commits: (1) the
+zero-cap blend rule + its test; (2) this strafe patch
+(constant + ruling-cited docs + the updated lateral
+assertion in `speeds_come_from_the_movt_table`), unchanged
+from its held form apart from this note. Full lib suite on
+the landed tree: **578 passed / 0 failed / 1 ignored** —
+§171's projected 577/0/1 plus the one new zero-cap test.
+Player tests: 13/13. Desktop-verified at unit level only;
+the in-game sprint feel (and the still-open blend projection
+weighting) remain phone/native-trace items, as before.
