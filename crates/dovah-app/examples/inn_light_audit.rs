@@ -1,5 +1,5 @@
 //! M1 light audit (brief items a + b): the inn's + Sven's house's
-//! LIGH refs — base radius vs XRDS override, color, fade, flags,
+//! LIGH refs — base radius vs XRDS delta, color, fade, flags,
 //! and pairwise overlap (do the fireplace + candle lights overlap
 //! too strongly?).
 //!
@@ -26,8 +26,9 @@ struct Light {
     base_edid: String,
     pos: [f32; 3], // Bevy metres
     radius_u: u32,
-    /// XRDS per-ref radius override (f32, Skyrim units) — None
-    /// when the ref carries no XRDS field.
+    /// XRDS per-ref radius delta (f32, Skyrim units, SIGNED —
+    /// added to the base record's radius; §151) — None when the
+    /// ref carries no XRDS field.
     xrds_f: Option<f32>,
     color: [u8; 3],
     fade: f32,
@@ -35,15 +36,22 @@ struct Light {
 }
 
 impl Light {
-    /// Effective radius in Skyrim units, with the Mudcrab guards
-    /// (docs/mudcrab-reference.md §22): the XRDS override wins
-    /// only when it is a positive finite number ≤ 8,192u; a
-    /// negative / non-finite / oversized override is ignored and
-    /// the record radius is used. XRDS has been seen negative
-    /// (all 6 inn sconces) — reading it as a u32 gives nonsense.
+    /// Effective radius in Skyrim units. XRDS is a SIGNED DELTA
+    /// added to the base record's radius (§151 — this replaces
+    /// the "absolute override" reading inherited from Mudcrab
+    /// §22, which §151 refuted: 3,300 of the 13,671 XRDS values
+    /// across the official plugins are negative, yet
+    /// record + XRDS is positive for all 13,671). Mirrors the
+    /// engine's cell.rs::effective_light_radius exactly: a
+    /// non-finite XRDS is ignored (record radius kept), and the
+    /// sum is clamped to [1, 8192]u. (The engine's version
+    /// returns u32; this probe keeps f32 so it can print the
+    /// fractional sums it audits.)
     fn effective_radius_u(&self) -> f32 {
         match self.xrds_f {
-            Some(x) if x.is_finite() && x > 0.0 && x <= 8192.0 => x,
+            Some(x) if x.is_finite() => {
+                (self.radius_u as f32 + x).clamp(1.0, 8192.0)
+            }
             _ => self.radius_u as f32,
         }
     }
