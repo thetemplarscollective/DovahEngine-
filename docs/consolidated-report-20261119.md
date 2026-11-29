@@ -11936,3 +11936,64 @@ acceptance build can still confirm or refute it on our own
 hardware. Ultron was redirected mid-implementation to the
 (1 − x²) form (shader + mirror + test expectations) before his
 commit; §139's dispatch otherwise stands.
+
+## §141 — Collision audit run (P1) + guard-completion spec (Cortana; Jarvis spot-verified) (2026-11-29)
+
+Handoff: docs/riverwood-guard-completion-cortana-handoff-draft.md
+(25,239 B). No engine code changed; the stock collision_audit
+example ran UNMODIFIED, plus one disclosed untracked probe
+(collision_coverage_probe.rs) classifying every ref through the
+engine's own collision_shapes() → collision_from_shapes() path.
+
+COLLISION AUDIT (17 cells, 2,732 refs, engine criterion): 1,250
+usable (45.7%), 1,230 blocking. Interiors 28–36% usable per-ref
+(inn 155/426, Trader 58/209) — the unusable mass is small
+clutter, not architecture: STAT blocks 933/1,115 (84%), FURN
+72/76 (95%). RECONCILIATION with Church's srf1-log figures: inn
+usable numerator IDENTICAL (69), Trader IDENTICAL (33);
+exterior unions 156/247 + 136/211 vs Church's 152/248 + 132/212
+— set-definition noise only (runtime mesh_cache vs placed-ref
+models). Both tools' "missing NIFs" were an artifact (ARMO's
+first MODL is a form ID, not a path): REAL missing = 0, REAL
+unparseable = 0 across 485 unique NIFs. Gaps by gameplay
+impact: (1) CLUTTER GHOSTS — 759 ConvertNone refs (ALCH/MISC/
+books/food/weapons on non-obstacle layers): Skyrim treats these
+as dynamic bodies; the data is FAITHFUL — any change is a design
+decision, not a repair; (2) FloorOnly statics (20) — MeadBarrel01
+×5 in the inn (standable top, walk-through sides); (3) Esbern's
+table (MQ203) has no bhk at all — data-faithful, player-visible.
+Explicitly NOT gaps: 21 ExtractEmpty NIFs (flora/FX phantoms),
+322 NoBhk TREE refs (shrubs; pine trunks block); the Trader has
+NO furniture collision gap. Jarvis spot-verified: the
+reconciliation table and the zero-missing result are in the doc
+as reported.
+
+GUARD COMPLETION — the placed guards carry NO appearance fields
+at all; NAM9 (18 weights), NAMA presets, tint layers
+(TINI/TINC/TINV/TIAS, 8–24 per donor), HCLF, FTST, and nonzero
+QNAM live ONLY on the C12 donors. FTST is read nowhere in the
+app today (Jarvis grep: zero hits in app + esm crates). Morph
+geometry source proven present: 569 .tri files in the Meshes
+BSAs. OUTFIT TRACE: the Sons' chain (placed → LvlGuardSons →
+LVLN) has NO DOFT anywhere, but all 9 LVLN entries carry DOFT →
+OTFT 0x000274b1 (Stormcloak set) — resolve_outfit stops at the
+LVLN and never consults the picked entry (Jarvis verified
+resolve_outfit_lvli exists at npc.rs:753; the gap is the
+chain-fallback). SELF-CORRECTION to §137.4: the is_creature
+misclassification affects Sons01/02 ONLY (FoxRace own-race);
+Sons03's own race is DefaultRace and already classifies
+correctly. WORK ITEMS in dependency order: G1 donor appearance
+plumbing on NpcModels (parse-only); G2 Sons outfit fallback to
+the donor entry's DOFT (independent of G1's consumers); G3
+is_creature caller fix at cell.rs:1161 using donor-aware
+personhood (bites at dialogue talkability + the doll light);
+G4 FTST texture-set substitution + HCLF hair-colour multiply;
+G5 skin tint compositing (NordRace's 67 layer definitions +
+donor TINC/TINV, QNAM-modulated, CPU bake at spawn, disk-
+cached); G6 morphs (.tri reader + NAM9/NAMA mapping proof +
+pre-bind vertex blending — largest item, own slice). OPEN
+(Church's remit, blocks nothing): Imperial outfit precedence —
+placed-chain DOFT 0x000d33c6 (Whiterun kit) vs entry DOFT
+0x000267ef (Imperial kit) turns on the ACBS template-flags
+word (offset 18, measured 0x0FDB); Imperial behaviour does not
+change until that semantics is pinned from a primary reference.
