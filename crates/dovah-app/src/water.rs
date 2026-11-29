@@ -43,6 +43,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::time::Time;
 use dovah_esm::water::WaterType;
 
+use crate::uvanim::AnimTimeOverride;
+
 /// Normal-map / noise tiles across one cell (4096 Skyrim
 /// units = 58.5 m, so one tile is ~7.3 m — the 2048-px water
 /// normal map still resolves ~280 px/m).
@@ -71,7 +73,10 @@ pub struct WaterFlow {
     pub direction: Vec2,
     /// UV tiles scrolled per second.
     pub speed: f32,
-    /// Accumulated UV offset, kept in [0, 1).
+    /// Current UV offset, kept wrapped at 1.0. Accumulated
+    /// per frame from real time, or — under the screenshot
+    /// path's [`AnimTimeOverride`] — set absolutely from the
+    /// override time (see [`animate_water_flow`]).
     pub offset: Vec2,
     /// The plane's un-scrolled UVs (4 verts).
     pub base_uvs: [[f32; 2]; 4],
@@ -109,6 +114,37 @@ pub fn flow_uv_delta(direction: Vec2, speed: f32, dt: f32) -> Vec2 {
     direction * speed * dt
 }
 
+/// Pure absolute UV offset at time `t`:
+/// `direction * speed * t`, wrapped at 1.0 per component —
+/// the same wrap the accumulated path applies per frame (the
+/// textures repeat, so the wrap is invisible). This is the
+/// §3.5 pinned evaluation: a pure function of `t`, so two
+/// evaluations at the same `t` agree exactly, with no
+/// accumulation drift.
+pub fn flow_offset_at(direction: Vec2, speed: f32, t: f32) -> Vec2 {
+    let raw = direction * speed * t;
+    Vec2::new(raw.x.fract(), raw.y.fract())
+}
+
+/// Write one plane's UVs as base + its current offset. A
+/// plane whose mesh is not (or no longer) in the store is
+/// skipped — the same tolerance the inline code had.
+fn write_flow_uvs(
+    meshes: &mut bevy::asset::Assets<Mesh>,
+    flow: &WaterFlow,
+    mesh_handle: &bevy::render::mesh::Mesh3d,
+) {
+    let Some(mut mesh) = meshes.get_mut(mesh_handle.id()) else {
+        return;
+    };
+    let uvs: Vec<[f32; 2]> = flow
+        .base_uvs
+        .iter()
+        .map(|[u, v]| [u + flow.offset.x, v + flow.offset.y])
+        .collect();
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+}
+
 /// Scroll every water plane's UVs by its flow. Runs in
 /// InGame on both app paths (registered in PlayerPlugin for
 /// the windowed path and ScreenshotPlugin for the screenshot
@@ -116,11 +152,37 @@ pub fn flow_uv_delta(direction: Vec2, speed: f32, dt: f32) -> Vec2 {
 /// plugins each carry one line). `Time` is optional: the
 /// headless unit-test app has no TimePlugin, and the system
 /// must no-op there, not panic.
+///
+/// §3.5 pin: when [`AnimTimeOverride`] is present (the
+/// screenshot path's `--anim-time`; inserted only in the
+/// screenshot branch of lib.rs, so it is absent on the
+/// phone), the offset is evaluated ABSOLUTELY from the
+/// override time — [`flow_offset_at`] — exactly the
+/// [`crate::uvanim::animate_uv_scroll`] pattern, so a
+/// screenshot A/B pair renders the river at the same phase
+/// every run. Without the override the system is unchanged:
+/// real-dt accumulation, byte-for-byte the pre-pin phone
+/// behaviour.
 pub fn animate_water_flow(
     time: Option<Res<Time>>,
+    anim_time: Option<Res<AnimTimeOverride>>,
     mut meshes: ResMut<bevy::asset::Assets<Mesh>>,
     mut query: Query<(&mut WaterFlow, &bevy::render::mesh::Mesh3d)>,
 ) {
+    // Pinned path: absolute evaluation from the override
+    // time. `Time` is not consulted — the override is the
+    // whole point of the deterministic render.
+    if let Some(anim_time) = anim_time {
+        let t = anim_time.0;
+        for (mut flow, mesh_handle) in query.iter_mut() {
+            if flow.speed <= 0.0 {
+                continue;
+            }
+            flow.offset = flow_offset_at(flow.direction, flow.speed, t);
+            write_flow_uvs(&mut meshes, &flow, mesh_handle);
+        }
+        return;
+    }
     let Some(time) = time else {
         return;
     };
@@ -137,15 +199,7 @@ pub fn animate_water_flow(
         // Wrap at 1.0: the textures repeat, so the wrap is
         // invisible, and it keeps the floats small forever.
         flow.offset = Vec2::new(flow.offset.x.fract(), flow.offset.y.fract());
-        let Some(mut mesh) = meshes.get_mut(mesh_handle.id()) else {
-            continue;
-        };
-        let uvs: Vec<[f32; 2]> = flow
-            .base_uvs
-            .iter()
-            .map(|[u, v]| [u + flow.offset.x, v + flow.offset.y])
-            .collect();
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+        write_flow_uvs(&mut meshes, &flow, mesh_handle);
     }
 }
 
@@ -439,6 +493,168 @@ mod tests {
                 "uv {i} v = {v}, expected {}",
                 base_uvs[i][1]
             );
+        }
+    }
+
+    #[test]
+    fn flow_offset_at_is_direction_times_speed_times_t_wrapped() {
+        // §3.5 pin, requirement (a): the pinned offset equals
+        // direction * speed * t mod 1, exactly.
+        // Axis case in exact binary values: 0.25 tiles/s for
+        // 6 s = 1.5 tiles -> wrapped to 0.5.
+        assert_eq!(flow_offset_at(Vec2::X, 0.25, 6.0), Vec2::new(0.5, 0.0));
+        assert_eq!(flow_offset_at(Vec2::X, 0.25, 0.0), Vec2::ZERO);
+        // Two-component case: (0.6, 0.8) * 0.5 * 3.0 =
+        // (0.9, 1.2) -> (0.9, 0.2).
+        let o = flow_offset_at(Vec2::new(0.6, 0.8), 0.5, 3.0);
+        assert!((o.x - 0.9).abs() < 1e-6, "x {o}");
+        assert!((o.y - 0.2).abs() < 1e-6, "y {o}");
+        // The river's own flow at t = 10 s: direction
+        // (0.883, 0.469), speed 0.393 -> raw (3.47, 1.84) ->
+        // (0.47, 0.84).
+        let o = flow_offset_at(Vec2::new(0.883, 0.469), 0.393, 10.0);
+        assert!((o.x - 0.472).abs() < 0.002, "x {o}");
+        assert!((o.y - 0.843).abs() < 0.002, "y {o}");
+    }
+
+    #[test]
+    fn flow_system_pins_offset_to_anim_time_override() {
+        // §3.5 pin at the system level: with an
+        // AnimTimeOverride present, (a) the offset lands on
+        // direction * speed * t mod 1 and the mesh UVs carry
+        // it, and (b) re-evaluating at the same override time
+        // changes nothing — absolute, no accumulation drift.
+        use bevy::app::App;
+        use bevy::asset::Assets;
+        use bevy::prelude::MinimalPlugins;
+        use bevy::render::mesh::Mesh3d;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(Assets::<Mesh>::default());
+        app.insert_resource(AnimTimeOverride(6.0));
+        app.add_systems(bevy::app::Update, animate_water_flow);
+        let (mesh, base_uvs) = water_plane_mesh((5, -11), -250.0);
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let entity = app
+            .world_mut()
+            .spawn((
+                WaterFlow {
+                    direction: Vec2::X,
+                    speed: 0.25,
+                    offset: Vec2::ZERO,
+                    base_uvs,
+                },
+                Mesh3d(handle.clone()),
+            ))
+            .id();
+        let read_uvs = |app: &App| -> Vec<[f32; 2]> {
+            let mesh = app
+                .world()
+                .resource::<Assets<Mesh>>()
+                .get(&handle)
+                .expect("water mesh still present");
+            match mesh.attribute(Mesh::ATTRIBUTE_UV_0).expect("uv attribute") {
+                VertexAttributeValues::Float32x2(uvs) => uvs.clone(),
+                _ => panic!("uvs are not float32x2"),
+            }
+        };
+
+        // The override branch does not consult Time, so the
+        // FIRST update already lands on the pinned value:
+        // 0.25 tiles/s * 6 s = 1.5 -> wrapped (0.5, 0).
+        app.update();
+        assert_eq!(
+            app.world().get::<WaterFlow>(entity).unwrap().offset,
+            Vec2::new(0.5, 0.0)
+        );
+        let uvs_first = read_uvs(&app);
+        for (i, [u, v]) in uvs_first.iter().enumerate() {
+            assert!(
+                (u - (base_uvs[i][0] + 0.5)).abs() < 1e-6,
+                "uv {i} u = {u}, expected {}",
+                base_uvs[i][0] + 0.5
+            );
+            assert!((v - base_uvs[i][1]).abs() < 1e-6, "uv {i} v = {v}");
+        }
+        // (b) Same override time, second evaluation: offset
+        // and UVs are bit-identical — nothing accumulated.
+        app.update();
+        assert_eq!(
+            app.world().get::<WaterFlow>(entity).unwrap().offset,
+            Vec2::new(0.5, 0.0)
+        );
+        assert_eq!(read_uvs(&app), uvs_first);
+    }
+
+    #[test]
+    fn flow_system_without_override_accumulates_as_before() {
+        // §3.5 pin, requirement (c) — regression: with NO
+        // AnimTimeOverride resource, the offset path is the
+        // pre-pin formula, offset = sum of direction * speed
+        // * dt over frames (wrapped). Manual 100 ms steps at
+        // 0.25 tiles/s: the first update reports delta 0 (no
+        // previous instant), then three advancing updates
+        // give 0.25 * 0.3 = 0.075.
+        use bevy::app::App;
+        use bevy::asset::Assets;
+        use bevy::prelude::MinimalPlugins;
+        use bevy::render::mesh::Mesh3d;
+        use bevy::time::TimeUpdateStrategy;
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.insert_resource(Assets::<Mesh>::default());
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            100,
+        )));
+        app.add_systems(bevy::app::Update, animate_water_flow);
+        let (mesh, base_uvs) = water_plane_mesh((5, -11), -250.0);
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let entity = app
+            .world_mut()
+            .spawn((
+                WaterFlow {
+                    direction: Vec2::X,
+                    speed: 0.25,
+                    offset: Vec2::ZERO,
+                    base_uvs,
+                },
+                Mesh3d(handle.clone()),
+            ))
+            .id();
+
+        app.update(); // delta 0 — nothing moves.
+        assert_eq!(
+            app.world().get::<WaterFlow>(entity).unwrap().offset,
+            Vec2::ZERO
+        );
+        app.update();
+        app.update();
+        app.update();
+        let offset = app.world().get::<WaterFlow>(entity).unwrap().offset;
+        assert!((offset.x - 0.075).abs() < 1e-6, "offset {offset}");
+        assert_eq!(offset.y, 0.0);
+        // And the mesh UVs are base + that accumulated offset.
+        let mesh = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&handle)
+            .expect("water mesh still present");
+        let VertexAttributeValues::Float32x2(uvs) = mesh
+            .attribute(Mesh::ATTRIBUTE_UV_0)
+            .expect("uv attribute present")
+        else {
+            panic!("uvs are not float32x2");
+        };
+        for (i, [u, v]) in uvs.iter().enumerate() {
+            assert!(
+                (u - (base_uvs[i][0] + 0.075)).abs() < 1e-6,
+                "uv {i} u = {u}, expected {}",
+                base_uvs[i][0] + 0.075
+            );
+            assert!((v - base_uvs[i][1]).abs() < 1e-6, "uv {i} v = {v}");
         }
     }
 
