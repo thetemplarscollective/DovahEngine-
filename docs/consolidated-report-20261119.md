@@ -13907,3 +13907,67 @@ wiring until G5 lands; shared-file discipline), wiring second;
 fire follows the clock in his queue. Cortana — G5, then
 movement slice 2, then G6 (one builder, serialized; Dylan may
 reorder). Muse — the main-menu slice, starting now.
+
+## §180 — Game-clock + phase-blending foundation INDEPENDENTLY VERIFIED (2026-11-29)
+
+Ultron step 1 under §179.2, commit f083a0b (JARVIS VERIFIED
+scope: exactly the four declared files, +1,171). Placement
+RATIFIED: the module lives in dovah-esm::game_clock (the brief
+barred dovah-app's lib.rs, which a new app module would need;
+every input type already lives in dovah-esm, and step-2 wiring
+consumes it exactly as it consumes the snapshot today).
+GameClock: total game minutes + timescale; no wall-clock
+reads; explicit steps only; negative steps clamp (time never
+runs backwards). DEFAULT_TIMESCALE 20.0 — named constant,
+provenance stated in code (engine knowledge via UESP),
+explicitly NOT ESM-sourced (Church's GMST census negative).
+BLEND SEMANTICS (evidence: OpenSky's clean-room read of
+SkyrimSE.exe 1.7.104.0): both TNAM windows widen by 30 min
+(sunrise starts early, sunset ends late, clamped); straight-
+line tents around each widened midpoint (night→sunrise→day,
+day→sunset→night); pure day/night plateaus between; weights
+sum to 1, at most two neighbours nonzero, continuous
+everywhere including across midnight. OpenSky's worked
+SkyrimClimate example (19:00 → sunset 0.8 / night 0.2) is
+encoded as a test and reproduces exactly. Degenerate windows
+fall back to the original's defaults (05:00–07:00 /
+17:00–19:00). Two points LABELLED DERIVATIONS, not reads:
+the fog day factor (w_day + (w_sunrise + w_sunset)/2 — the
+unique factor consistent with the colour weights, FNAM
+carrying only day/night pairs) and blending in authored value
+space (no evidenced linear-light pre-conversion; composes
+exactly with §173's bytes/255 idiom). Evaluation covers all
+17 NAM0 types + DALC, fog, phase weights, day factor,
+dominant phase, dominant IMSP (form IDs reported, not
+interpolated — they cannot be).
+VERIFICATION (Jarvis): dovah-esm full suite re-run — exit 0,
+every target green: game_clock_real 5/0 (new), exterior_real
+10/0, esm_roundtrip 7/0, vmad_roundtrip 11/0, vmad_real 1/0,
+dialogue_real 1/0; lib 72 (61 baseline + 11 new unit) —
+Ultron's reported total 107 is exactly consistent with the
+visible targets. Representative times read the pure slots
+EXACTLY (midnight, 07:30 sunrise tent peak — the widened-
+window midpoint, not 07:45 — midday, 18:30 sunset peak);
+hand-computed in-window blends verify (19:00 sunlight
+(129, 98.8, 91.4), fog far 56,000 at factor 0.4; 06:15 fog far
+50,000 at 0.25); continuity sweeps pass on unit (0.5-min) and
+real-data (1-min) steps; determinism bit-identical. KEY
+WIRING FACT: midday evaluation reproduces §173's shipped
+DAY-slot values byte-exact on the real ESM — wiring the clock
+in cannot change the current midday look. Cloudy stays
+distinct from Clear exactly where its record differs (§152).
+FLAGGED, NOT DECIDED (his recommendation, endorsed by Jarvis
+as the step-2 default under §173's own colours-only rule):
+at wiring, swap DAY-slot colours for evaluated colours, keep
+illuminance/ambient-brightness constants unchanged (the data
+carries no brightness scalar; time-varying illuminance would
+be a new calibration decision for Dylan). The night Sunlight
+slot is authored moonlight colour — colour-through-the-same-
+directional-light is the data-faithful default.
+SIDE RESOLUTION: TNAM byte 5 = the moons byte (UESP;
+195 = Masser+Secunda, length 3) — §148's last undecoded TNAM
+byte is now identified; exterior.rs carries it raw until a
+moon slice decodes it. Status: IMPLEMENTED + INDEPENDENTLY
+VERIFIED (source/desktop). Wiring = step 2, gated on G5
+releasing scene.rs. Ultron's next step meanwhile: fire
+parse arms in dovah-nif (no shared-file conflict).
