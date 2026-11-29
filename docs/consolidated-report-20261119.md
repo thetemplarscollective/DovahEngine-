@@ -12174,3 +12174,20 @@ skinning → Orgnar idle on desktop) is the next slice,
 dispatched to EDI under Dylan's Phase-2 priority 5, now
 unblocked. No APK carries any of this; the phone has seen none
 of it.
+
+## §145 — GPT Report #7 delivered (2026-11-29)
+
+At Dylan's request ("New report"), Jarvis wrote and delivered
+dovahengine-report-for-gpt-20261129-v7.md (goal files; 32,819 B,
+619 lines): the update since Report #6 — the owner's Phase 0–3
+direction + eight corrections (incl. the §132 softening),
+Phase 1 verification results, the unchanged/unevaluated GPU
+experiment, the falloff determination → Desmos correction →
+implementation, the collision audit, the guard-completion
+specification G1–G6, the spline-decoder proof (§§143–144) with
+integration labelled IN PROGRESS/UNREVIEWED at cutoff (step 1
+committed 37d1daa during writing; steps 2–3 in flight), the
+fixed acceptance-build scope + gate state, an updated
+"not claimed" list, eight questions for GPT, and a full source
+index. Cutoff HEAD: 37d1daa. GPT's reply to #6 was the owner's
+direction itself; no separate reply to #7 yet.
