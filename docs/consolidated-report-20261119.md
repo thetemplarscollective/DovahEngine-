@@ -13560,3 +13560,32 @@ uncommitted D4 code at anim.rs:1454/1493 — a missing dist3
 helper and a closure signature; his work-in-progress, NOT a
 defect in any committed state). Phone-tested NOT claimed;
 nothing in either protected build.
+
+## §174 — Independent verification: clean-HEAD suite 578/0/1 — G1–G3, mip gate, strafe+blend, consumption slice 1 all INDEPENDENTLY VERIFIED (desktop/source) (2026-11-29)
+
+Jarvis's own re-run, executed against a CLEAN worktree of HEAD
+(6b6ba8e + record commits; the main tree carries EDI's
+uncommitted anim.rs WIP, which does not compile mid-edit —
+§173 — so the verification ran in a detached worktree with
+test-data and vendor/ruffle symlinked from the main tree,
+shared target dir, under the build lock; worktree removed
+after): cargo test -p dovah-app --lib = 578 passed / 0 failed
+/ 1 ignored, 158.6 s. The tail shows the G3 real-data test
+passing; the run covers every test added by §§169–173.
+STATUS CHANGES (plan ladder, desktop/source rung):
+- G1–G3 (§169): IMPLEMENTED → INDEPENDENTLY VERIFIED.
+- Normal-map mip gate + D1 verdict (§170): the gate's unit
+  test is in the green run; verdict stands as recorded.
+- Sprint-strafe + zero-cap blend (§§171–172): INDEPENDENTLY
+  VERIFIED (her 578/0/1 independently reproduced).
+- Exterior consumption slice 1 (§173): IMPLEMENTED →
+  INDEPENDENTLY VERIFIED (his real-ESM test in the green run;
+  log budget was his desktop evidence, accepted as recorded).
+Count note: interleaved agent runs read 576–578 passed across
+the afternoon because each included different uncommitted
+states (the held NaN patch, in-flight tests); the COMMITTED
+tree's count is the one that stands: 578 passed / 0 failed /
+1 ignored at HEAD 6b6ba8e.
+Nothing here is phone-verified; no protected build is
+affected. Next per plan: Cortana G4 (FTST/HCLF) once EDI's D4
+commits free the tree; EDI's phases continue.

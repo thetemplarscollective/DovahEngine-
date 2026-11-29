@@ -38,11 +38,14 @@ this document at every § record.
 Status: RESEARCHED (falloff law PROVEN + implemented in tree
 outside protected builds; exterior data foundation IMPLEMENTED
 + INDEPENDENTLY VERIFIED §§152/157; K provisional).
+Consumption slice 1 IMPLEMENTED + INDEPENDENTLY VERIFIED
+(§§173/174): sun + ambient colours from the active weather's
+NAM0 DAY slot live in the renderer (colours only; phase
+labelled DAY until a game clock exists).
 Remaining implementation:
-- Exterior lighting consumption in the renderer: snapshot →
-  directional sun + ambient from weather NAM0, phase-aware
-  (sunrise/day/sunset/night slots), climate/region resolution
-  live. Desktop-verified against the data tables.
+- Exterior lighting consumption, later slices: phase-aware
+  evaluation (sunrise/day/sunset/night slots) once the
+  time-of-day clock lands; weather transitions.
 - Fog: DistanceFog from FNAM (near/far/power/max per phase).
 - Image spaces + eye adaptation (L5): IMSP per weather phase.
 - Spot/hemi light types for LIGH records that author them (L6);
@@ -171,11 +174,10 @@ rules apply).
 
 ### 9. NPC faces, clothing, appearances (owner: Cortana)
 Status: head assembly for file-less NPCs IMPLEMENTED (C12,
-in acceptance scope); G1–G3 IMPLEMENTED (§169 — donor
-appearance plumbing parse-only, Sons outfit fallback via donor
-DOFT 0x000274b1, donor-aware is_creature caller; Jarvis
-verification re-run pending a clean tree); G4–G6 RESEARCHED +
-specified (§141).
+in acceptance scope); G1–G3 IMPLEMENTED + INDEPENDENTLY
+VERIFIED (§§169/174 — donor appearance plumbing parse-only,
+Sons outfit fallback via donor DOFT 0x000274b1, donor-aware
+is_creature caller); G4–G6 RESEARCHED + specified (§141).
 Remaining: G4 FTST/HCLF → G5 skin-tint compositing (CPU
 bake, disk-cached) → G6 .tri morphs (largest; own slice).
 Acceptance: the five Riverwood guards on desktop match their
