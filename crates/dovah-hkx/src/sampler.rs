@@ -10,8 +10,10 @@
 //!   track plus one per float-track group; in both clips 400 bytes:
 //!   transform words read `[0x45, b1, b2, 0x00]`, the float word
 //!   reads `[3, 3, 3, 3]`).
-//! - After the header comes a stream of channel chunks. One chunk
-//!   form is fully identified: a u32 marker `(1 << 16) | segments`
+//! - After the header comes an interleaved stream in track
+//!   order: per-track static records (grammar proven — see the
+//!   `staticrec` module) and channel chunks. One chunk form is
+//!   fully identified: a u32 marker `(1 << 16) | segments`
 //!   followed by `segments + 2` knot-frame bytes (non-decreasing,
 //!   first 0, last frame doubled — a clamped knot vector), followed
 //!   by bit-packed control-point data at ≈5 bytes per knot. These
@@ -23,18 +25,23 @@
 //!
 //! What is NOT yet decoded (the exact gap):
 //! - A second chunk form (marker high half-word 3) dominates
-//!   `mt_idle`'s blocks; its knot/value grammar is unidentified, so
-//!   chunk boundaries there cannot be walked reliably.
-//! - The control-point dequantization (per-channel range + spline
-//!   basis) is not established for either form: 40-bit groups of
-//!   four 10-bit signed LSB-first fields are the best-supported
-//!   reading (exact loop closure where a clip loops), but adjacent
-//!   values in the general chunk population jump by up to full
-//!   scale, so the reading cannot be validated as plain component
-//!   data.
-//! - The chunk-to-track assignment is not established (the header
-//!   words do not correlate with chunk presence under any reading
-//!   tried).
+//!   `mt_idle`'s blocks; its knot vector is now identified
+//!   (`segments + 3` bytes, first and last knots tripled) and its
+//!   payload size is modeled, but its control-point field layout
+//!   is not proven, so chunk boundaries there cannot yet be
+//!   walked reliably enough to evaluate.
+//! - The control-point dequantization is not established for
+//!   either form: control points are packed in 40-bit groups, but
+//!   the uniform four-10-bit-field reading is refuted for
+//!   walk/idle chunks (one field jumps by exact ±256 steps while
+//!   the others stay smooth); a mixed-width layout in the
+//!   (≈12, ≈12, ≈11, ≈5) family scores 4–10× better on smoothness
+//!   and quaternion-norm metrics without a unique winner, and
+//!   per-chunk adaptation is unresolved.
+//! - The chunk-to-track assignment is established only
+//!   structurally (stream is in track order; a track's chunk
+//!   follows its static record) — not yet in the evaluated sense,
+//!   because chunk sizes are not fully modeled.
 //!
 //! Consequently [`sample_clip`] evaluates exactly what is proven:
 //! float tracks (static values) and the skeleton reference pose for

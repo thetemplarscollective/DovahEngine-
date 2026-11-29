@@ -18,6 +18,9 @@
 //!   time in seconds, producing one local transform per transform
 //!   track; [`AnimationBinding::bone_for_track`] maps tracks to
 //!   skeleton bones.
+//! - [`staticrec::parse_leading_static_records`] parses the
+//!   proven per-track static-record grammar at the head of a
+//!   block (see that module for the evidence record).
 
 pub mod binding;
 pub mod container;
@@ -25,6 +28,7 @@ pub mod packfile;
 pub mod sampler;
 pub mod skeleton;
 pub mod spline;
+pub mod staticrec;
 pub mod types;
 
 pub use binding::AnimationBinding;
