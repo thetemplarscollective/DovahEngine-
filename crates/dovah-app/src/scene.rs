@@ -4033,8 +4033,27 @@ pub fn skyrim_falloff(distance_m: f32, radius_m: f32, fade: f32) -> f32 {
 /// Point-light intensity (lux at the light's centre) for a LIGH
 /// base of the given Fade. Under the linear law the radius does
 /// not enter the intensity — it only sets the cutoff.
+/// K-sweep override for the §147 controlled Skyrim comparison:
+/// when the environment variable `DOVAH_K` parses as a finite
+/// f32 >= 0, it replaces SKYRIM_LIGHT_LUX_SCALE for this
+/// process. Unset or unparseable = the const, unchanged. This
+/// exists so the desktop K-sweep renders every candidate from
+/// one binary; it is disclosed in
+/// docs/riverwood-k-comparison-ultron-handoff-draft.md and is
+/// not a settings surface (the cfg file does not read it).
+fn light_lux_scale() -> f32 {
+    static OVERRIDE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        std::env::var("DOVAH_K")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|k| k.is_finite() && *k >= 0.0)
+            .unwrap_or(SKYRIM_LIGHT_LUX_SCALE)
+    })
+}
+
 fn skyrim_light_intensity(fade: f32) -> f32 {
-    SKYRIM_LIGHT_LUX_SCALE * fade
+    light_lux_scale() * fade
 }
 
 /// Camera exposure for a scene: OVERCAST outdoors (matches the
