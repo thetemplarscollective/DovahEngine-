@@ -11435,3 +11435,248 @@ EDI — dovah-hkx reader core + spline sampler proof (steps
 assignment once the sampler is proven offline). No APK until
 the v0.4.35 trials conclude — the tree now carries Waves 1–2
 complete, awaiting one post-experiment build.
+
+## §137 — Wave 3 complete (C12 + dovah-hkx); Dylan's scope expansion; Wave 4 research; GPT report #6 (2026-11-29)
+
+### §137.1 Wave 3 — C12 guards slice, commit dc97622 (Cortana)
+
+AssetProvider::facegen_form_ids() builds the FaceGen existence set
+from the already-built asset index (2,549 form IDs). For a known-
+absent file the resolver follows the NPC's appearance donor through
+its TPLT chain to the LCharGuard LVLN and assembles the head as
+[unique playable type-1 HDPT base for the donor's race/sex] + the
+donor's authored PNAM parts in order + HNAM extras inline. Parts
+bind through the §135 defect-1 machinery (BoneOverrideCache
+generalised: facegen_overrides → bone_overrides, caller decides
+what is a head part). With-file NPCs resolve byte-identically; no
+set supplied = pre-C12 behaviour everywhere. Per-guard: Imperial01
+0x000274ab ← EncGuardImperialM08 (5 parts); Imperial03 0x000274ad
+← EncGuardImperialM05 (7); Sons01 0x000274ae ← EncGuardSonsM04
+(6, incl. scar); Sons02 0x000274af ← EncGuardSonsF01 (5, female);
+Sons03 0x000274b0 ← EncGuardSonsM01 (7). The Sons previously
+resolved to NOTHING (their own RNAM is junk FoxRace data); they now
+resolve as people through their donors. Creature gate verified on
+the real ESM (chicken/cow/horse/wolf/mudcrab/Stump/giant → None).
+Deviations on record (handoff docs/riverwood-c12-impl-cortana-
+handoff-draft.md): LVLD Chance None not honoured in the donor pick
+(both lists are LVLD 0); tint/morphs NOT applied (NAM9, TINI/TINC/
+TINV, HCLF, FTST, HDPT texture swaps out of v1 — geometry, part
+set, frame, binding are the slice's claim); adjacent gaps noted,
+not fixed — the Sons' chain has no DOFT (body + head, no outfit;
+pre-existing leveled-template gap), cell.rs still flags them
+is_creature=true, and file-less Dremora/child NPCs stay headless
+(non-playable head bases by the game's own flags). Suite at the
+commit: dovah-app lib 558/0/1 (549 + 9 new), zero warnings.
+
+### §137.2 Wave 3 — dovah-hkx core, commit efb845c (EDI)
+
+New crate crates/dovah-hkx (19 files: crate + tests + handoff doc
++ the root Cargo.toml member line and Cargo.lock entry; NO existing
+crate source touched). Contents: Havok binary tagfile container
+reader (header, __classnames__, local/global/virtual fixup
+resolution, object directory from virtual fixups), typed views for
+hkaSkeleton, hkRootLevelContainer/hkaAnimationContainer,
+hkaAnimationBinding (empty map = identity track→bone), and the
+hkaSplineCompressedAnimation header, plus block/chunk structural
+analysis and the partial sampler. CORRECTION to the §134.4
+feasibility claim: Skyrim's shipped files have an EMPTY __types__
+section — the format is NOT self-describing in these files; class
+identity comes from __classnames__ + virtual fixups and member
+layouts are public format knowledge verified byte-for-byte against
+the data (each offset cross-checked on at least two files).
+Skeleton diff PROVEN (tests/skeleton_diff.rs; skeleton_probe
+example): HKX main skeleton 99 bones vs skeleton.nif 99 nodes;
+93/99 exact-name matches (6 absences structural: x_NPC LookNode /
+Translate / Rotate control bones; Shield/Weapon/Quiver vs the
+NIF's per-weapon node set); parents agree for all 93 except the
+two NIF wrapper roots; max |ΔT| = 3.05e-05, max |ΔR| = 4.77e-07,
+identity axis mapping. Clip facts: mt_idle = 99 transform tracks,
+4 float tracks, 275 frames, 9.13333 s; binding transform map empty
+(identity 99↔99); float tracks = skeleton slots [4,5,6,7], static
+1.0 per block. SAMPLER — the exact gap, no silent wrongness:
+dynamic transform tracks are NOT evaluated. (1) A second chunk
+form (marker high half-word 3) dominates mt_idle (70 candidate
+markers vs 1 identified-form chunk in block 1); its knot/value
+grammar is unidentified, so idle-class chunk boundaries cannot be
+walked reliably. The identified form ((1<<16)|segments + clamped
+knot ramp + ≈5 B/knot packed values) tiles mt_walkforward block 0
+into exactly 49 chunks, asserted. (2) Control-point
+dequantization unestablished: 40-bit groups of four 10-bit signed
+LSB-first fields are the best-supported reading (near-constant
+4th field ≈ quaternion w; exact loop closure) but adjacent values
+jump up to full scale (max |Δ| per field 1018/984/992/192 of
+1024), so it is not validated as plain component data.
+(3) Chunk→track assignment unknown. sample_bones returns the
+reference pose for transform tracks + the proven static floats
+and sets dynamic_tracks_evaluated=false whenever the active block
+contains chunk data. Static-path self-checks on mt_idle:
+translation-length deviation 0.0 (validates plumbing, NOT dynamic
+decode), quaternion-norm deviation 1.19e-07. Tests: dovah-hkx
+6/0; workspace lib suite 558/0/1 at the combined HEAD — EDI's full
+run independently corroborates §137.1's figure (Jarvis's third
+duplicate run was stood down after ~1 h queued behind the build
+lock; the figure rests on two independent full runs). HEAD is now
+efb845c. WAVE 3 COMPLETE. The dynamic spline decode is the single
+remaining animation blocker; engine integration (weight retention
+C3, per-frame skinning, Orgnar idle) remains the follow-on once a
+dynamic pose can be proven.
+
+### §137.3 Dylan's scope expansion (2026-11-29 ~01:39–01:40 EST)
+
+Verbatim bursts: "The fucked up trees the lighting engine too.
+Collision, physics" / "The main menu" / "The OG menus" / "Fire nor
+working" / "All of it." / "I want it EXAT" (= EXACT). The fix-
+everything order now covers trees, the lighting engine, collision,
+physics, the main menu, the original SWF menus, and fire, on top
+of the §134 register. Jarvis's reading, stated to Dylan and
+correctable: the order LIFTS his 2026-11-18 M5 menu pause; combat
+and forge FEATURE halts were not named and still stand (fire
+visuals ≠ forge features). Wave 4 research was dispatched on the
+expansion (Church ×3, Ultron ×1), all read-only, all delivered and
+Jarvis-verified the same night (§137.4).
+
+### §137.4 Wave 4 research — delivered + verified (handoffs uncommitted by design)
+
+(a) LIGHTING + TREES (Church; docs/riverwood-lighting-trees-
+church-handoff-draft.md). 12-item register L1–L12. Headlines:
+L1 — exteriors have NO Skyrim lighting data path (load_exterior
+never resolves WRLD LTMP; begin_spawning runs on invented
+constants: ambient 2400, fixed clear colour srgb(0.55,0.74,0.92),
+fixed sun) — ARCHITECTURE, rank 1. L2b NEW — the tree contradicts
+itself about the falloff law: the vendored shader runs Law B
+(pbr_lighting.wesl:147, att = range/(3.0·max(d,0.001)) — 7.11× at
+0.3 m, ≈2133× at the guard) while scene.rs's skyrim_falloff
+(:3952; test literally named …_is_linear_with_a_hard_cutoff), its
+comments, and LightData::fade's doc describe a LINEAR law, and
+the 30,000 lux scale was derived against the linear profile; the
+CPU mirror's only production callers are the inventory preview
+rig. L2 is CALIBRATION; the F14/Embry probes settle attribution
+only. L3 — LIGH flicker/pulse flags parsed (cell.rs:73/118),
+cast lights static. L4 — fog data fully parsed, ZERO DistanceFog
+in the app (Jarvis grep: 0) — cheapest architecture item. Also:
+L5 image spaces/eye adaptation absent; L6 spot/hemisphere spawn
+as points; L7 DALC parsed, unused; L8 shadow bias/count; L9 fixed
+sun, no clock/moon; L10 sun shadows off on phone (owner perf
+call); L11 effect-shader emissive black (fire-owned); L12 unused
+XCLL fields. OPEN VERIFICATION: §82 recorded the inn LGTM
+directional fade as 0.00 vs the struct doc's 1.0 — begin_spawning
+logs the resolved fade (scene.rs:4518-4531); the next inn startup
+log settles it. TREES: full NIF trees everywhere rendered (LOD
+child never draws; zero .bto/.btt/.lst references; no distant
+shell beyond the 3×3 block); T1 — mip coverage collapse (texels
+passing the 0.439 cutoff: 12.3% at mip 0 → ≈0–1% at mip 3+) only
+half-mitigated: anisotropy ships 4× (config.rs default; vanilla
+8–16×, higher arms never phone-compared) and the coverage-
+preserving alpha scale was never implemented (grep-absent);
+T2 — no sway, CONFIRMED missing; T3 — foliage normals flip,
+SUSPECTED low; T4 — distant billboards are a FEATURE on Skyrim's
+own .btt data (owner's call), not a defect fix. Do-not-redo list
+recorded (geometry exonerated, M13 alpha semantics, A2C reverted
+for cause).
+(b) COLLISION + PHYSICS (Church; docs/riverwood-collision-
+physics-church-handoff-draft.md). Data pipeline SOUND: full bhk
+family coverage, MOPP unwrapped, FloorGrid on real collision
+meshes (porch treads 0.26 m true), step/wall invariant holds.
+Gaps are the movement model: (1) NO WALL SLIDING — a blocked move
+cancels both axes AND vertical state (player.rs:474–486; Jarvis
+verified the code + its own comment); (2) POINT PLAYER — no
+capsule radius, destination-only sampling, no sweep (0.4 m/step
+at the 12 m/s sprint tunnels thin obstacles in 0.25 m cells;
+doors get a segment test at doors.rs:377, obstacles don't);
+(3) SPEEDS CONTRADICT THE GAME'S OWN MOVT DATA (measured from
+Skyrim.esm this session): ours 4.0 flat / sprint ×3 = 12.0
+(player.rs:393/397, Jarvis verified) / full-speed backpedal vs
+Skyrim run-forward 370 u/s = 5.29 m/s, backpedal-run 205 = 2.93,
+sprint 500 = 7.14. Also: no acceleration ramps, no slope term at
+all, no water interaction (Skyrim has NPC_Swimming_MT), NPCs
+walk-through ghosts at authored Z with no grounding check, hull
+tops unstandable (AABB), no fall damage. Coverage measured from
+the srf1 phone log (unique NIFs yielding usable collision): inn
+69/168 (41%), Trader 33/100 (33%), exteriors 152/248 (61%) +
+132/212 (62%) — unique-NIF not per-ref; obstacle-layer-less NIFs
+are walk-through by construction. 8 probes specified (P1 = the
+in-tree collision_audit example, not run — host ~1 GB free).
+(c) FIRE (Ultron; docs/riverwood-fire-ultron-handoff-draft.md).
+Fire is ABSENT, not broken, by two confirmed causes: dovah-nif
+has NO NiParticleSystem parse arm (Jarvis grep: zero references —
+blocks fall to Unknown) and effect-shader emissive returns
+[0,0,0] without the E1 override (lib.rs shader_emissive doc,
+Jarvis verified). Particle format DECODED from raw bytes and
+cross-verified on 6 systems (NiParticleSystem 165 B layout,
+13-byte modifier prefix + order ladder, CylinderEmitter, scale
+keys — flames 1.0→0.5 over 24 keys, smoke 1.0→2.0 over 120;
+gravity +112.5 flames / +7.2 smoke; birth rates 15.0/s flames +
+smoke, 7.5 embers, 8.4 chimney). Census: FireplaceWood01Burning
+×8 (inn ×3 + Alvor/Faendal/Gerdur/Trader/Sven), Campfire01-
+LandBurning ×1 (3 systems), FXSmokeRiverwoodSmith01 ×1 (pool
+130). CORRECTION: the forge has NO flame data in Riverwood
+(Smith01.nif zero FX blocks; flaming-forge ACTI 0x00048748 placed
+nowhere in the 17 cells) — forge visuals = its LIGH (rendered) +
+chimney smoke. No torches/braziers placed anywhere (negative
+finding). Slice DESIGNED: dovah-nif parse arms + app particles.rs
+CPU sim from parsed data, camera-facing quads, authored textures;
+inn slice 6 systems / 321 pool / ~105 alive; all-Riverwood worst
+case 20 systems / 1,161 pool / 2,322 tris. 3 format fields OPEN
+with a probe plan (AgeDeath lifespan unit; SimpleColor stop
+grouping; one EmitterCtlr tail integer). RISK R1: the existing
+flipbook flame cards render nothing on the phone (§10.4, cause
+never established) — the slice's first phone run pairs with the
+flame-opaque diagnostic override; acceptance phone-gated.
+(d) MENUS (Church; docs/riverwood-menus-church-handoff-draft.md).
+State: main menu ABSENT (AppState Loading→Spawning→InGame,
+lib.rs ~204 — Jarvis verified; first load hardwired to the inn);
+HUD + dialogue ORIGINAL via Ruffle (dialogue phone-verified);
+pause/journal, inventory, tween/magic/stats/map = Bevy stand-ins
+(real data); BARTER ABSENT ENTIRELY (Jarvis grep: 0 hits in app
+source — the Trader cannot trade); container ABSENT as a menu
+(USE = silent take-all, interact.rs:455); loading = stand-in,
+LSCR unparsed (299 records in the ESM). RUFFLE VERDICT: every
+probed menu is SWF v15, AVM1-only (zero DoABC), same CLIK
+packages (gfx.controls/managers/io.GameDelegate) the vendored
+Ruffle 0.7.1 + patches already runs for the HUD/dialogue — NO
+menu needs an unproven Ruffle capability; all gaps are host-side
+(B2 $-token load-time rewrite, B4 img:// provider, B6 phone
+safeRect, B8 UpdateItem3D composite, B9 save screenshots, F-UI-01
+open-cost). Main-menu slice DESIGNED (AppState::MainMenu +
+dialogue-pattern player for startmenu.swf; InitExtensions →
+SetPlatform(0) → sendMenuProperties with real list_saves(); NEW →
+ConfirmNewGame → StartNewGame into the existing first-load path;
+CONTINUE/LOAD drive save.rs; disclosed deviations: no char name/
+playtime in SaveData, blank screenshot pane, New Game → Riverwood
+run with Helgen/char-gen as named follow-ons). Order after:
+container → barter → inventory → journal → loading → favorites/
+magic/stats/tween → map. Owner's remaining calls recorded
+verbatim (keycaps on touch; dialogue gold-topic-vs-diamond; New
+Game destination; QUIT + version-string flags).
+
+### §137.5 GPT report #6 (connected) — delivered 2026-11-29
+
+At Dylan's request ("Connect all the reports for gpt"), Jarvis
+wrote and delivered dovahengine-report-for-gpt-20261129-v6-
+connected.md (~/workspace/goals/dovahengine-skyrim-engine-
+rewrite/files/; 65,505 B, 1,736 lines): a self-contained synthesis
+connecting GPT reports #1–#5, §§126–136, the six external reports,
+and every Wave 1–4 handoff, with status labels (PHONE-VERIFIED /
+CONFIRMED / IMPLEMENTED / DESIGNED / SUSPECTED / GATED / OPEN), a
+"what is not claimed" section, a connected build order, ten
+questions for GPT, and a full source index. Cutoff honesty: the
+report records dovah-hkx as uncommitted and the 558 suite as
+implementer-reported — both superseded within the hour by
+§137.2's commit and corroborating run; the report states its
+cutoff plainly and stands as written (a v6.1 refresh was offered
+to Dylan, his call). GPT's reply is not yet received.
+
+### §137.6 State after §137
+
+HEAD efb845c; suite 558/0/1 (two independent runs). Waves 1–3
+implemented in tree, NONE phone-verified; Wave 4 = verified
+research registers + designs, no code. Still gated/owed:
+Dylan's v0.4.35 phone trials (max 3, header-verified; no new APK
+until they conclude); the phone acceptance batch for the post-
+experiment build (defect 1 close-ups, door PH1–PH5, sconce 5 s
+close-up + log line, window panes, C12 guards, Embry two-angle
+probe, F14 horn-distance probe, collision probes P2–P8 as
+applicable); water Step 2a/2b (experiment); autosave freshness
+(own authorization); the dynamic spline decode (animation
+follow-on, EDI); GPT's reply to report #6. Combat and forge
+feature halts stand. Death tally 28.
