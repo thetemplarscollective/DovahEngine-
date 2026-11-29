@@ -21,8 +21,14 @@
 //! - [`staticrec::parse_leading_static_records`] parses the
 //!   proven per-track static-record grammar at the head of a
 //!   block (see that module for the evidence record).
+//! - [`block::decode_block`] walks a whole block — static
+//!   records and dynamic channel chunks interleaved — and
+//!   decodes every track's translation/rotation curves; the
+//!   sampler evaluates them (see that module for the evidence
+//!   record).
 
 pub mod binding;
+pub mod block;
 pub mod container;
 pub mod packfile;
 pub mod sampler;

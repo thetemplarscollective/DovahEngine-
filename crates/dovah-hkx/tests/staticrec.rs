@@ -158,6 +158,58 @@ fn walk_and_idle_prefix_ends_at_com_chunk() {
 }
 
 #[test]
+fn static_groups_decode_to_skeleton_ground_truth() {
+    // Round 2 Test 1 (the decisive ground-truth test): the
+    // static rotation groups of bones whose true rotations are
+    // known — the skeleton references of the weapon/anchor bones
+    // that sit unposed in bed_leftsleep — must decode to those
+    // references at quantization precision under
+    // `decode_rotation_group`. Measured max over these tracks:
+    // 0.147 degrees (Python audit vs 6-decimal references); the
+    // crate's full-precision references keep the same bound.
+    let (skeleton, clip) = load(BED_LEFTSLEEP);
+    let prefix = parse_leading_static_records(&clip, 0).expect("parse bed_leftsleep block 0");
+    let angle_deg = |a: [f32; 4], b: [f32; 4]| -> f32 {
+        let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        (2.0 * dot.abs().clamp(0.0, 1.0).acos()).to_degrees()
+    };
+    // Tracks: 40 AnimObjectL, 42 Shield, 60 Quiver, 61 WeaponAxe,
+    // 62 WeaponBack, 63 WeaponBow, 64 WeaponDagger, 65 WeaponMace,
+    // 66 WeaponSword — the corpus's most frequent groups, each
+    // independently verified in the Round 2 audit.
+    let mut checked = 0usize;
+    let mut worst = 0.0f32;
+    for track in [40usize, 42, 60, 61, 62, 63, 64, 65, 66] {
+        let decoded = prefix.records[track]
+            .rotation()
+            .unwrap_or_else(|| panic!("track {track} must store a static rotation group"));
+        let reference = skeleton.bones[track].reference.rotation;
+        let err = angle_deg(decoded, reference);
+        worst = worst.max(err);
+        checked += 1;
+        assert!(
+            err <= 0.25,
+            "track {track} ({}): decoded rotation is {err} degrees from the reference",
+            skeleton.bones[track].name
+        );
+    }
+    assert_eq!(checked, 9);
+    println!("ground truth: worst angular error {worst} degrees over {checked} tracks");
+    // Every one of bed's 87 groups decodes to a valid unit
+    // quaternion (the dropped-component reconstruction is only
+    // defined inside the unit ball).
+    let mut groups = 0usize;
+    for record in &prefix.records {
+        if let Some(q) = record.rotation() {
+            groups += 1;
+            let norm = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-5, "group norm {norm}");
+        }
+    }
+    assert_eq!(groups, 87);
+}
+
+#[test]
 fn bed_leftsleep_block_is_fully_static() {
     let (skeleton, clip) = load(BED_LEFTSLEEP);
     let prefix = parse_leading_static_records(&clip, 0).expect("parse bed_leftsleep block 0");

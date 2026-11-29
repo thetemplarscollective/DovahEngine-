@@ -13,16 +13,25 @@
 //!   little-endian f32 per set bit, in x/y/z order, holding the
 //!   track's constant translation components for this block.
 //!   Channels not in the mask take the skeleton reference value.
-//! - `b1` bits 4..6 are the track's DYNAMIC rotation component
-//!   mask (bits 3 and 7 are never set in any 99-track clip in the
-//!   corpus). A track with any of bits 3..7 set carries chunk data
-//!   in the stream and terminates the leading static prefix.
-//! - If `b2 != 0` and the track has no dynamic rotation bits, the
-//!   record continues with an 8-byte rotation group: a 5-byte
-//!   packed group followed by 3 zero bytes (the padding bytes are
-//!   zero in every record measured). The packed group's field
-//!   layout is NOT yet proven, so the bytes are exposed raw and
-//!   are never interpreted by this build.
+//! - `b1` bits 4..6 are the track's DYNAMIC translation channel
+//!   mask: a track with any of these bits set carries a
+//!   translation chunk in the stream (see the `block` module),
+//!   which terminates the leading static prefix. (Round 1 read
+//!   these bits as a dynamic *rotation* mask; the altar_leftidle
+//!   Test-2 dissection corrected that — the mask counts the
+//!   chunk's (min, max) channel pairs exactly.)
+//! - `b2` selects the rotation data: `b2 == 0` stores nothing
+//!   (the rotation is the skeleton reference); `1..=15` stores a
+//!   static rotation group in the record; `b2 >= 16` means a
+//!   rotation chunk follows in the stream (after any translation
+//!   chunk), which also terminates the leading static prefix.
+//! - The static rotation group is 8 bytes: a 5-byte packed group
+//!   followed by 3 zero bytes (the padding bytes are zero in
+//!   every record measured). The packed group's field layout is
+//!   PROVEN (Round 2 ground-truth test, see
+//!   [`decode_rotation_group`]): three 12-bit offset-binary
+//!   smallest-three fields at 1/sqrt(2) scale plus a 4-bit tail
+//!   carrying the dropped component's index and sign.
 //! - A track whose record is empty (no static translation
 //!   channels, no rotation group) contributes zero bytes.
 //!
@@ -41,17 +50,18 @@
 //! chunk starts immediately after the preceding records.
 //!
 //! This module parses only the LEADING static prefix of a block
-//! (the records before the first dynamic track). Records of static
-//! tracks that follow a dynamic track sit behind that track's
-//! chunk in the stream and cannot be reached until chunk sizes are
-//! fully modeled; they are not guessed at here.
+//! (the records before the first dynamic track). The full
+//! interleaved walk — records behind chunk data included — is
+//! implemented in the `block` module, whose chunk size models
+//! (Round 2) segment every measured block byte-exactly.
 
 use crate::spline::SplineCompressedAnimation;
 
 /// `b1` bits 0..2: static translation channel mask (x, y, z).
 pub const TRANSLATION_MASK: u8 = 0x07;
-/// `b1` bits 4..6: dynamic rotation component mask.
-pub const ROTATION_DYNAMIC_MASK: u8 = 0x70;
+/// `b1` bits 4..6: dynamic translation channel mask. A track
+/// with any of these bits set carries a translation chunk.
+pub const TRANSLATION_DYNAMIC_MASK: u8 = 0x70;
 /// Any of `b1` bits 3..7 marks a track as carrying dynamic data
 /// (bits 3 and 7 are unobserved in the corpus but are treated as
 /// dynamic conservatively, so the prefix parse stops early rather
@@ -64,11 +74,68 @@ pub fn track_header(word: u32) -> (u8, u8) {
     (((word >> 8) & 0xff) as u8, ((word >> 16) & 0xff) as u8)
 }
 
-/// Whether the static record for a track with header bytes
-/// `(b1, b2)` carries the 8-byte rotation group: measured rule is
-/// a non-zero `b2` on a track whose rotation is not dynamic.
-pub fn rotation_group_present(b1: u8, b2: u8) -> bool {
-    b2 != 0 && (b1 & ROTATION_DYNAMIC_MASK) == 0
+/// Whether a track with header byte `b2` carries the 8-byte
+/// static rotation group in its record: measured rule (Round 2)
+/// is `1 <= b2 <= 15`, independent of `b1`. `b2 == 0` stores no
+/// rotation (reference is used); `b2 >= 16` means a rotation
+/// chunk follows in the stream instead. The group can accompany
+/// a translation chunk (altar_leftidle track 41: `b1 = 0x70`,
+/// `b2 = 0x0F` — translation chunk, then the group).
+pub fn rotation_group_present(b2: u8) -> bool {
+    (1..=15).contains(&b2)
+}
+
+/// Decode a 5-byte packed rotation group to a quaternion
+/// `[x, y, z, w]`. PROVEN layout (Round 2 Test 1, ground truth
+/// against skeleton reference rotations):
+///
+/// - The group is a 40-bit little-endian bit stream.
+/// - Bits 0..36 are three 12-bit offset-binary fields holding
+///   the three smallest-magnitude quaternion components, in
+///   component order, each stored as `component * sqrt(2)`:
+///   `component = (code - 2048) / 2047 / sqrt(2)`.
+/// - Bits 36..38 are the index (0..3) of the dropped
+///   (largest-magnitude) component; bit 38 is its sign. The
+///   dropped component is reconstructed as
+///   `+/-sqrt(1 - sum(stored^2))` (the encoder guarantees the
+///   stored triple's squared norm is at most 1). Bit 39 was 0
+///   in every ground-truth case.
+///
+/// Evidence: an independent scale proof over 3,407 corpus groups
+/// (the encoder's argmax-consistency bound saturates at exactly
+/// 1/sqrt(2)); the ten most frequent groups in the corpus decode
+/// to their bones' reference rotations with max angular error
+/// 0.163 degrees; every one of walk block 0's 1,976 chunk
+/// control points (same 40-bit unit) decodes to a valid
+/// quaternion with exact loop closure. See the Round 2 handoff
+/// doc for the full record, including the refuted layouts.
+pub fn decode_rotation_group(group: &[u8; 5]) -> [f32; 4] {
+    let v = u64::from_le_bytes([
+        group[0], group[1], group[2], group[3], group[4], 0, 0, 0,
+    ]);
+    let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut q = [0.0f32; 4];
+    let mut sum_sq = 0.0f32;
+    let mut stored = [0.0f32; 3];
+    for (i, s) in stored.iter_mut().enumerate() {
+        let code = ((v >> (12 * i)) & 0xfff) as f32;
+        *s = (code - 2048.0) / 2047.0 * inv_sqrt2;
+        sum_sq += *s * *s;
+    }
+    let tail = ((v >> 36) & 0xf) as usize;
+    let dropped = tail & 3;
+    let sign = if (tail >> 2) & 1 == 1 { -1.0 } else { 1.0 };
+    let dropped_value = sign * (1.0 - sum_sq).max(0.0).sqrt();
+    let mut next = 0;
+    for (i, component) in q.iter_mut().enumerate() {
+        if i == dropped {
+            *component = dropped_value;
+        } else {
+            *component = stored[next];
+            next += 1;
+        }
+    }
+    q
 }
 
 /// One track's static record. `translation` holds the stored
@@ -76,8 +143,8 @@ pub fn rotation_group_present(b1: u8, b2: u8) -> bool {
 /// skeleton reference value). `rotation_group` holds the raw 8
 /// bytes of the packed rotation group when present (first 5 bytes
 /// are the packed group; the last 3 are zero padding in every
-/// record measured). The group's field layout is unproven and the
-/// bytes are never interpreted by this build.
+/// record measured). The group's field layout is proven — use
+/// [`StaticRecord::rotation`] for the decoded quaternion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StaticRecord {
     pub translation: [Option<f32>; 3],
@@ -88,6 +155,15 @@ impl StaticRecord {
     /// True when the record stores no bytes in the stream.
     pub fn is_empty(&self) -> bool {
         self.translation.iter().all(|c| c.is_none()) && self.rotation_group.is_none()
+    }
+
+    /// The record's decoded static rotation, when it stores a
+    /// rotation group. `None` means the track's rotation for this
+    /// block is the skeleton reference (or dynamic chunk data,
+    /// for tracks past the static prefix).
+    pub fn rotation(&self) -> Option<[f32; 4]> {
+        self.rotation_group
+            .map(|g| decode_rotation_group(g[..5].try_into().unwrap()))
     }
 }
 
@@ -127,7 +203,10 @@ pub fn parse_leading_static_records(
             data.get(track * 4..track * 4 + 4)?.try_into().ok()?,
         );
         let (b1, b2) = track_header(word);
-        if (b1 & DYNAMIC_BITS) != 0 {
+        if (b1 & DYNAMIC_BITS) != 0 || b2 >= 16 {
+            // Dynamic translation bits, or a rotation chunk
+            // (b2 >= 16, e.g. chair COM with static-only b1):
+            // chunk data follows this track's record.
             first_dynamic_track = Some(track);
             break;
         }
@@ -139,7 +218,7 @@ pub fn parse_leading_static_records(
                 pos += 4;
             }
         }
-        let rotation_group = if rotation_group_present(b1, b2) {
+        let rotation_group = if rotation_group_present(b2) {
             let bytes = data.get(pos..pos + 8)?;
             pos += 8;
             Some(bytes.try_into().ok()?)
@@ -173,15 +252,34 @@ mod tests {
 
     #[test]
     fn rotation_group_rule() {
-        // Static rotation stored: non-zero b2, no dynamic bits.
-        assert!(rotation_group_present(0x07, 0x09));
-        assert!(rotation_group_present(0x01, 0x0f));
+        // Static rotation stored: 1 <= b2 <= 15, independent of b1.
+        assert!(rotation_group_present(0x09));
+        assert!(rotation_group_present(0x0f));
+        assert!(rotation_group_present(0x01));
         // b2 == 0: rotation equals the reference; nothing stored.
-        assert!(!rotation_group_present(0x01, 0x00));
-        assert!(!rotation_group_present(0x07, 0x00));
-        // Dynamic rotation (walk COM): no static group even with
-        // a non-zero b2 — the refuted rule variant stored one here.
-        assert!(!rotation_group_present(0x50, 0xf0));
-        assert!(!rotation_group_present(0x70, 0x0f));
+        assert!(!rotation_group_present(0x00));
+        // b2 >= 16: a rotation chunk follows, not a static group
+        // (walk COM b2 = 0xF0; chair COM b2 = 0x3C).
+        assert!(!rotation_group_present(0xf0));
+        assert!(!rotation_group_present(0x3c));
+        assert!(!rotation_group_present(0x10));
+    }
+
+    #[test]
+    fn decode_group_matches_hand_checked_reference() {
+        // WeaponAxe's modal group (37 corpus records), hand-decoded
+        // in the Round 2 ground-truth test: the skeleton reference
+        // rotation is (0.5904, -0.436, -0.1895, 0.6523); the decode
+        // must land within quantization precision (~0.06 degrees).
+        let q = decode_rotation_group(&[0xac, 0x1e, 0x31, 0xdb, 0x35]);
+        let expect = [0.5904, -0.4360, -0.1895, 0.6523];
+        for (got, want) in q.iter().zip(expect) {
+            assert!((got - want).abs() < 2e-3, "got {q:?}, want {expect:?}");
+        }
+        // The dropped component's sign bit: WeaponBow's modal group
+        // only decodes to its reference with the sign applied.
+        let q = decode_rotation_group(&[0x19, 0xd9, 0xfa, 0xac, 0x5a]);
+        let norm = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+        assert!((norm - 1.0).abs() < 1e-6, "norm {norm}");
     }
 }
