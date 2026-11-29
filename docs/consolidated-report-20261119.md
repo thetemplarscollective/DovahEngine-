@@ -12747,3 +12747,83 @@ badging/sha/lockfile, stop-on-failure) and the gate: build
 only after the trials are evaluated; if the cap evaluation
 argues against the cap, the manifest is amended BEFORE
 building, never silently.
+
+## §157 — Weather-preservation audit: one real defect found and fixed (2026-11-29)
+
+Cortana's §155 audit (commit 36b91d4; JARVIS VERIFIED: scope
+re-read — exterior.rs + tests + handoff only; full dovah-esm
+suite re-run by Jarvis: lib 57/0, exterior_real 10/0, all
+green). FINDING: FormIDs and probabilities were already intact
+(full (form, chance, global) triples in file order; resolution
+by exact FormID only; no name-based lookup anywhere in the
+snapshot path, so no _A-merge mechanism existed) — BUT the
+complete colour tables never reached the snapshot: §152's
+resolve_exterior_lighting carried the lists without ever
+resolving the WTHR records, so Dylan's requirement (complete
+NAM0 + FNAM + DALC×4 + IMSP×4 THROUGH the snapshot) was unmet.
+FIX (minimal, dovah-esm only): ResolvedWeather +
+ExteriorLightingSnapshot.weather_payloads — every distinct
+listed variant's full payload keyed by exact FormID in
+first-reference order, with a weather_payload(form_id)
+accessor; resolution is now FAIL-LOUD (a listed variant
+missing/unparseable → resolve returns None instead of a
+silently truncated snapshot; declared behaviour change).
+Weather ID 0 names no weather by the format's convention (no
+zero entries in the Riverwood data). New test T9 proves
+preservation end-to-end through the snapshot over the
+Riverwood cell: the exact 7 RDWT triples (sum exactly 100),
+the fallback [(0x12f89, 100, 0)], the payload set = exactly
+those 7 FormIDs, each payload STRUCTURALLY EQUAL to a direct
+parse_weather_lighting read of its own record, and the _A
+anchors asserted on the snapshot payloads (Clear_A Ambient
+day red 170 vs Clear (180,192,197); both _A tables ≠ bases').
+§152 contract otherwise intact; XEMI path byte-identical.
+Status: source/test verification only; app calls none of it.
+
+## §158 — Church's §155 deliverables: the exact Riverwood weather table + authoritative-comparison requirements (2026-11-29)
+
+WEATHER TABLE (commit 9c491a4, docs/riverwood-weather-table-
+church-draft.md; fresh probe vs the real ESM; RDWT 84 B;
+globals all 0; sum verified 100). WeatherPineForest
+(0x0002a72d) RDWT, in order: SkyrimClear 0x0000081a — 35;
+SkyrimCloudy 0x00012f89 — 35; SkyrimFog 0x000c821e — 10;
+SkyrimCloudy_A 0x0010e1f1 — 5; SkyrimClear_A 0x0010e1f2 — 5;
+SkyrimStormRain 0x000c8220 — 5; SkyrimOvercastRain 0x000c821f
+— 5. CROSS-VERIFIED independently: Cortana's T9 (§157)
+asserts the identical 7 triples through a different code path.
+Climate membership measured across all 6 CLMT records: Clear
+is DefaultClimate's sole WLST entry; Cloudy is SkyrimClimate's
+sole entry AND BloatedMansClimate's; Fog, both _A variants,
+StormRain, OvercastRain appear in NO climate's WLST. _A
+identity (record content only): FNAM/DATA byte-identical to
+bases; NAM0 differs (fresh counts match §152 exactly); AND
+each _A uniquely carries MODL/MODT fields its base lacks —
+aurora sky models (Sky\SkyrimAuroraGB.nif /
+Sky\SkyrimAuroraRY.nif) — a behavioural difference beyond
+colour tables, recorded for the renderer slices.
+REQUIREMENTS (commit e40a3fc, docs/riverwood-authoritative-
+comparison-requirements-church-draft.md): built on a §150
+failure ledger F1–F8 (unrecorded platform; unrecorded
+brightness — the fatal one; gamma/INI/display chain; mod
+state; lossy WebP provenance; the mirror; approximate scene
+state; our own unreadiness). Requirements R1–R5 (unmodded,
+brightness default + recorded, fGamma/INI recorded, platform/
+version recorded, HDR off, no downstream processing), R6–R8
+(native lossless PNG, first-generation, fixed recorded
+resolution, orientation landmark-verified on receipt), R9–R14
+(scene protocol reusing §150's anchor geometry verbatim —
+NEAR (−6.5,0,2.3) d=3.45 att 0.785; MID (−5.3,0,2.3) d=3.91
+att 0.724; FAR (−11.2,0,2.8) d=5.37 att 0.481; balcony pose in
+engine and player terms; FOV recorded; midday ±1 h; no carried
+light; three frames for flicker-phase median), a 13-row
+metadata checklist completable in minutes, R15–R17 OUR-SIDE
+readiness (the FAR cause must be demonstrated and the anchors
+re-validated against the budget BEFORE Dylan's capture session
+is spent), and a pre-registered analysis contract (§150 method
++ ±15% tolerance unchanged; a dim-floor LEVEL GATE runs first;
+extension sweep {50,000, 65,000} registered in advance;
+CONFIRM/DRIFT/INCONCLUSIVE rules with the fallback named now).
+Status: both documents are DESIGNED/SPECIFIED-class evidence —
+the table is measured fact; the requirements await Dylan's
+capture session, which itself waits on R15 (Ultron's FAR
+investigation, in flight).
