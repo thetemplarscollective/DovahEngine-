@@ -13160,3 +13160,55 @@ system per build with pre-registered phone batches.
 QUEUED to running agents by message: Cortana (movement slice 1
 after D5), Ultron (exterior consumption slice 1 after the mip
 diagnostic).
+
+## §167 — Church's D4 audit: casing rule proven unambiguous; icewraith/witchlight are two-layer rigs — §160 CORRECTED (2026-11-29)
+
+Commit 9def189 (doc only; JARVIS VERIFIED scope; probe
+untracked + disclosed; scratch in ~/workspace/church-audit-
+scratch/).
+PART A — CASING: Dylan's rule (exact priority; case-insensitive
+fallback only where unambiguous) is PROVABLY satisfiable
+corpus-wide. Measured: 307 skeleton.hkx → 305 skeleton-bearing
+(350 hkaSkeleton objects, 4,886 bone entries; the 2 exceptions
+are draugr_skeleton.hkx behaviour files with no hkaSkeleton);
+4,219 actor NIFs, 0 parse failures, 22,894 palette names. ZERO
+same-lowercase name pairs inside any single resolution target
+(skeleton, per-file main+ragdoll union, NIF node set, NIF
+palette set) — ambiguity is impossible by construction.
+Exercised folder-paired resolution of all 22,894 palette
+names: 9,215 exact, 7 CI-unique, 0 CI-ambiguous. The 7 are
+exactly §160's blockers: chicken/atronachstorm/skeever
+HEAD→Head; cow SPINE1/SPINE2→Spine1/Spine2. Cross-family
+casing variants exist (9 skeleton-bone keys, e.g. hmdaedra
+"NPC L ForeArm" vs "Forearm") but each family's palette exactly
+matches its own skeleton, so the fallback never fires there.
+Scope note: armour NIFs not enumerated as queries — they
+resolve against the character skeleton, which the within-target
+proof covers.
+PART B — ICEWRAITH + WITCHLIGHT: MECHANISM IDENTIFIED for
+both, and §160's "rigs genuinely disjoint" is CORRECTED (an
+erratum owed to Report #9 §4.5, which repeated it). They are
+TWO-LAYER rigs: (1) Havok layer — skeleton.hkx + clips bind
+cleanly, track counts equal skeleton bone counts EXACTLY
+(icewraith 19/19 in 16/16 clips; witchlight 2/2 in 7/7; wisp
+control 52/52 in 43/43); (2) NIF layer — skeleton.nif is the
+operative rig and a SUPERSET: every Havok bone by name PLUS
+follower bones driven by BSLagBoneController blocks, count-
+exact in 3/3 rigs (icewraith 11 controllers = segments
+IW Seg01..11 chained NPC Root → IW Head → Seg01…Seg11 under
+the Havok-animated head; witchlight 1 = 1 — its body skins
+100% to "Witchlight Body Lag" under NPC Root → Witchlight
+Body; wisp 20 = 20). The undulation is procedural spring-
+follow on the lag chain; no clip or NIF controller names a
+Seg bone. THE GAME'S PAIRING RULE (measured): palette ⊆
+skeleton.nif node names; clips drive the subset they name;
+lag bones follow procedurally — bind-pose rigid follow is the
+faithful static approximation; lag spring parameters NOT
+field-decoded (the named open remainder).
+CONSEQUENCE: adopting the casing rule + the corrected pairing
+unblocks all six §160 families (4 by fallback, 2 by pairing).
+EDI's D4 validation half is now tasked (after parity, before
+the shared-joint study): apply both rules in the validation
+path, re-validate the 6, regression-check the 39 (wisp as the
+control — it validated under §160 DESPITE the same superset
+structure, which is how the pairing error hid).
