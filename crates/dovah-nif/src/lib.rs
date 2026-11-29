@@ -4129,6 +4129,208 @@ impl NifFile {
         }
         out
     }
+
+    /// The retained skinning data of every skinned shape in this
+    /// file (animation slice): for each shape whose skin instance,
+    /// partition, and data all resolve, the per-vertex bone
+    /// weights, the bone palette (node names + `NiSkinData` bone
+    /// transforms), the geometry skin transform, and the UNSKINNED
+    /// vertex data the bind bake consumes — everything
+    /// [`mesh_from_skin`](Self::mesh_from_skin) uses and discards.
+    /// Paired with [`RetainedSkin::apply_pose`], a shape can be
+    /// re-skinned under any pose without re-reading the file; with
+    /// the bind-pose bone worlds it reproduces the baked
+    /// [`Mesh`] exactly (proven in `tests/skin_retention.rs`).
+    ///
+    /// Entries are in block order, keyed by shape name. A shape
+    /// whose render path does NOT go through the skin partition
+    /// (a `BSTriShape` with inline vertices — the partition is
+    /// ignored there) is still listed when its skin links resolve;
+    /// callers pair entries with meshes whose `skinned` flag is
+    /// set, which is exactly the set `mesh_from_skin` produced.
+    pub fn retained_skin(&self) -> Vec<(String, RetainedSkin)> {
+        let mut out = Vec::new();
+        for block in &self.blocks {
+            let (shape, dynamic_positions) = match block {
+                Block::BsTriShape(shape) => (&**shape, None),
+                Block::BsDynamicTriShape(dynamic) => {
+                    (&dynamic.shape, Some(dynamic.dynamic_positions.as_slice()))
+                }
+                _ => continue,
+            };
+            if shape.skin < 0 {
+                continue;
+            }
+            let Some(Block::SkinInstance(instance)) = self.block(shape.skin) else {
+                continue;
+            };
+            let Some(Block::SkinPartition(partition)) = self.block(instance.partition) else {
+                continue;
+            };
+            let Some(Block::SkinData(skin_data)) = self.block(instance.data) else {
+                continue;
+            };
+            let nverts = partition.vertices.len();
+            if nverts == 0 {
+                continue;
+            }
+            if let Some(dyn_pos) = dynamic_positions {
+                // Partition vertex i pairs with dynamic vertex i.
+                if dyn_pos.len() != nverts {
+                    continue;
+                }
+            }
+            // Per-global-vertex weights, resolved exactly as the
+            // bake resolves them: the first partition that lists a
+            // vertex wins (partitions overlap at dismember seams).
+            let mut vertex_weights: Vec<Vec<(u16, f32)>> = vec![Vec::new(); nverts];
+            for part in &partition.partitions {
+                for (local_idx, w) in part.weights.iter().enumerate() {
+                    let global = part
+                        .vertex_map
+                        .get(local_idx)
+                        .copied()
+                        .unwrap_or(local_idx as u16) as usize;
+                    if global < nverts && vertex_weights[global].is_empty() {
+                        vertex_weights[global] = w.clone();
+                    }
+                }
+            }
+            let raw_positions: Vec<Vec3> = partition
+                .vertices
+                .iter()
+                .enumerate()
+                .map(|(vi, v)| {
+                    if let Some(dyn_pos) = dynamic_positions {
+                        dyn_pos[vi]
+                    } else {
+                        v.position.unwrap_or([0.0, 0.0, 0.0])
+                    }
+                })
+                .collect();
+            let attrs = bs_attributes(&partition.vertices);
+            out.push((
+                shape.av.net.name.clone(),
+                RetainedSkin {
+                    bone_names: instance
+                        .bones
+                        .iter()
+                        .map(|b| self.node_name(*b).unwrap_or("").to_string())
+                        .collect(),
+                    bone_skins: instance
+                        .bones
+                        .iter()
+                        .enumerate()
+                        .map(|(bi, _)| {
+                            skin_data
+                                .bones
+                                .get(bi)
+                                .map(|b| b.transform)
+                                .unwrap_or_else(Transform::identity)
+                        })
+                        .collect(),
+                    geom_skin: skin_data.skin_transform,
+                    vertex_weights,
+                    raw_positions,
+                    raw_normals: attrs.normals,
+                    raw_tangents: attrs.tangents,
+                    raw_bitangents: attrs.bitangents,
+                },
+            ));
+        }
+        out
+    }
+}
+
+/// Retained skinning data for one skinned shape (animation
+/// slice): everything the bind bake in `mesh_from_skin` consumes,
+/// kept instead of discarded, so a later pose can re-skin the
+/// shape. Produced by [`NifFile::retained_skin`].
+#[derive(Debug, Clone)]
+pub struct RetainedSkin {
+    /// Bone palette: the skin instance's bone node names, in
+    /// instance order. An empty name means the bone node did not
+    /// resolve to a named node in this file.
+    pub bone_names: Vec<String>,
+    /// Per-palette-bone `NiSkinData` bone transform (BoneSkin),
+    /// in instance order (identity when the data block is short —
+    /// the bake's own fallback).
+    pub bone_skins: Vec<Transform>,
+    /// The `NiSkinData` skin transform (GeomSkin).
+    pub geom_skin: Transform,
+    /// Per-vertex (palette index, weight) pairs, first-partition-
+    /// wins — the bake's own resolution, owned.
+    pub vertex_weights: Vec<Vec<(u16, f32)>>,
+    /// Unskinned vertex positions: the dynamic section's for a
+    /// `BSDynamicTriShape`, else the partition's — the positions
+    /// the bake transforms.
+    pub raw_positions: Vec<Vec3>,
+    /// Unskinned normals (empty when the shape carries none).
+    pub raw_normals: Vec<Vec3>,
+    /// Unskinned tangents (empty when the shape carries none).
+    pub raw_tangents: Vec<Vec3>,
+    /// Unskinned bitangents (empty when the shape carries none).
+    pub raw_bitangents: Vec<Vec3>,
+}
+
+impl RetainedSkin {
+    /// Per-bone skinning matrices from per-bone WORLD transforms
+    /// in palette order: `World_b ∘ BoneSkin_b ∘ GeomSkin` — the
+    /// M12 bind formula with the caller's worlds in place of the
+    /// bind worlds. A palette bone whose world is missing from
+    /// the slice gets the identity world; callers that cannot
+    /// resolve every palette bone should not call this (the app
+    /// slice fails closed instead).
+    pub fn bone_matrices(&self, bone_worlds: &[Transform]) -> Vec<Transform> {
+        self.bone_names
+            .iter()
+            .enumerate()
+            .map(|(bi, _)| {
+                let world = bone_worlds
+                    .get(bi)
+                    .copied()
+                    .unwrap_or_else(Transform::identity);
+                world
+                    .compose(&self.bone_skins[bi])
+                    .compose(&self.geom_skin)
+            })
+            .collect()
+    }
+
+    /// Skin the raw geometry with full per-bone matrices
+    /// (`World_b ∘ BoneSkin_b ∘ GeomSkin`, palette order):
+    /// positions by the weighted blend, directions by the
+    /// weighted rotation — the same helpers, in the same order,
+    /// as the bind bake, so the bind pose reproduces the baked
+    /// mesh exactly. Returns (positions, normals, tangents,
+    /// bitangents); a direction array is empty when the shape
+    /// carries none.
+    pub fn apply_pose(
+        &self,
+        bone_mats: &[Transform],
+    ) -> (Vec<Vec3>, Vec<Vec3>, Vec<Vec3>, Vec<Vec3>) {
+        let positions = self
+            .raw_positions
+            .iter()
+            .enumerate()
+            .map(|(vi, v)| apply_weighted(bone_mats, &self.vertex_weights[vi], *v))
+            .collect();
+        let rotate = |dirs: &[Vec3]| -> Vec<Vec3> {
+            if dirs.is_empty() {
+                return Vec::new();
+            }
+            dirs.iter()
+                .enumerate()
+                .map(|(vi, d)| rotate_weighted(bone_mats, &self.vertex_weights[vi], *d))
+                .collect()
+        };
+        (
+            positions,
+            rotate(&self.raw_normals),
+            rotate(&self.raw_tangents),
+            rotate(&self.raw_bitangents),
+        )
+    }
 }
 
 /// The non-position attributes of a `BsVertex` array, extracted
