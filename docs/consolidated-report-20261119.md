@@ -12652,3 +12652,22 @@ then fog), the FAR-anchor lighting-accounting investigation
 (§150), G1–G6 guard completion slices, the main-menu slice,
 and the NPC-animation generalization (optimization first —
 11.39 ms/NPC is the measured starting point).
+
+## §154 — GPT Report #8 delivered (2026-11-29)
+
+At Dylan's request, Jarvis wrote and delivered
+dovahengine-report-for-gpt-20261129-v8.md (goal files; 31,218 B,
+597 lines): the update since Report #7 — Dylan's eight
+decisions (§146), the K re-audit and withdrawn derivation
+(§147), the INCONCLUSIVE controlled comparison with its
+findings (§150), the verified Orgnar animation integration
+(§149), the XRDS settlement (§151), the exterior foundation
+spec → implementation with its two spec corrections (§§148,
+152), errata to Report #7 (8.14×; ratios 1.076/1.786; the
+0.33 derivation), an updated "not claimed" list, and eight
+questions for GPT (reference-free K routes; the FAR anomaly's
+candidate mechanisms; skinning-cost optimization order; bind
+alignment generality; the distributional-invariant standard;
+_A weather axes; queue critical-path check; cross-report
+consistency). Cutoff HEAD: 86e7852; no work in flight at
+cutoff. Awaiting GPT's reply via Dylan.
