@@ -13018,3 +13018,26 @@ mirror absolute accuracy at MID/FAR carries a bounded,
 unexplained residual (+13.5%/+22.1%) with the shadow candidate
 refuted and the normal-map filtering candidate named, not
 demonstrated.
+
+## §162 — GPT Report #9 delivered (2026-11-29)
+
+At Dylan's request, Jarvis wrote and delivered
+dovahengine-report-for-gpt-20261129-v9.md (goal files; 27,308 B,
+534 lines): all five §155 deliverables — the FAR cause
+demonstrated (§159) with the bounded residual and the refuted
+shadow candidate (§161); the Orgnar cost breakdown (§160 D1);
+the tested GPU-skinning design (numerical proof; per-shape
+joint sets; the render-parity comparison IN FLIGHT at cutoff
+and labelled as such in §4.4 of the report); the exact
+Riverwood weather table, cross-verified (§158), with the
+preservation defect and fix (§157) and the named sky-model
+payload gap; the preserved acceptance manifest (§156). Plus
+corrections to Report #8 (the FAR "defect lead" framing; the
+candidate list that missed the cause; R16 ratios superseded;
+the 11.391 ms decomposed), an updated "not claimed" list, and
+eight questions for GPT (mirror-variant worth; per-shape joint
+structure; disjoint-rig mechanism; casing-collision safety;
+CPU-fix vs GPU-path crossover; aurora as weather state;
+sequencing; cross-report consistency). Cutoff HEAD: 668320a.
+EDI's render comparison remains in flight; its result lands
+as an addendum + § record when it completes.
