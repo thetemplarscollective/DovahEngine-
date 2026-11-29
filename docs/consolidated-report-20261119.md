@@ -11898,3 +11898,41 @@ is precisely that they didn't); K re-derived with its method
 stated in the commit; nothing else changes. This lands in the
 TREE for a post-acceptance build; the §138.3 acceptance build
 scope is unchanged (it does not carry the falloff change).
+
+## §140 — Falloff correction: the Desmos graph resolves the residue — vanilla is F(1 − (d/R)²) (2026-11-29)
+
+The live-browser read of the ISL author's Desmos calculator
+("ISL Calcs v2", https://www.desmos.com/calculator/qrol6ltk9g;
+Nexus itself bot-blocked the cloud browser, the link was
+recovered via the Modding.wiki ISL page reproducing the same
+description text) returned the expressions verbatim. The RED
+curve — the author's representation of VANILLA falloff — is
+Expression 1: **F(1 − (x/r)²)**. Sliders as displayed: F = 1.2,
+r = 3.5. The green curve is the author's own inverse-square
+design (I/(x² + s²/2) × a smoothstep window g) and is not
+vanilla data.
+
+CORRECTION TO §139: the determined form is the (1 − x²) shape —
+Fade × (1 − (d/Radius)²), zero at Radius — NOT the pure linear
+(1 − x) ramp §139 headlined, and not the (1 − x)² cousin in
+Church's candidate table either. Church's protocol had flagged
+exactly this residue (MODERATE-HIGH, one named check) and the
+check has now decided it: the graph is the most specific
+artifact in the evidence base — an explicit equation from the
+author whose Community Shaders code hooks the engine's own
+BSLight::GetLuminance — and it supersedes the looser word
+"linear" in the CS mode-flag naming. What survives §139 intact:
+Law B (1/d) is NOT Skyrim's law (HIGH confidence — the graph's
+vanilla curve is ≈1.0 at the source with a hard zero at radius,
+the opposite shape from Law B's near-field spike); Fade is a
+pure intensity multiplier; K = 30,000 is not evidence and is
+re-derived in the implementation. Predicted arbitration ratios
+for the true form at the inn test light (R = 7.314, fade 1.0):
+att(0.3) = 0.9983, att(1) = 0.9813, att(2) = 0.9252, att(5) =
+0.5327; att(0.3)/att(2) = 1.079, att(1)/att(5) = 1.842 — distinct
+from LIN (1.32 / 2.73), (1−x)² (1.74 / 7.44), and Law B (6.67 /
+5.00), so Church's controlled-scene measurement on the
+acceptance build can still confirm or refute it on our own
+hardware. Ultron was redirected mid-implementation to the
+(1 − x²) form (shader + mirror + test expectations) before his
+commit; §139's dispatch otherwise stands.
