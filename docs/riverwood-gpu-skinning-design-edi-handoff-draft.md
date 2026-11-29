@@ -261,19 +261,70 @@ Alignment is load-bearing, not cosmetic: raw (unaligned) Δv reaches **13.82**
 (frostbitespider), 5.85 (mammoth), 0.249 (chaurusflyer) — the method earns
 its keep per family, and it held on every family where names resolve.
 
-**NOT VALIDATED — 6 families, precise reasons:**
+**The 6 blocked families — RESOLVED under the corrected rules (§167
+audit + this validation pass).** Church's audit
+(`docs/riverwood-skeleton-casing-rigs-church-draft.md`, commit `9def189`)
+established both rules from the shipped data, and the families probe was
+re-run with them (`EDI_FAMILIES_MODE=d4`; §160 mode preserved for
+regression comparison; logs `screenshots/edi-families-{d4,s160}.log`):
 
-- **chicken, atronachstorm, skeever** — palette bone `"HEAD"` vs skeleton
-  `"Head"`: case mismatch ONLY (NIF worlds agree under palette casing). The
-  method is not refuted; validation is blocked on name resolution.
-- **cow** — `"SPINE1"/"SPINE2"` vs `"Spine1"/"Spine2"`: case only, same as
-  above.
-- **icewraith** — palette bones `"IW Seg01..04"` exist in the NIF's bind
-  worlds but are **absent from skeleton.hkx under any casing**: the shipped
-  skeleton's rig structure differs from the mesh's. Genuinely different
-  grammar; needs its own investigation.
-- **witchlight** — mesh palettes share **zero** bone names with the shipped
-  2-bone skeleton.hkx: disjoint rig. Same conclusion as icewraith.
+- **Rule 1 — casing:** exact match first; case-insensitive fallback ONLY
+  where the match is unique within the target skeleton. Church proved
+  corpus-wide that ambiguity never occurs (0 same-lowercase pairs in any
+  of the 350 skeletons, any per-file union, or any query set; the
+  exercised path resolves 9,215 exact / 7 CI-unique / 0 ambiguous).
+- **Rule 2 — corrected pairing:** §160's "genuinely disjoint" verdict for
+  icewraith/witchlight was **wrong**. The rigs are two-layer:
+  `skeleton.nif` is the operative rig — a superset containing every Havok
+  bone plus `BSLagBoneController` follower bones; clips bind to
+  skeleton.hkx by root name with track counts equal to bone counts.
+  Pairing rule: palette ⊆ skeleton.nif node names; clips drive the named
+  subset; lag bones follow procedurally. For validation, lag bones are
+  posed by **bind-pose rigid follow** (their skeleton.nif local under the
+  parent's reference world) — the accepted static approximation. Lag
+  spring parameters are NOT decoded and were NOT invented.
+
+**Results — all 6 validate, far inside the 0.01 u gate:**
+
+| Family | Aligned max Δv (u) | Unblocked by |
+|---|---|---|
+| ambient\chicken | 0.000004 | casing (`HEAD`→`Head`) |
+| atronachstorm | 0.000028 | casing (`HEAD`→`Head`) |
+| skeever | 0.000014 | casing (`HEAD`→`Head`) |
+| cow | 0.000077 | casing (`SPINE1`/`SPINE2`→`Spine1`/`Spine2`; raw Δv 9.239570 — alignment load-bearing) |
+| icewraith | 0.000076 | pairing (11 lag segments `IW Seg01..11`, rigid follow) |
+| witchlight | 0.000000 | pairing (1 lag bone, `Witchlight Body Lag`, 100 % weight — rigid follow reproduces the bake exactly at printed precision) |
+
+**All 45 actor families are now validated** (39 + 6), each on one
+representative body NIF, at the reference pose.
+
+**Regression check on the 39 (same probe, both modes, this machine):**
+38 of 39 reproduce their §160 aligned Δv **exactly** — same candidate,
+same shape count, same value. No family lost validation; no in-layer
+number moved. The one apparent exception is the control, and it is a
+coverage change, not a number change:
+
+- **Wisp — the control, explained.** §160's wisp number (0.000059) was
+  the worst over only **3 of wisp.nif's 12 shapes**: the other 9 failed
+  alignment on lag bones (`Wisp LagBone`, the wrap/scarf followers) and
+  were silently dropped from the result. The old pairing didn't hurt the
+  §160 verdict because wisp's *main* shapes (WispMeshMain, WispMeshArms)
+  skin entirely to Havok-layer bones — the superset structure hid only
+  in the accessory/fabric shapes. Under the corrected pairing all 12
+  shapes reconstruct; the 3 originally-validated shapes reproduce their
+  numbers exactly (WispMeshMain **0.000059**, WispMeshArms 0.000053,
+  FrontVeiwMagic 0.000048 — the in-layer subset's worst is unchanged),
+  and the new family worst, 0.000112, comes from hoodFabric, a
+  lag-carrying shape §160 could not reconstruct at all (still 89× inside
+  the gate). Icewraith and witchlight are the same failure in stronger
+  degree: there, the *body* shapes themselves hang on the follower
+  layer, so §160 saw disjointness where wisp only lost accessories.
+
+**Scope of this validation, stated plainly:** bind/reference-pose
+reconstruction only. Rigid follow validates the *pairing and bind data*;
+it is not the lag bones' animated behaviour (spring follow is a separate
+fidelity slice, parameters undecoded). One representative NIF per
+family, as in §160.
 
 **Humanoid note:** there is exactly **one** character skeleton file — no
 `skeleton_female.hkx` exists; male and female share `skeleton.hkx`. The
@@ -332,8 +383,11 @@ representative was childbody.nif); female-body validation is **not claimed**.
   clip (mt_idle), desktop lavapipe, prototype camera. Silhouette parity
   IoU 0.900; shading diverges with identified causes (D3, Q2/Q4). No
   claim for other clips, shapes, or any phone GPU.
-- No female-body bind validation; no validation for chicken, atronachstorm,
-  skeever, cow (case-blocked), icewraith, witchlight (rig mismatch).
+- No female-body bind validation. All 45 actor families are validated at
+  the reference pose under the §167 rules (casing fallback + corrected
+  pairing); lag-bone *dynamics* (spring follow) are not validated or
+  decoded — rigid follow is a static approximation for bind validation
+  only.
 - No corpus-wide 4-influence guarantee; no claim about the ~255 prop
   skeletons; no claim about any phone GPU.
 - §144's proven scope is unchanged. The CPU Orgnar (§149) is untouched by
