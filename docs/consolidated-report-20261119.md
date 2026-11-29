@@ -13088,3 +13088,32 @@ shared-joint feasibility + cost; normal-map diagnostic
 verdict; casing + disjoint-rig findings; weather sky-model
 preservation tests; source-manifest integrity confirmation.
 Verification levels stay separately labelled.
+
+## §164 — Manifest integrity confirmed; §163 workstreams dispatched (2026-11-29)
+
+D6/D7 item discharged by JARVIS directly: the frozen base
+dc97622 exists as a commit; the manifest document
+(docs/acceptance-v0436-manifest.md) has exactly ONE commit in
+its history (50b7080, its preservation) — unmodified since;
+at dc97622 the NoIndirectDrawing markers read scene.rs 8 +
+item_model.rs 1 (the cap present, as frozen); crates/
+dovah-app/src/anim.rs and crates/dovah-hkx are ABSENT at that
+commit (excluded systems excluded by construction, reconfirmed
+today). The acceptance build, when its gate opens, builds from
+dc97622 + the version bump only, per the manifest's five-step
+procedure.
+DISPATCHED under §163: Ultron — D1, one isolated desktop
+diagnostic (normal-map filtering vs forced mip-0 at the
+anchors; measurement only). Cortana — D5, data-only snapshot
+extension for MODL/MODT with end-to-end verification of all
+seven records. Church — D4 research half: corpus-wide
+bone-name casing-collision audit (exact priority; fallback
+only where provably unambiguous) + Icewraith/Witchlight
+binding investigation from the data. EDI (parity run already
+in flight) — queued by message: D2 phase 2 (shared-skeleton
+architecture vs the per-shape prototype; torso 120.34 u offset
+as mandatory test case; joint counts, uploads, CPU, memory,
+visual diffs) then D3 (fold-affine + clip-block cache
+investigation against the preserved CPU reference; ≈2–3 ms
+visible-population objective). EDI's D4 validation half waits
+on Church's audit, by dependency.
