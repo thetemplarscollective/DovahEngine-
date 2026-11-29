@@ -12440,3 +12440,75 @@ states the §147 provisional status (commit a11e514, verified
 comment-only, value unchanged at 24,750); the K-sweep
 controlled comparison is dispatched to Ultron under Church's
 pre-registered protocol.
+
+## §150 — Controlled K comparison: INCONCLUSIVE (run properly; the reference cannot settle it); three findings ride with it (2026-11-29)
+
+Executed by Ultron under Church's pre-registered protocol
+(§147); handoff docs/riverwood-k-comparison-ultron-handoff-
+draft.md (Jarvis spot-verified: verdict + figures match;
+instrument commit 7ff9ddc = DOVAH_K env override at the
+skyrim_light_intensity choke point, default 24,750 unchanged,
++20/−1 scene.rs). Seven desktop renders (balcony camera,
+current HEAD) at K ∈ {0, 12,500, 18,750, 24,750, 29,375,
+36,111, 39,500} vs Dylan's 2026-11-19 goal shot (found at its
+documented path, not substituted). Three stone-floor anchors,
+all 100% hearth-light-dominated by the analytic budget: NEAR
+d = 3.45 m, MID 3.91 m, FAR 5.37 m — the brief's nominal
+0.3–1 m / 2 m bands are GEOMETRICALLY UNAVAILABLE (the fire
+light hangs 2.44 m above the floor; the pit slab covers the
+floor beneath it); the distances the room supports were used
+and named. Tolerance ±15% across K*_i fixed before measurement
+(verdict identical at ±10%). Clipped fraction 0.0% everywhere.
+VERDICT: INCONCLUSIVE. No anchor crosses inside the sweep —
+at K = 39,500 our point-only luminance is still BELOW the
+reference at all three anchors (NEAR 0.029 vs 0.102; MID 0.013
+vs 0.106; FAR 0.043 vs 0.071); the sweep was NOT extended
+post-hoc. Secant-extrapolated crossings: NEAR ≈ 153,631,
+MID ≈ 321,852, FAR ≈ 68,229 — a 4.7× spread with no distance
+pattern. The reference's own dim-floor level sits where our
+build sits at the TOP of the span: its unrecorded global
+level/ambient term exceeds the entire 24,750-vs-29,375
+distinction (19%) by an order of magnitude. Per the registered
+fallback: 29,375 REMAINS the labelled-provisional candidate;
+24,750 remains implemented; K is NOT settled. Settling it
+requires a settings-recorded reference (owner's own Skyrim
+copy, default brightness, recorded cameras) — an owner input,
+asked for once, not assumed.
+OUR-SIDE ANOMALIES (must be understood before any future
+comparison): the measured point-only anchor ratios (N/M 2.30,
+N/F 0.70, M/F 0.30) invert the FAR leg against the (1−x²)
+prediction (1.23 / 2.55 / 2.07). MID reads ~⅓ of its predicted
+share — consistent with pit-slab shadowing from the one
+shadow-casting light (plausible, checkable). FAR reads ~3.7×
+its predicted share with NO analytic source — unexplained;
+a defect lead in our lighting/shadow accounting, owned by the
+lighting line.
+FINDING 1 — THE GOAL SHOT IS MIRRORED. The 2026-11-19 goal
+webp is horizontally flipped vs the game's true orientation
+(landmark mirror test; coords.rs determinant +1 rules out an
+engine mirror). Ultron measured against a flipped-back copy.
+All past/future SPATIAL comparisons against this file inherit
+the flip; histograms are unaffected.
+FINDING 2 — PLACED-LIGHT RADIUS DISCREPANCY. The fire light's
+in-engine radius is 7.453 m, not the 7.314 m of §§139–140
+(the placed reference's XRDS contributes +9.7 u ≈ +0.139 m
+under the engine's unit-tested DELTA reading). The
+inn_light_audit probe reads XRDS as an absolute override
+(0.14 m) — the two readings in the same tree disagree; the
+delta reading produces sane radii and is provisionally
+favoured, but the record semantics are UNSETTLED. Dispatched
+to Church as a scoped investigation (data bytes + primary
+references; no code change until settled). Impact if the
+engine is wrong: placed-light ranges shift by the XRDS delta
+everywhere (small for the inn: 1.9%).
+FINDING 3 — LGTM FADE SETTLED. Every render log prints the inn
+LGTM directional fade as 0.00 — closing Church's open register
+item from the lighting wave (§82's 0.00 reading wins; the
+cell.rs doc's 1.0 claim is wrong — comment correction rides
+with the next cell.rs touch, no behaviour attached).
+K STATUS AFTER §150: implemented 24,750; provisional
+candidate 29,375; settling instrument = settings-recorded
+owner reference (pending Dylan) + resolution of the FAR/MID
+budget anomalies. The falloff CURVE is not impugned by this
+result — the failure is the reference's unknown global level
+plus our unexplained FAR share, both named.
