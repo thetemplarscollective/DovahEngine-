@@ -50,10 +50,15 @@ Remaining implementation:
 - Image spaces + eye adaptation (L5): IMSP per weather phase.
 - Spot/hemi light types for LIGH records that author them (L6);
   DALC directional ambient in the interior path (L7).
-- Time-of-day clock: CLMT windows + GMST sun set; moon; sun
-  shadows policy per Dylan's phone perf call (L9/L10).
+- Time-of-day clock: NOW THE ACTIVE LIGHTING IMPLEMENTATION
+  (§179): deterministic clock + phase blending from CLMT
+  windows + WTHR phase slots (Ultron; foundation first, wiring
+  second); moon; sun shadows policy per Dylan's phone perf
+  call (L9/L10).
 - K settlement: BLOCKED on Dylan's settings-recorded captures
-  (§158 requirements; our-side readiness met §161).
+  (§158 requirements; our-side readiness met §161). The FAR
+  residual is CLOSED as a bounded analytical-model limitation
+  (§179) — measurements preserved, no further mirror work.
 Acceptance: exterior scene at a fixed game time matches the
 weather record's published values numerically in the render
 budget; inn anchors validate under the §158 protocol; phone
@@ -79,12 +84,19 @@ motion at parity); shared skeleton REJECTED on proof —
 per-shape joint sets stand; 45/45 actor families validated
 under the §167 rules; CPU path optimized 2.50× in study
 (landing (b) cache then (a) fold approved, in flight).
+CPU optimizations LANDED + verified (§176: block cache +
+affine fold, 2.48×; ≈3.49 ms/actor desktop — population
+objective not met on CPU; GPU path is the population route).
+Dylan's §179 order now governs the parity work: (1) audit
+whether the CPU reference itself handles missing/static
+normals faithfully; (2) establish the original Skyrim
+normal-transformation behaviour; (3) a custom vertex-shader
+extension ONLY if stock Bevy is proven unable to reproduce
+it (kept outside protected builds regardless). Scaling
+benchmarks + per-shape joint validation continue.
 Remaining implementation:
-- Land the two CPU optimizations (separate reviewed changes),
-  then generalize skinning — GPU path per the tested per-shape
-  design is the population route (CPU ≈3.42 ms/actor does not
-  meet the ≈2–3 ms population objective) — to all Riverwood
-  NPCs: idle + walk cycles.
+- Generalize skinning — GPU path per the tested per-shape
+  design — to all Riverwood NPCs: idle + walk cycles.
 - AI behaviour: NPC schedules (packages from the records),
   pathing between markers, idle markers, sleep/eat/work
   states — the "people walking normally" acceptance line.
