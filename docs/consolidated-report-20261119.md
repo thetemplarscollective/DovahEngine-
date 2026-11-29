@@ -12191,3 +12191,47 @@ fixed acceptance-build scope + gate state, an updated
 "not claimed" list, eight questions for GPT, and a full source
 index. Cutoff HEAD: 37d1daa. GPT's reply to #6 was the owner's
 direction itself; no separate reply to #7 yet.
+
+## §146 — Dylan's decisions on Report #7; the K derivation is formally disputed (2026-11-29)
+
+Dylan reviewed Report #7 in full and accepted the decoder's
+validated scope with an explicit bound: do not broaden "proven"
+beyond the tested clip families and track types. Eight
+decisions: (1) v0.4.35 stays the isolated GPU experiment — no
+Riverwood changes enter that APK. (2) EDI's Orgnar integration
+continues through independent desktop verification; before
+acceptance validate actual changing bone transforms, animation
+continuity, bind-pose reconstruction, and CPU cost; NO claim of
+working NPC animation until the engine VISIBLY animates the
+model. (3) CHURCH + ULTRON RE-AUDIT THE LIGHT-SCALE CALCULATION:
+the old 0.33 mean is not the exact spherical-volume average of
+the previously implemented 1/d law — explain its weighting;
+K stays PROVISIONAL until the controlled Skyrim comparison.
+(4) Collision audit preserved; future physics work concentrates
+on the player movement model, not reconstruction of the
+collision decoder. (5) The exterior-lighting DATA-RESOLUTION
+foundation may progress independently; no new GPU lighting
+behaviour integrates into the diagnostic or acceptance builds.
+(6) Guard G1–G6 and the original-menu work stay separately
+scoped; original data and interface assets preserved. (7) The
+§138.3 v0.4.36 acceptance scope is FIXED — the falloff
+correction and animation integration are NOT silently added.
+(8) Implementation / source verification / S25 Ultra
+verification remain distinct in all reporting. Next required
+evidence: the v0.4.35 trials and EDI's desktop integration
+proof. Test isolation preserved throughout.
+JARVIS'S PRELIMINARY CHECK ON (3) (same hour, arithmetic only —
+the audit establishes the shipped facts): the (1−x²) law's exact
+spherical-volume mean IS 0.40 (2/5, §142 correct). But Law B as
+described (r/(3d) × the (1−x²)² tail window, unclamped) has
+exact spherical mean 1/6 ≈ 0.167, NOT 0.33; Law B without the
+tail and clamped at 1.0 has mean 13/27 ≈ 0.481. Mean-matched K
+therefore spans 12,500–36,111 depending on the shipped
+composition (any clamp/saturate in getDistanceAttenuation and
+its caller) — the implemented 24,750 inherited the unexplained
+0.33 from the Nov-19 A/B sketch, whose weighting (likely an
+empirical, scene/view-weighted histogram mean, not a volume
+mean) the audit must reconstruct. Dylan's catch STANDS. K =
+24,750 and the §142 range are SUPERSEDED as "provisional,
+derivation disputed" pending the joint audit + the controlled
+comparison; no code changes under the audit.
