@@ -3893,64 +3893,80 @@ fn largest_shadow_light(objects: &[crate::cell::PlacedObject]) -> Option<u32> {
         .map(|(ref_form_id, _)| ref_form_id)
 }
 
-/// Point-light intensity per square metre of range (candela per
-/// m² of the light's radius). A Skyrim light's radius is the
-/// distance its glow reaches; scaling intensity with radius²
-/// keeps the brightness at a fixed fraction of the radius
-/// constant across light sizes. 40.0 puts a 512-unit (7.3 m)
-/// inn light at ~2,138 cd: a table 2 m below it reads ~530 lux
-/// (bright pool), 4 m away ~130 lux (readable mid-tones), at
-/// the 7.3 m edge ~40 lux (dim). Tuned from the M14 render —
-/// 8.0 left the room darker than the old ambient-only look
-/// (mean 0.216 vs 0.305 sRGB), because inverse-square falloff
-/// leaves most surfaces 3–4 m from the nearest light.
-/// Point-light intensity per squared range (lumens per m²).
-/// Skyrim's point-light falloff is LINEAR: attenuation(d) =
-/// Fade x max(0, 1 - d/Radius), a hard cutoff at the light's
-/// Radius. (Community Shaders ISL docs: "the engine's default
-/// linear falloff"; Nexus ISL mod page: vanilla falloff has
-/// F = fade, r = radius.) Bevy 0.20 ships inverse-square
-/// falloff with no per-light override, so the vendored bevy_pbr
-/// replaces getDistanceAttenuation with the linear shape (see
-/// vendor/bevy_pbr/src/render/pbr_lighting.wesl). Under the
-/// linear law the intensity does NOT scale with R^2 — a light's
-/// brightness at a fixed fraction of its radius is already
-/// fade-proportional — so intensity = K x Fade, where K is the
-/// lux at the light's centre for Fade 1.0. The old law (8000 x
-/// R^2, fireplace x2) is gone: the fireplace x2 was unfaithful
-/// (all three inn light bases have FNAM Fade 1.0 —
-/// ligh_data_dump), and the R^2 term only compensated the
-/// inverse-square shape.
+/// Point-light intensity scale: intensity = K x Fade for a
+/// LIGH base. Under Skyrim's falloff the radius does NOT
+/// enter the intensity — it only sets the cutoff (the old
+/// 8000 x R^2 model and its fireplace x2 are gone: all three
+/// inn light bases have FNAM Fade 1.0 — ligh_data_dump — and
+/// the R^2 term only compensated the inverse-square shape).
 ///
-/// Note the 4pi: Bevy divides the point-light intensity by 4pi
-/// on the CPU side when building the GPU light data
-/// (bevy_pbr light.rs:574 — `intensity / (4.0 * PI)`), so the
-/// shader's I/d^2 x window is really I/(4pi d^2) x window
-/// against the value set here. The M14 "luminous power" model
-/// was right; the division just lives in the upload, not the
-/// shader. K below is the value set on the PointLight, so the
-/// effective centre lux is K / 4pi.
+/// Skyrim SE's point-light falloff is attenuation(d) =
+/// Fade x max(0, 1 - (d/Radius)^2), zero at the Radius, Fade
+/// a pure intensity multiplier. Sources: the ISL author's
+/// Desmos graph "ISL Calcs v2" (red vanilla expression 1:
+/// F(1 - (x/r)^2)) — the most specific artifact in the
+/// evidence base; Church's determination (docs/riverwood-
+/// falloff-evidence-church-handoff-draft.md, consolidated
+/// report §139) established the family and parameterization
+/// (Community Shaders' ISL hooks the engine's "default
+/// linear falloff" — Linear vs InverseSquare modes, no 1/d
+/// mode; the CK wiki gives Radius as a maximum and the
+/// falloff exponent as spotlights-only; the LIGH record
+/// carries no other shaping parameter). The vendored
+/// bevy_pbr getDistanceAttenuation implements the same curve
+/// (see vendor/bevy_pbr/src/render/pbr_lighting.wesl). The
+/// 1/d "Law B" the shader ran from v0.4.17 until this change
+/// was OpenMW's law, adopted on render aesthetics — NOT
+/// Skyrim's.
 ///
-/// K is calibrated by render, anchored by light_level_probe:
-/// the probe's mean linear attenuation over the inn's 481 ref
-/// positions is 0.445. The K=800 render came out at mean 0.122
-/// (too dim) and K=1250 at 0.123 — nearly no response, because
-/// the room's ~0.12 floor is the ambient (10.0), not the point
-/// lights: at K=1250 the lights add only ~0.003 to the mean.
-/// The old law's lights added ~0.070 (mean 0.190 - floor
-/// 0.120), so matching that contribution needs K ~ 30,000.
-/// The old law's max/mean shape ratio over the same points was
-/// 79.7x; the linear law's is 3.5x — that ratio is the
-/// blown-out door/wall bug.
-const SKYRIM_LIGHT_LUX_SCALE: f32 = 30_000.0;
+/// Note the 4pi: Bevy divides the point-light intensity by
+/// 4pi when building the GPU light data (bevy_pbr light.rs —
+/// `intensity / (4.0 * PI)`), so K is the value set on the
+/// PointLight and the effective centre intensity is K / 4pi,
+/// multiplied in the shader by the curve above.
+///
+/// K RE-DERIVATION (§139: the old K = 30,000 was fit to the
+/// superseded inverse-square law's mean contribution and is
+/// not evidence under the determined curve). Method: mean-
+/// contribution matching against the shipped Law B build.
+/// The round-3 A/B's calibration sketch (docs/rendering-
+/// perf-handoff-draft.md §6) computed volume-mean
+/// attenuations over the inn: Law B ~0.33, the linear ramp
+/// ~0.25. Cross-check: the volume mean of (1 - (d/R)^2) over
+/// a sphere is exact — integral_0^1 (1 - u^2) 3u^2 du =
+/// 3(1/3 - 1/5) = 0.40 — and the same integral for the
+/// linear ramp gives 3(1/3 - 1/4) = 0.25, reproducing the
+/// sketch's Law A figure, which validates using its Law B
+/// figure (0.33) in the same formula. The shipped build's
+/// overall light level is the A/B-validated one (Law B moved
+/// every histogram metric toward the goal shot), so preserve
+/// its mean contribution and change only the shape:
+///     K = 30,000 x 0.33 / 0.40 = 24,750.
+/// Effective centre intensity 24,750 / 4pi ~ 1,969; at the
+/// inn's canonical light (R = 7.314 m, Fade 1.0) the curve
+/// gives ~1,966 at 0.3 m (vs ~19,400 under Law B at 30,000 —
+/// the near-field hot core is the defect being removed),
+/// ~1,933 at 1 m, ~1,822 at 2 m, ~1,049 at 5 m, 0 at the
+/// radius. K carries the sketch's computed-mean uncertainty:
+/// the plausible range runs from a linear-baseline mean
+/// match (30,000 x 0.25 / 0.40 = 18,750) to a 2 m face-plane
+/// match against the shipped build (~39,500). Refinement:
+/// the post-change inn render's histogram (balcony/counter
+/// mean + p50) against the A/B baselines, and the phone F14
+/// horn check (horns textured, not clipped); K is the knob
+/// if the level, not the shape, is off.
+const SKYRIM_LIGHT_LUX_SCALE: f32 = 24_750.0;
 
 /// Skyrim's point-light attenuation at `distance_m` from a light
 /// of radius `radius_m` and Fade `fade` — the CPU mirror of the
 /// patched shader's getDistanceAttenuation, times Fade (the
-/// shader takes Fade folded into the intensity). Pure —
-/// unit-tested.
+/// shader takes Fade folded into the intensity). The law is
+/// the ISL author's "ISL Calcs v2" red expression (§139 +
+/// Desmos refinement): Fade x max(0, 1 - (d/Radius)^2), hard
+/// zero at the radius. Pure — unit-tested.
 pub fn skyrim_falloff(distance_m: f32, radius_m: f32, fade: f32) -> f32 {
-    fade * (1.0 - distance_m / radius_m).max(0.0)
+    let x = distance_m / radius_m;
+    fade * (1.0 - x * x).max(0.0)
 }
 
 /// Point-light intensity (lux at the light's centre) for a LIGH
@@ -6769,41 +6785,50 @@ mod tests {
     }
 
     #[test]
-    fn skyrim_falloff_is_linear_with_a_hard_cutoff() {
-        // The game's formula: Fade x max(0, 1 - d/R). Inn light:
-        // R = 512/70 = 7.314 m, Fade 1.0.
+    fn skyrim_falloff_is_the_isl_curve_with_a_hard_cutoff() {
+        // The game's formula (ISL author's Desmos graph "ISL
+        // Calcs v2", red expression 1): Fade x max(0, 1 -
+        // (d/R)^2). Inn light: R = 512/70 = 7.314 m, Fade 1.0.
         let r = 512.0 / 70.0;
         assert_eq!(skyrim_falloff(0.0, r, 1.0), 1.0);
-        // 1 m: 1 - 1/7.314 = 0.8633.
-        assert!((skyrim_falloff(1.0, r, 1.0) - 0.8633).abs() < 0.001);
-        // 2 m: 0.7266. 5 m: 0.3164. At the radius: 0. Past it: 0.
-        assert!((skyrim_falloff(2.0, r, 1.0) - 0.7266).abs() < 0.001);
-        assert!((skyrim_falloff(5.0, r, 1.0) - 0.3164).abs() < 0.001);
+        // 1 m: 1 - (70/512)^2 = 0.9813.
+        assert!((skyrim_falloff(1.0, r, 1.0) - 0.9813).abs() < 0.001);
+        // 2 m: 0.9252. 5 m: 0.5327. At the radius: 0. Past it: 0.
+        assert!((skyrim_falloff(2.0, r, 1.0) - 0.9252).abs() < 0.001);
+        assert!((skyrim_falloff(5.0, r, 1.0) - 0.5327).abs() < 0.001);
         assert_eq!(skyrim_falloff(r, r, 1.0), 0.0);
         assert_eq!(skyrim_falloff(r + 1.0, r, 1.0), 0.0);
         // Fade scales the whole curve: Fade 2.0 doubles every
         // point; Fade 0.5 halves it.
-        assert!((skyrim_falloff(1.0, r, 2.0) - 2.0 * 0.8633).abs() < 0.001);
-        assert!((skyrim_falloff(1.0, r, 0.5) - 0.5 * 0.8633).abs() < 0.001);
-        // The shape difference that fixes the blowout: under the
-        // old inverse-square law the 1 m / 5 m ratio was ~25x
-        // (1/d^2); under the linear law it is 0.8633/0.3164 =
-        // 2.73x — the near wall and the door live in the same
-        // brightness world now.
+        assert!((skyrim_falloff(1.0, r, 2.0) - 2.0 * 0.9813).abs() < 0.001);
+        assert!((skyrim_falloff(1.0, r, 0.5) - 0.5 * 0.9813).abs() < 0.001);
+        // The shape that fixes the blowout: under Law B the
+        // 1 m / 5 m ratio was 5.00 and att(0.3 m) was 8.127;
+        // under this curve the ratio is 0.9813/0.5327 = 1.84x
+        // and att(0.3 m) is 0.9983 — no hot core, so the near
+        // wall and the door live in the same brightness world.
         let ratio = skyrim_falloff(1.0, r, 1.0) / skyrim_falloff(5.0, r, 1.0);
-        assert!((ratio - 2.73).abs() < 0.01, "1m/5m ratio {ratio}");
+        assert!((ratio - 1.84).abs() < 0.01, "1m/5m ratio {ratio}");
+        // The Desmos form's pre-registered discriminator
+        // (normalization-free): att(0.3)/att(2.0) = 1.079 —
+        // the linear ramp gives 1.32, Law B 6.67, the squared
+        // ramp 1.74, inverse-square 44.9. This pins the SHAPE
+        // against every candidate in the §139 table.
+        let near_ratio = skyrim_falloff(0.3, r, 1.0) / skyrim_falloff(2.0, r, 1.0);
+        assert!((near_ratio - 1.08).abs() < 0.01, "0.3m/2m ratio {near_ratio}");
     }
 
     #[test]
     fn skyrim_light_intensity_is_fade_times_scale() {
         // Intensity = K x Fade, independent of radius: the
-        // radius only sets the cutoff. K = 30,000 (render-
-        // calibrated; see SKYRIM_LIGHT_LUX_SCALE — the value
-        // set here is divided by 4pi in Bevy's light upload,
-        // so the effective centre lux is K / 4pi).
-        assert_eq!(skyrim_light_intensity(1.0), 30_000.0);
-        assert_eq!(skyrim_light_intensity(2.0), 60_000.0);
-        assert_eq!(skyrim_light_intensity(0.5), 15_000.0);
+        // radius only sets the cutoff. K = 24,750 (re-derived
+        // under the determined curve by mean-contribution
+        // matching — see SKYRIM_LIGHT_LUX_SCALE; the value set
+        // here is divided by 4pi in Bevy's light upload, so
+        // the effective centre intensity is K / 4pi).
+        assert_eq!(skyrim_light_intensity(1.0), 24_750.0);
+        assert_eq!(skyrim_light_intensity(2.0), 49_500.0);
+        assert_eq!(skyrim_light_intensity(0.5), 12_375.0);
         // No fireplace special case: the game's data gives the
         // fireplace Fade 1.0, the same as every sconce.
         assert_eq!(skyrim_light_intensity(1.0), SKYRIM_LIGHT_LUX_SCALE);

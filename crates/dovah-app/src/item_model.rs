@@ -10,9 +10,9 @@
 //! from its mesh positions and the camera + light are placed to
 //! fit, so a sword and a tankard both fill the viewport. The
 //! light's intensity is the target irradiance divided by the
-//! linear falloff at the light's distance (see
+//! Skyrim falloff at the light's distance (see
 //! `skyrim_falloff`), so every item is lit the same at any
-//! model size — the linear-law analogue of the old d^2 rule.
+//! model size — the determined-law analogue of the old d^2 rule.
 //!
 //! The viewport's backdrop is the doll's dark clear color, not
 //! the world: the render target cannot show the world through
@@ -50,7 +50,7 @@ pub const ITEM_MODEL_FOV: f32 = 40.0f32.to_radians();
 /// Target irradiance at the framed item in lux. The old
 /// inverse-square law held the item at ~23,000 lux at any frame
 /// distance (intensity = 23,000 x d^2, irradiance = I/d^2);
-/// the linear law keeps the same target (intensity = target /
+/// the determined law keeps the same target (intensity = target /
 /// falloff), so the item renders identically.
 const ITEM_MODEL_TARGET_LUX: f32 = 23_000.0;
 /// The item light's range in metres — the falloff cutoff.
@@ -147,7 +147,7 @@ pub fn frame_distance(radius: f32, fov: f32) -> f32 {
 /// slightly above the center, looking at it; the light sits
 /// up-right of the model on the camera side. The intensity
 /// holds the item's irradiance at ITEM_MODEL_TARGET_LUX at any
-/// size (intensity = target / falloff — the linear-law
+/// size (intensity = target / falloff — the determined-law
 /// analogue of the old 23,000 x distance^2 rule). Pure —
 /// unit-tested.
 pub fn frame_transforms(bounds: &ModelBounds) -> (Transform, Transform, f32) {
@@ -157,9 +157,9 @@ pub fn frame_transforms(bounds: &ModelBounds) -> (Transform, Transform, f32) {
     let camera = Transform::from_translation(eye).looking_at(bounds.center, Vec3::Y);
     let light_offset = Vec3::new(0.45, 0.7, -0.6) * distance;
     let light = Transform::from_translation(bounds.center + light_offset);
-    // Linear falloff: irradiance = intensity x (1 - d/R). The
-    // 0.05 floor keeps the intensity finite if a huge item ever
-    // pushed the light near the range edge.
+    // Skyrim falloff: irradiance = intensity x (1 - (d/R)^2).
+    // The 0.05 floor keeps the intensity finite if a huge item
+    // ever pushed the light near the range edge.
     let falloff =
         crate::scene::skyrim_falloff(light_offset.length(), ITEM_MODEL_LIGHT_RANGE, 1.0).max(0.05);
     let intensity = ITEM_MODEL_TARGET_LUX / falloff;
@@ -507,8 +507,8 @@ mod tests {
         assert!(intensity > 0.0);
         // The invariant is irradiance, not intensity: intensity x
         // falloff at the light's distance is the 23,000 lux
-        // target at any model size (linear law — the old test
-        // pinned the inverse-square 4x ratio, which is gone).
+        // target at any model size (determined law — the old
+        // test pinned the inverse-square 4x ratio, which is gone).
         let d = (light.translation - bounds.center).length();
         let irradiance = intensity * crate::scene::skyrim_falloff(d, ITEM_MODEL_LIGHT_RANGE, 1.0);
         assert!(

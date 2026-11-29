@@ -120,34 +120,39 @@ struct DerivedLightingInput {
     LdotH: f32,
 }
 
-/// Dovahengine patch (light-falloff milestone): Skyrim's point-light
-/// falloff is LINEAR, not inverse-square: attenuation(d) =
-/// Fade * max(0, 1 - d/Radius), a hard cutoff at the light's Radius.
-/// (Community Shaders ISL docs: "the engine's default linear
-/// falloff"; Nexus ISL mod page: vanilla falloff has F = fade,
-/// r = radius; LIGH FNAM holds Fade, DATA Radius holds the range.)
-/// Fade is folded into the light's intensity on the CPU side
-/// (intensity = SKYRIM_LIGHT_LUX_SCALE * fade), so the shader only
-/// carries the shape: Law B (range / (3*d), 1/d "hot core + long
-/// tail" with a smooth fade over the last 25% of the radius —
-/// OpenMW's effective default, adopted v0.4.17 per the round-3
-/// A/B). The stock Bevy body was getRangeFalloff * 1/d^2, which
-/// made near-field surfaces ~270x brighter than the door 5 m
-/// away (the blown-out door/wall bug).
+/// Dovahengine patch (light-falloff milestone): Skyrim SE's
+/// point-light falloff is attenuation(d) = Fade * max(0, 1 -
+/// (d/Radius)^2), reaching zero exactly at the light's Radius,
+/// with Fade (LIGH FNAM) as a pure intensity multiplier. Fade
+/// is folded into the light's intensity on the CPU side
+/// (intensity = SKYRIM_LIGHT_LUX_SCALE * fade, divided by 4pi
+/// in the light upload), so this function carries only the
+/// shape: max(0, 1 - (d/Radius)^2).
+/// Sources: the ISL author's Desmos graph "ISL Calcs v2" (red
+/// vanilla expression 1: F(1 - (x/r)^2)) — the most specific
+/// artifact in the evidence base, an explicit equation from
+/// the author whose code hooks the engine's own luminance
+/// function. Church's determination (docs/riverwood-falloff-
+/// evidence-church-handoff-draft.md, consolidated report
+/// §139) established the family and parameterization from
+/// Community Shaders' ISL source (Linear vs InverseSquare
+/// modes, no 1/d mode) and the CK wiki (Radius a maximum;
+/// falloff exponent spotlights-only); the Desmos expression
+/// fixes the exact shape within that family. The body
+/// previously ran "Law B" (range / (3*d) with a smooth fade
+/// window over the last 25% of the radius) — OpenMW's
+/// effective default, adopted v0.4.17 on render aesthetics,
+/// NOT Skyrim's law; its shape alone made a surface 0.3 m
+/// from a light ~8.1x brighter than this curve does. The
+/// stock Bevy body was getRangeFalloff * 1/d^2.
 fn getDistanceAttenuation(distanceSquare: f32, inverseRangeSquared: f32) -> f32 {
     let distance = sqrt(distanceSquare);
     let range = 1.0 / sqrt(inverseRangeSquared);
-    // Law B (OpenMW effective default; adopted v0.4.17 — see
-    // docs/rendering-perf-handoff-draft.md §6): 1/d "hot core +
-    // long tail" with a smooth fade window over the last 25% of
-    // the radius. Law A (the linear ramp) is
-    // `return saturate(1.0 - distance / range);` — swap that
-    // line back to restore it. The d=0 guard (0.001) prevents
-    // a divide-by-zero at the light position.
-    let att = range / (3.0 * max(distance, 0.001));
-    let x = saturate((distance - 0.75 * range) / (0.25 * range));
-    let fade = 1.0 - x * x;
-    return att * fade * fade;
+    // Skyrim SE's determined curve (ISL "ISL Calcs v2", red
+    // expression 1): 1 at the light, 0 at the radius, hard
+    // zero beyond it.
+    let x = distance / range;
+    return saturate(1.0 - x * x);
 }
 
 // Falloff without the distance attenuation, for lights that have it baked-in (eg LTC lights)
