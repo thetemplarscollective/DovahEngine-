@@ -11680,3 +11680,163 @@ applicable); water Step 2a/2b (experiment); autosave freshness
 (own authorization); the dynamic spline decode (animation
 follow-on, EDI); GPT's reply to report #6. Combat and forge
 feature halts stand. Death tally 28.
+
+## §138 — Dylan's post-Report-#6 direction: phases, corrections, team ownership; Phase 1 verification executed (2026-11-29)
+
+Dylan reviewed GPT Report #6 with GPT and returned a governing
+direction (verbatim saved at ~/workspace/goals/dovahengine-
+skyrim-engine-rewrite/files/dylan-direction-after-gpt-report6-
+20261129.md). The goal is unchanged: Riverwood recreated as close
+to 1:1 Skyrim Special Edition as possible — no temporary visual
+substitutes, no invented systems, no missing gameplay, no
+accuracy-for-performance shortcuts; and no rushing everything
+into one untestable build. Structure adopted in full:
+
+- PHASE 0 — GPU STABILITY: v0.4.35-diag preserved as the isolated
+  experiment (original nine-transition route; C1 + P1 preserved;
+  NOTHING from the Riverwood waves combined into it; the timeout
+  remains UNRESOLVED until phone evidence proves otherwise; the
+  cap is not made permanent without reviewing stability, fidelity,
+  and performance).
+- PHASE 1 — VERIFY WHAT WE ALREADY BUILT: independent
+  verification of Waves 1–3 (source integrity, tests, commits,
+  regressions); HKX kept separate until independently reviewed;
+  NPC animation NOT to be called implemented while dynamic spline
+  decoding is incomplete; the separate Riverwood acceptance build
+  is prepared only AFTER the experiment is evaluated; the phone
+  determines what works.
+- PHASE 2 — TEAM OWNERSHIP: Church — research/specs (exterior
+  lighting, weather/ambient/fog/image spaces/time of day,
+  attenuation + exposure, movement values from records, menu
+  behaviour, fire/particle behaviour, foliage + distant trees).
+  Ultron — renderer/visual engineering (exterior lighting +
+  weather rendering, attenuation, fog, fire/smoke rendering,
+  water shaders/reflection/shoreline, foliage coverage + tree
+  animation, render instrumentation + GPU safety; never multiple
+  major rendering changes in one phone build). Cortana — assets/
+  cache integrity, guard appearance completion (tints, hair
+  colours, morphs, outfits), collision coverage, player collision
+  + wall sliding + swept movement, speeds/acceleration/slopes/
+  water interaction, independent regression reviews. EDI — HKX
+  (finish the spline decoder; track assignment + dequantization;
+  validate changing bone transforms; integrate idle/walk only
+  after validation; no static-pose or procedural substitutes).
+  Muse (Jarvis) — coordination, independent verification, staged
+  phone builds, and coordination of the ORIGINAL menus (main
+  menu, inventory, pause/journal, map, magic, skills, container,
+  barter) via the original SWF/GFX on Ruffle with host-side data
+  bridges; no approximated replacement without a documented
+  limitation.
+- PHASE 3 — ACCEPTANCE: every system needs a source-backed
+  report, independent review, focused regression tests, desktop
+  validation where appropriate, a scoped S25 Ultra phone test,
+  comparison against original Skyrim behaviour, measured CPU/GPU/
+  memory implications, and an explicit PASS / FAIL / INCONCLUSIVE.
+  Unit tests passing is never "phone-verified." Acceptance
+  criteria are not silently modified after a test.
+
+CORRECTIONS ADOPTED INTO THE RECORD (Dylan's eight, verbatim
+force): (1) the GPU indirect-draw hypothesis remains UNPROVEN;
+(2) the absence of a recorded GPU translation fault does NOT
+categorically exclude shader or memory faults — this SOFTENS
+§132.2's "fault family excluded as a class" framing: the correct
+statement is that every proven external mechanism of that family
+announced itself with a fault and ours show none, which weakens
+the family without excluding it; §132's ranking stands as a
+ranking of likelihoods, not exclusions; (3) the guards are not
+visually complete because their head geometry assembles (tints,
+hair colours, morphs, outfits outstanding — Cortana's spec
+dispatched, §138.2); (4) collision DECODING is not complete
+physical collision BEHAVIOUR; (5) the HKX reader is not yet a
+working animation system; (6) Riverwood's forge has no confirmed
+authored flame effect — none will be invented; (7) the shader
+and CPU falloff models contradict each other — resolve against
+real Skyrim evidence BEFORE changing either (Church's evidence
+protocol dispatched, §138.2); (8) original asset fidelity is
+never traded for FPS. Non-negotiables restated by Dylan and
+standing: no geometry removal, no texture-quality shortcuts, no
+permanent lighting disablement, no fake animation, no invented
+particles, no uncontrolled GPU/RAM growth, no bundling unrelated
+major systems into one experimental build, combat + forge
+gameplay features remain PAUSED, source completion ≠ phone
+completion.
+
+### §138.1 Phase 1 verification — Jarvis's independent results (2026-11-29)
+
+SOURCE INTEGRITY: the full commit chain 6e15223 → a531a67 was
+re-read commit by commit. Every Wave 1–3 commit's file list
+matches its handoff exactly (door 2993764: doors/interact/ruffle
++ doc; defect 1 e98cb75: npc/scene/dovah-nif + doc; sconce
+988727a: convert/emissive_anim/lib/player/scene/screenshot/
+dovah-nif + doc; water pin eca6fb7: water.rs + doc; XEMI 54bc9c0:
+cell/dialogue/lib/ruffle/scene + dovah-esm weather.rs; water S1
+707b86a: scene.rs only; C12 dc97622: assets/cell/dialogue/lib/
+npc/ruffle/scene + doc; HKX efb845c: new crate + root Cargo +
+doc). NO commit touches diskcache.rs (C1), render_diag.rs /
+diag.rs (P1), or texdecode.rs — C1 and P1 preservation holds at
+the commit level for the whole wave set.
+TESTS (Jarvis's own runs at HEAD a531a67, 2026-11-29): dovah-app
+--lib 558 passed / 0 failed / 1 ignored; dovah-nif --lib 40/0;
+dovah-esm --lib 50/0; dovah-hkx (all targets) 6/0. This is now
+the third independent full-suite run returning 558/0/1 (Cortana,
+EDI, Jarvis).
+HKX INDEPENDENT REVIEW: crate scope verified (19 files, new
+crate only, no existing crate source); Jarvis re-ran its tests
+(6/0) and the skeleton_probe example — reproduced exactly: names
+matched 93/99, parents matched 91, max |dT| = 3.05e-05, max |dR|
+= 4.77e-07. The crate is verified AS A READER + partial sampler.
+It is NOT an animation system: dynamic transform tracks are not
+evaluated (dynamic_tracks_evaluated=false), per correction (5).
+HOUSEKEEPING FINDING: the untracked Nov-16 probe example
+crates/dovah-app/examples/visual_tris.rs does not compile
+(E0425, `cx` out of scope) and breaks an all-targets
+`cargo test`; it predates Waves 1–3, is in no commit, and does
+not affect the lib suite, the other crates, or APK builds.
+Recorded, not silently fixed.
+NOT VERIFIED BY PHASE 1 (by definition): every Wave 1–3 visual
+claim awaits the phone acceptance build (defect 1/2 close-ups,
+C12 guards, door PH1–PH5, sconce flicker, window panes, water).
+Phase 1 verdict per item: SOURCE + TESTS — PASS; PHONE —
+UNTESTED (INCONCLUSIVE until the acceptance build).
+
+### §138.2 First dispatches under the new ownership
+
+EDI — dynamic spline decode research (dispatched 2026-11-29
+02:57 EST, running at this writing): the three blockers (type-3
+chunk grammar, dequantization, chunk→track assignment) attacked
+statistically across the clip corpus; nothing ships unless the
+bone-length self-check passes per track.
+CHURCH — falloff evidence protocol (correction 7): the
+contradiction stated from source, real-Skyrim evidence table,
+candidate laws with pre-registered predicted curves, and the
+discriminating measurement design (incl. F14/Embry). Read-only.
+CORTANA — (A) run the collision_audit example (probe P1) for
+full per-cell coverage, reconciled against the srf1-log figures;
+(B) guard appearance completion spec: NAM9/TINI/TINC/TINV/HCLF
+tints + hair colour, NAM9 morphs, the Sons' missing-DOFT outfit
+chain, and the cell.rs is_creature misclassification. Spec only.
+
+### §138.3 First post-experiment acceptance build — scope (prepared, NOT built)
+
+Builds only after Dylan's v0.4.35 trials conclude and the
+experiment is evaluated (Phase 0/1 order). Contents = exactly
+the Wave 1–3 implementations and nothing else: defect 1+2
+(FaceGen bone-world binding), Trader door floor-aware resolver,
+sconce emissive animation, XEMI window emittance, water Step 0
+(time pin) + Step 1 (WATR optics), C12 guard head assembly.
+Version line continues from 0.4.35 (0.4.36, versionCode
+16778276) on the experiment's evaluated rendering configuration —
+if the cap is refuted, the build carries the uncapped
+configuration and the crash investigation reopens as its own
+line; if supported, cap permanence is still a separate reviewed
+decision (stability + fidelity + performance), not a default.
+Explicitly EXCLUDED: falloff changes (evidence first), exterior
+lighting architecture, fog, fire/particles, movement/physics
+changes, menus, water Step 2a/2b, C12 tints/morphs/outfits
+(Cortana's spec lands first), HKX integration. Phone acceptance
+batch for the build (pre-registered §136.3/§137.6): standard
+route; defect-1 close-ups of Delphine/Orgnar/Embry; door
+PH1–PH5; 5 s sconce close-up + build-log track line; window
+panes day shot; the five guards on camera; Embry two-angle
+probe; F14 horn-distance probe; inn LGTM fade line from the
+startup log. Each item reports PASS / FAIL / INCONCLUSIVE.
