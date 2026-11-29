@@ -12559,3 +12559,61 @@ zero base (labelled inference); the engine's LIGH-only
 scoping is correct. Residual, noted not settled: the 7 refs
 with XRDS > 8192 u and the engine's [1, 8192] clamp are
 policy, untestable from this data.
+
+## §152 — Exterior-lighting data foundation IMPLEMENTED (dovah-esm only); two §148 spec errors caught by the implementer (2026-11-29)
+
+Commit bab8cbb (5 files, dovah-esm only — dovah-app untouched,
+no new dependencies). Handoff: docs/riverwood-exterior-
+foundation-impl-cortana-handoff-draft.md. JARVIS VERIFIED:
+commit scope re-read; full dovah-esm suite re-run by Jarvis —
+lib 56/0 (baseline 40 + 16 new), exterior_real 9/0, all other
+suites green. Landed: exterior.rs (XCLR regions; CELL LTMP
+absent/null/present tri-state; WRLD CNAM; CLMT TNAM raw +
+decoded windows + WLST; REGN RDWT + RPLD + WNAM;
+point_in_polygon; ExteriorLightingSnapshot +
+resolve_exterior_lighting builder) and weather.rs extensions
+(full 17-type NAM0 table, fog, DALC x4, IMSP — existing API
+untouched; a unit test asserts the generalized table agrees
+with the shipped XEMI reader, so interior behaviour is
+byte-identical). Proof tests T1–T8 pass against the real ESM
+on Church's measured values (chain, RDWT sum exactly 100,
+Effect day (160,167,169) within ±0.001 linear, FNAM/DALC/IMSP
+exact, full Appendix A table byte-for-byte, RPLD area 2
+contains the Riverwood centre, all 9 block cells LTMP
+absent/null only). Snapshot honours the contract: phase slots
+carried not evaluated, full weighted lists, NO invented
+ambient scalar, NO timescale field.
+TWO SPEC/DATA DISCREPANCIES — Cortana probed the raw bytes
+independently and reported rather than absorbing (the brief's
+instruction; the QC loop working as designed). Both are
+errors in §148's spec, NOT in the implementation:
+(1) APPENDIX B ROUNDING: Church's fog table was rounded to 2
+decimals; exact stored f32s are Cloudy max 0.875 (spec .88),
+Fog night power 0.375 (spec .38), OvercastRain night max
+0.925 (spec .93). Everything else in Appendix B and all §1.6
+full-precision values match exactly. T8 asserts the file's
+values; §148's Appendix B is CORRECTED by this entry and
+should be re-issued at full precision when next touched.
+(2) "_A VARIANTS BYTE-IDENTICAL IN NAM0" (§148 §1.6) IS
+REFUTED: FNAM and DATA are byte-identical for both pairs, but
+NAM0 differs — Cloudy_A vs Cloudy in 12 types / 22 slots,
+Clear_A vs Clear in 7 types / 13 slots, concentrated in
+sunrise/sunset/night slots (plus Clear_A Ambient day red 170
+vs 180). Effect Lighting DAY is identical in both pairs, so
+Appendix B's Effect values and the shipped XEMI chain are
+unaffected. DOWNSTREAM: _A weathers are NOT interchangeable
+with their bases for dawn/dusk/night rendering — the future
+renderer slices must resolve the actual weather record, never
+substitute a base for its _A variant. T8 pins the measured
+relationship.
+DECLARED DEVIATIONS (accepted): no GMST sun settings in the
+snapshot (the clock slice adds them without type changes);
+DALC's 32-byte reading now exists in both crates (dovah-app's
+original + dovah-esm's identical copy, cross-checked in T4 —
+convergence rides with the later cell.rs resolver slice);
+parse_weather_colours fails loud on non-17-type NAM0 layouts.
+STATUS: implementation + source/test verification only. The
+app calls none of it yet; nothing renders differently; phone
+UNTESTED. Next on this line: the cell.rs resolver slice
+(app-side, separately scoped, after the acceptance line
+clears) and Ultron's renderer consumption slices.
