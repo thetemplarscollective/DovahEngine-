@@ -57,9 +57,9 @@ budget; inn anchors validate under the §158 protocol; phone
 comparison against Skyrim captures at matched time/weather.
 
 ### 2. Weather rendering (owner: Ultron; data: Cortana)
-Status: data layer IMPLEMENTED + VERIFIED (§§152/157/158);
-MODL/MODT preservation IN PROGRESS (§163 D5); rendering NOT
-STARTED.
+Status: data layer IMPLEMENTED + INDEPENDENTLY VERIFIED
+(§§152/157/158); MODL/MODT preservation IMPLEMENTED +
+INDEPENDENTLY VERIFIED (§166); rendering NOT STARTED.
 Remaining: weather state machine (region list, probabilities,
 transitions), sky models incl. aurora MODL, cloud layers,
 precipitation states for the seven Riverwood weathers.
@@ -93,15 +93,13 @@ without pose/snap errors.
 ### 4. Collision, movement, physics (owner: Cortana)
 Status: collision DATA foundation RESEARCHED + audited (§141 —
 coverage proven; decoder preserved per Dylan). Movement model
-RESEARCHED (Church's register: gaps + Skyrim's measured MOVT
-values). Implementation NOT STARTED — next Cortana task after
-D5.
+slice 1 IMPLEMENTED + INDEPENDENTLY VERIFIED (§166): wall
+sliding (axis-separated substepped sweep), capsule (r=0.35) +
+swept movement, exact MOVT speeds (run 370 / back 205.25 /
+sprint 500 units). One open ruling: sprint-strafe (Sprinting_MT
+records 0; fallback = run strafe, Church to rule).
 Remaining implementation:
-- Wall sliding (axis-separated resolution; the current
-  cancel-both-axes behaviour is the named defect).
-- Capsule player + swept movement (no tunnelling at sprint).
-- Skyrim movement values: run 5.29 / backpedal 2.93 / sprint
-  7.14 m/s class from MOVT, acceleration ramps, slope handling.
+- Acceleration ramps, slope handling (slice 2).
 - Water interaction (swim state) — with System 6.
 - NPC ground adherence on authored paths (with System 3).
 Acceptance: desktop test battery — slide along the inn wall

@@ -13212,3 +13212,65 @@ the shared-joint study): apply both rules in the validation
 path, re-validate the 6, regression-check the 39 (wisp as the
 control — it validated under §160 DESPITE the same superset
 structure, which is how the pairing error hid).
+
+## §166 — Cortana's D5 + movement slice 1 INDEPENDENTLY VERIFIED (2026-11-29)
+
+(Jarvis's verification; § record filed after §167 due to a
+runtime restart interrupting the first verification run — the
+restart killed the queued run before the suites executed;
+re-run from checkpoint.)
+D5 WEATHER SKY MODELS (commit 7e776d1; scope JARVIS VERIFIED:
+dovah-esm weather.rs + exterior.rs + tests + handoff only).
+Census-first implementation: 84 WTHR records — 21 carry MODL,
+20 carry MODT, MODT never without MODL, no duplicates, every
+MODT exactly 12 B (02 00 00 00 + 8 zero bytes). MODL-alone is
+an AUTHORED shape (EditorCloudPreview 0x0010e3d4,
+Sky\SkyrimAurora.nif, no MODT) — a both-or-neither rule would
+have failed it; the implemented fail-loud rule is:
+MODT-without-MODL, empty MODL, or duplicated MODL/MODT fail
+snapshot resolution; MODL-alone parses. WeatherSkyModel
+{ model: String, model_data_raw: Option<Vec<u8>> } — MODT
+carried RAW, absence preserved AS absence; rides the
+ResolvedWeather path keyed by exact FormID. Riverwood values
+confirmed exactly: Cloudy_A → Sky\SkyrimAuroraGB.nif,
+Clear_A → Sky\SkyrimAuroraRY.nif, the other five carry
+neither. JARVIS RE-RAN dovah-esm: lib 61/0, exterior_real
+10/0, dialogue_real 1/0, esm_roundtrip 7/0, vmad_real 1/0,
+vmad_roundtrip 11/0 — matches her counts. D5 COMPLETE:
+implemented + independently verified (source/desktop level).
+MOVEMENT SLICE 1 (commit 060cc4f; scope JARVIS VERIFIED:
+player.rs + collision.rs + handoff only; collision DECODER
+untouched — collision.rs +79 is the query-only
+circle_penetration). Wall sliding IMPLEMENTED: substepped
+axis-separated sweep_horizontal (X then Z per substep); the
+cancel-both-axes block — including its vy/grounded
+restoration — deleted; a same-frame landing now stands
+(regression-tested). Capsule IMPLEMENTED: PLAYER_RADIUS 0.35
+disc, substep cap 0.125 m (one-cell wall untunnelable; tested
+at 0.4 m steps and a 1.5 m lag spike); the penetration rule is
+RELATIVE (a candidate may never penetrate deeper than the
+current position) — an absolute disc test glues the player to
+any touched wall; the frame update is the pure
+move_player_frame, re-grounding at the resolved position when
+the sweep stops short. SPEEDS IMPLEMENTED from a direct SPED
+probe (11 f32s; (L,R,F,B)×(Walk,Run) + rotate tail): Default_MT
+run 370 / back 205.25 / strafe 370; Sprinting_MT forward 500 /
+back 270.84 — Church's 205/271 were roundings, now exact;
+constants written units/70.0; direction blend is an ellipse in
+facing space (pure directions exact; diagonal-forward 5.29,
+not 7.48). ONE FLAGGED JUDGEMENT CALL: Sprinting_MT's
+Left/Right are 0 in both slots — no measured sprint-strafe
+exists — so SPRINT_SPEEDS.strafe falls back to Default_MT run
+strafe (370), labelled in code + handoff; referred to Church
+for a ruling on what the game does. Desktop battery: slide
+with full tangential travel, tunnelling refused, speeds
+<0.01 m/s on pure directions, 0.26 m tread climbs, doorway
+clearance bounded honestly (1.0 m span passes, 0.5 m refused;
+phone route walk remains the arbiter). JARVIS RE-RAN
+dovah-app --lib: 569/0/1 — matches. Slice 1 = IMPLEMENTED +
+INDEPENDENTLY VERIFIED (desktop). NOT in slice 1 (by scope):
+acceleration ramps, slopes, water (slice 2); NPC physical
+blocking. Plan statuses updated: System 2 data complete incl.
+sky models; System 4 slice 1 verified.
+NEXT: Cortana → G1–G3 (System 9); Church → sprint-strafe
+ruling (small).
