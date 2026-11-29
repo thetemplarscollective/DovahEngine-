@@ -259,11 +259,75 @@ pub fn parse_dalc(data: &[u8]) -> Option<[[u8; 3]; 6]> {
     ])
 }
 
+/// A WTHR record's sky model: the `MODL` model path and,
+/// when the record carries one, its `MODT` model-data
+/// block. In the Riverwood set this is the aurora payload —
+/// SkyrimCloudy_A → `Sky\SkyrimAuroraGB.nif`, SkyrimClear_A
+/// → `Sky\SkyrimAuroraRY.nif`, their bases carrying neither
+/// field (§158). Corpus-wide the field is the record's sky
+/// model whatever it depicts: the §163 census of Skyrim.esm
+/// counts 84 WTHR records, 21 carrying MODL (other regions'
+/// `_A` variants, Sovngarde's sky, Bloated Man's Grotto's
+/// blood-moon sky, …). The sky model is preserved
+/// independently of the colour payload, under the record's
+/// own form ID, exactly like every other part — no merging
+/// with the base weather. `MODT`'s internal structure
+/// (alternate-texture entries) is not decoded by this
+/// layer: the block is carried RAW, bytes and length,
+/// never partially interpreted (every measured MODT is
+/// 12 bytes: a 2 count followed by eight zero bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeatherSkyModel {
+    /// `MODL` — the sky model path, as authored (zstring).
+    pub model: String,
+    /// `MODT` — the model-data block, raw bytes as authored,
+    /// or `None` when the record carries MODL alone (one
+    /// measured record does exactly that: EditorCloudPreview
+    /// 0x0010e3d4 — MODT is an optional companion, and its
+    /// absence is preserved AS absence, distinct from a
+    /// present-but-empty block).
+    pub model_data_raw: Option<Vec<u8>>,
+}
+
+/// Parse a WTHR record's sky model from its `MODL`/`MODT`
+/// fields. Outcomes, by design (census §163: MODT never
+/// occurs without MODL, neither field is ever duplicated,
+/// and exactly one record carries MODL alone):
+/// - neither field present → `Some(None)` (the measured
+///   shape of every non-`_A` Riverwood weather);
+/// - one MODL, a non-empty path → `Some(Some)`, with MODT
+///   carried raw when present and `None` when absent;
+/// - anything else — MODT without MODL (orphaned data with
+///   no model to attach to), an empty MODL, or a duplicated
+///   field — is malformed sky-model data and fails the
+///   whole parse (`None` overall), per the fail-loud
+///   preservation rule (§163 Decision 5): present fields
+///   are never silently dropped.
+pub fn parse_weather_sky_model(record: &Record) -> Option<Option<WeatherSkyModel>> {
+    let modls: Vec<_> = record.fields(b"MODL").collect();
+    let modts: Vec<_> = record.fields(b"MODT").collect();
+    match (modls.len(), modts.len()) {
+        (0, 0) => Some(None),
+        (1, 0) | (1, 1) => {
+            let model = modls[0].as_str();
+            if model.is_empty() {
+                return None;
+            }
+            Some(Some(WeatherSkyModel {
+                model,
+                model_data_raw: modts.first().map(|f| f.data.clone()),
+            }))
+        }
+        _ => None,
+    }
+}
+
 /// A WTHR record's full lighting payload: the NAM0 colour
 /// table, FNAM fog, the four DALC blocks (phase order
 /// `[sunrise, day, sunset, night]`), the four IMSP image-space
-/// (IMGS) form IDs in the same phase order, and the 19 DATA
-/// bytes carried opaque except the classification byte.
+/// (IMGS) form IDs in the same phase order, the 19 DATA
+/// bytes carried opaque except the classification byte, and
+/// the sky model (`MODL`/`MODT`) when the record carries one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeatherLighting {
     pub colours: WeatherColours,
@@ -278,12 +342,17 @@ pub struct WeatherLighting {
     /// value). The rest of DATA is carried in `data_raw`,
     /// undecoded.
     pub classification: u8,
+    /// The record's sky model (aurora), or `None` when the
+    /// record carries no `MODL`/`MODT` — the measured shape
+    /// of every non-`_A` weather (§158/§163).
+    pub sky_model: Option<WeatherSkyModel>,
 }
 
 /// Parse a WTHR record into a [`WeatherLighting`]. `None`
 /// when any part is missing or malformed: NAM0 not the SE
 /// 17-type table, FNAM short, not exactly four DALC blocks,
-/// IMSP short, or DATA under 19 bytes. Fail-loud by design —
+/// IMSP short, DATA under 19 bytes, or malformed sky-model
+/// fields ([`parse_weather_sky_model`]). Fail-loud by design —
 /// the foundation invents nothing.
 pub fn parse_weather_lighting(record: &Record) -> Option<WeatherLighting> {
     let colours = record
@@ -313,6 +382,7 @@ pub fn parse_weather_lighting(record: &Record) -> Option<WeatherLighting> {
     }
     let mut data_raw = [0u8; 19];
     data_raw.copy_from_slice(&data_field.data[..19]);
+    let sky_model = parse_weather_sky_model(record)?;
     Some(WeatherLighting {
         colours,
         fog,
@@ -320,6 +390,7 @@ pub fn parse_weather_lighting(record: &Record) -> Option<WeatherLighting> {
         imsp,
         data_raw,
         classification: data_raw[11],
+        sky_model,
     })
 }
 
@@ -581,5 +652,86 @@ mod tests {
             fields: Vec::new(),
         };
         assert!(parse_weather_lighting(&bare).is_none());
+    }
+
+    #[test]
+    fn sky_model_parses_as_a_pair_and_carries_modt_raw() {
+        // The _A shape: MODL path + MODT block. MODT is
+        // carried byte-for-byte, never partially interpreted.
+        let mut rec = wthr_record(4, 19);
+        rec.fields.push(Field {
+            field_type: *b"MODL",
+            data: b"Sky\\SkyrimAuroraGB.nif\0".to_vec(),
+        });
+        rec.fields.push(Field {
+            field_type: *b"MODT",
+            data: vec![2, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd],
+        });
+        let w = parse_weather_lighting(&rec).unwrap();
+        let sky = w.sky_model.expect("sky model present");
+        assert_eq!(sky.model, "Sky\\SkyrimAuroraGB.nif");
+        assert_eq!(
+            sky.model_data_raw,
+            Some(vec![2, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd])
+        );
+    }
+
+    #[test]
+    fn sky_model_modl_alone_is_an_authored_shape() {
+        // EditorCloudPreview's measured shape: MODL with no
+        // MODT. The model is preserved, with the MODT absence
+        // preserved as absence — NOT a parse failure.
+        let mut rec = wthr_record(4, 19);
+        rec.fields.push(Field {
+            field_type: *b"MODL",
+            data: b"Sky\\SkyrimAurora.nif\0".to_vec(),
+        });
+        let w = parse_weather_lighting(&rec).unwrap();
+        let sky = w.sky_model.expect("sky model present");
+        assert_eq!(sky.model, "Sky\\SkyrimAurora.nif");
+        assert_eq!(sky.model_data_raw, None);
+    }
+
+    #[test]
+    fn sky_model_absent_is_none_not_a_failure() {
+        // The base weathers' shape: no MODL/MODT at all —
+        // the payload parses, with sky_model None (absence
+        // preserved AS absence, §163 Decision 5).
+        let w = parse_weather_lighting(&wthr_record(4, 19)).unwrap();
+        assert_eq!(w.sky_model, None);
+    }
+
+    #[test]
+    fn sky_model_malformed_fails_loud() {
+        let push = |rec: &mut Record, tag: &[u8; 4], data: Vec<u8>| {
+            rec.fields.push(Field {
+                field_type: *tag,
+                data,
+            });
+        };
+        // MODT without MODL: orphaned model data with no
+        // model to attach to — fail, never silently drop it.
+        // (MODL without MODT is authored — see the dedicated
+        // test — and must NOT fail.)
+        let mut rec = wthr_record(4, 19);
+        push(&mut rec, b"MODT", vec![0; 4]);
+        assert!(parse_weather_lighting(&rec).is_none());
+        // An empty MODL path is not a model.
+        let mut rec = wthr_record(4, 19);
+        push(&mut rec, b"MODL", b"\0".to_vec());
+        push(&mut rec, b"MODT", vec![0; 4]);
+        assert!(parse_weather_lighting(&rec).is_none());
+        // A duplicated MODL is ambiguous — fail, don't pick.
+        let mut rec = wthr_record(4, 19);
+        push(&mut rec, b"MODL", b"Sky\\X.nif\0".to_vec());
+        push(&mut rec, b"MODL", b"Sky\\Y.nif\0".to_vec());
+        push(&mut rec, b"MODT", vec![0; 4]);
+        assert!(parse_weather_lighting(&rec).is_none());
+        // A duplicated MODT, same rule.
+        let mut rec = wthr_record(4, 19);
+        push(&mut rec, b"MODL", b"Sky\\X.nif\0".to_vec());
+        push(&mut rec, b"MODT", vec![0; 4]);
+        push(&mut rec, b"MODT", vec![0; 4]);
+        assert!(parse_weather_lighting(&rec).is_none());
     }
 }

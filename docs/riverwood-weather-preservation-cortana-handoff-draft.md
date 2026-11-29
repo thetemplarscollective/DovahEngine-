@@ -132,3 +132,102 @@ Church's separate §155 deliverable (the seven weather
 records and weights presented as a reference table) is
 unaffected — T9 asserts the same measured values from the
 data side.
+
+---
+
+## §163 Decision 5 — MODL/MODT sky-model preservation (Cortana, 2026-11-29)
+
+**Tasking:** Dylan's Decision 5 on Report #9: extend the
+data-only snapshot to preserve the exact MODL/MODT sky-model
+payloads, independently of FormID/probability/colour table,
+all seven Riverwood records verified end-to-end. No
+renderer consumption, no app-side changes, no behaviour
+change to any existing field. **dovah-esm only.**
+
+### Census first (ground truth before the parse rule)
+
+A throwaway probe (`crates/dovah-esm/examples/
+wthr_sky_model_probe.rs`, disclosed tooling, not part of
+the commit) read every WTHR record in Skyrim.esm:
+
+- 84 WTHR records; **21 carry MODL, 20 carry MODT, 0 carry
+  MODT without MODL, neither field is ever duplicated.**
+- **Exactly one record carries MODL without MODT:
+  EditorCloudPreview (0x0010e3d4)** —
+  `Sky\SkyrimAurora.nif`, no MODT. MODL-alone is therefore
+  an authored shape, not corruption.
+- Every measured MODT is 12 bytes:
+  `02 00 00 00` followed by eight zero bytes.
+- Corpus-wide, MODL is the record's sky model whatever it
+  depicts (other regions' `_A` aurora variants, Sovngarde's
+  sky, Bloated Man's Grotto's blood-moon sky) — it is NOT
+  an aurora-only or `_A`-only field outside the Riverwood
+  set. Within the Riverwood seven, Church's §158 finding
+  holds exactly: Cloudy_A → `Sky\SkyrimAuroraGB.nif`,
+  Clear_A → `Sky\SkyrimAuroraRY.nif` (both with the 12-byte
+  MODT), and Clear/Cloudy/Fog/StormRain/OvercastRain carry
+  neither field.
+
+### The extension (weather.rs)
+
+- **New type `WeatherSkyModel`** `{ model: String,
+  model_data_raw: Option<Vec<u8>> }`. MODL is read as the
+  zstring it is; **MODT is carried RAW** — bytes and length
+  in an `Option` (present vs absent is itself preserved,
+  distinct from a present-but-empty block). MODT's internal
+  structure is not decoded: never partially interpreted.
+- **`WeatherLighting` gains one field** `sky_model:
+  Option<WeatherSkyModel>`; `parse_weather_lighting`
+  populates it via the new `parse_weather_sky_model`.
+  Because `ResolvedWeather` carries `WeatherLighting`, the
+  sky model rides the existing snapshot path keyed by exact
+  FormID — no snapshot-type change was needed, and the §157
+  full-payload equality now covers MODL/MODT as well.
+- **Parse rule** (census-backed): neither field →
+  `Some(None)`; one non-empty MODL → `Some(Some(..))` with
+  MODT raw-or-absent; **fail (`None` overall)** on MODT
+  without MODL (orphaned data, 0 occurrences in the file),
+  an empty MODL, or a duplicated MODL/MODT. So present
+  sky-model data can never be silently dropped by snapshot
+  resolution — and the one authored MODL-alone shape does
+  NOT fail, which a naive both-or-neither rule would have
+  broken. This answers the brief's requirement (4) with
+  the distinction the format actually supports.
+
+### Tests
+
+- **Synthetic (lib 57 → 61/0):** four new weather.rs tests
+  — the pair parses with MODT byte-exact; MODL-alone parses
+  with `model_data_raw: None`; absence reads `None`;
+  malformed shapes fail loud (MODT-alone, empty MODL,
+  duplicated MODL, duplicated MODT). The exterior.rs
+  `mini_plugin` fixture now gives one weather a sky model
+  (the real `_A`/base relationship in miniature):
+  `snapshot_resolves_the_chain` asserts it arrives under
+  its own FormID with the other variant's absence intact,
+  and `snapshot_fails_loud_on_missing_or_malformed_weather`
+  gains the MODT-without-MODL snapshot case.
+- **Real data (exterior_real 10/0), T9 extended:** for each
+  of the 7 Riverwood variants, the snapshot payload's
+  `sky_model` is compared against a direct field read of
+  its own record — MODL path, MODT raw bytes, and absence
+  all asserted per record (on top of the pre-existing
+  whole-payload structural equality, which now includes
+  the field). The two aurora assignments are asserted by
+  value (GB for Cloudy_A, RY for Clear_A); Clear and
+  Cloudy assert `sky_model == None` by name.
+- **Full crate suite green** (Cortana's run, scratch target
+  dir — the shared target was saturated by parallel
+  workstreams; `CARGO_PROFILE_TEST_DEBUG=0 cargo test -p
+  dovah-esm -j 1`): lib **61/0**, exterior_real **10/0**,
+  dialogue_real 1/0, esm_roundtrip 7/0, vmad_real 1/0,
+  vmad_roundtrip 11/0.
+
+### What this is not
+
+Data-only, as ordered: no renderer reads `sky_model`, the
+app calls none of it, nothing renders differently, phone
+status UNTESTED. Whether Skyrim treats the sky model as
+part of the blended weather state (Report #9 question 6)
+remains open for Church — this slice preserves the data
+either way.

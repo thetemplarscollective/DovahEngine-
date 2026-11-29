@@ -425,14 +425,18 @@ fn t8_uniform_weather_shape() {
     }
 }
 
-/// T9 (§155 preservation): the snapshot over the Riverwood
-/// cell preserves EVERY PineForest variant end-to-end — all
-/// 7 RDWT entries with distinct form IDs and exact chances
-/// summing to exactly 100, each variant's complete payload
-/// equal to a direct read of its own record, the `_A`
-/// variants carrying their own tables (never their bases'),
-/// and the climate fallback's SkyrimCloudy preserved under
-/// its own identity through the CNAM/WLST chain.
+/// T9 (§155 preservation; §163 Decision 5 sky models): the
+/// snapshot over the Riverwood cell preserves EVERY
+/// PineForest variant end-to-end — all 7 RDWT entries with
+/// distinct form IDs and exact chances summing to exactly
+/// 100, each variant's complete payload equal to a direct
+/// read of its own record (now including the MODL/MODT sky
+/// model: the two `_A` variants carry their aurora paths and
+/// raw MODT; the five others carry none, asserted as
+/// absence), the `_A` variants carrying their own tables
+/// (never their bases'), and the climate fallback's
+/// SkyrimCloudy preserved under its own identity through
+/// the CNAM/WLST chain.
 #[test]
 fn t9_snapshot_preserves_every_variant() {
     let Some(plugin) = plugin() else { return };
@@ -513,4 +517,58 @@ fn t9_snapshot_preserves_every_variant() {
         cloudy_a.colours.effect_lighting()[1],
         cloudy.colours.effect_lighting()[1]
     );
+
+    // §163 Decision 5: the sky models, end-to-end through
+    // the snapshot. Every variant's payload sky_model must
+    // equal a direct read of its OWN record's MODL/MODT
+    // fields — path and raw MODT bytes where present, and
+    // None where the record carries neither (absence
+    // asserted as absence, never back-filled).
+    for (id, _, _) in &expected {
+        let rec = plugin.find(*id).expect("weather record");
+        let direct_modl = rec.field(b"MODL").map(|f| f.as_str());
+        let direct_modt = rec.field(b"MODT").map(|f| f.data.clone());
+        let payload = snap.weather_payload(*id).unwrap();
+        match (&payload.sky_model, &direct_modl) {
+            (Some(sky), Some(path)) => {
+                assert_eq!(&sky.model, path, "variant {id:08x} MODL path");
+                assert_eq!(
+                    sky.model_data_raw.as_ref(),
+                    direct_modt.as_ref(),
+                    "variant {id:08x} MODT: raw bytes, or absence matching the record"
+                );
+            }
+            (None, None) => {
+                assert_eq!(
+                    direct_modt, None,
+                    "variant {id:08x}: record carries MODT without MODL"
+                );
+            }
+            other => panic!("variant {id:08x}: sky-model/payload mismatch: {other:?}"),
+        }
+    }
+    // The measured aurora assignments (§158): Cloudy_A
+    // carries the GB aurora model, Clear_A the RY one; the
+    // bases (and Fog/StormRain/OvercastRain, via the loop
+    // above) carry no sky model at all.
+    assert_eq!(
+        snap.weather_payload(SKYRIM_CLOUDY_A)
+            .unwrap()
+            .sky_model
+            .as_ref()
+            .expect("Cloudy_A carries a sky model")
+            .model,
+        "Sky\\SkyrimAuroraGB.nif"
+    );
+    assert_eq!(
+        snap.weather_payload(SKYRIM_CLEAR_A)
+            .unwrap()
+            .sky_model
+            .as_ref()
+            .expect("Clear_A carries a sky model")
+            .model,
+        "Sky\\SkyrimAuroraRY.nif"
+    );
+    assert_eq!(snap.weather_payload(SKYRIM_CLEAR).unwrap().sky_model, None);
+    assert_eq!(snap.weather_payload(SKYRIM_CLOUDY).unwrap().sky_model, None);
 }

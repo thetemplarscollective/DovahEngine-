@@ -264,11 +264,13 @@ pub fn point_in_polygon(point: (f32, f32), polygon: &[(f32, f32)]) -> bool {
 /// One weather variant resolved through the snapshot: its
 /// actual WTHR form ID and its complete authored payload
 /// (full 17-type × 4-phase NAM0 table, FNAM fog, DALC ×4,
-/// IMSP ×4, DATA) as parsed by
+/// IMSP ×4, DATA, and the MODL/MODT sky model when the
+/// record carries one) as parsed by
 /// [`crate::weather::parse_weather_lighting`]. Variants are
 /// keyed by exact form ID and nothing else — the `_A`
 /// variants are distinct records whose dawn/dusk/night
-/// colour slots differ from their bases' (§152), so no
+/// colour slots differ from their bases' (§152) and which
+/// alone carry the aurora sky models (§158/§163), so no
 /// name-based or base-record merging exists anywhere in
 /// this path.
 #[derive(Debug, Clone, PartialEq)]
@@ -621,11 +623,28 @@ mod tests {
         record(b"WTHR", form_id, fields)
     }
 
+    /// A synthetic WTHR with a sky model: the `_A` shape
+    /// (MODL path + MODT block filled with the marker byte).
+    fn wthr_with_sky(form_id: u32, marker: u8, class: u8) -> Record {
+        let mut rec = wthr(form_id, marker, class);
+        rec.fields.push(Field {
+            field_type: *b"MODL",
+            data: b"Sky\\SkyrimAuroraGB.nif\0".to_vec(),
+        });
+        rec.fields.push(Field {
+            field_type: *b"MODT",
+            data: vec![marker; 8],
+        });
+        rec
+    }
+
     /// A miniature of the real chain: Tamriel → SkyrimClimate
     /// (one-entry WLST) and a cell naming a weather region
     /// (with an area around the origin) plus a quiet region.
     /// The two listed weathers exist as records with distinct
-    /// payloads (markers 0x11 / 0x22).
+    /// payloads (markers 0x11 / 0x22); the 0x12f89 record
+    /// additionally carries a sky model, the 0x81a record
+    /// does not — the real `_A`/base relationship in miniature.
     fn mini_plugin() -> Plugin {
         let wrld = record(
             b"WRLD",
@@ -671,7 +690,7 @@ mod tests {
                 GroupChild::Record(quiet_region),
                 GroupChild::Record(cell),
                 GroupChild::Record(wthr(0x81a, 0x11, 1)),
-                GroupChild::Record(wthr(0x12f89, 0x22, 2)),
+                GroupChild::Record(wthr_with_sky(0x12f89, 0x22, 2)),
             ],
         };
         Plugin::from_parts(record(b"TES4", 0, vec![]), vec![group])
@@ -710,6 +729,19 @@ mod tests {
         assert_eq!(second.fog.day_near, 0x22 as f32);
         assert_eq!(second.classification, 2);
         assert!(snap.weather_payload(0x999).is_none());
+        // §163 Decision 5: the sky model rides the same
+        // payload path — the record that carries MODL/MODT
+        // keeps them under its own form ID (path + raw MODT),
+        // and the record without them reads back None:
+        // absence preserved AS absence, never back-filled
+        // from the other variant.
+        let sky = second
+            .sky_model
+            .as_ref()
+            .expect("0x12f89's payload carries its sky model");
+        assert_eq!(sky.model, "Sky\\SkyrimAuroraGB.nif");
+        assert_eq!(sky.model_data_raw, Some(vec![0x22; 8]));
+        assert_eq!(first.sky_model, None);
     }
 
     /// A plugin whose region list names `region_weathers`,
@@ -769,6 +801,18 @@ mod tests {
         // shape (13-type NAM0): same fail-loud outcome.
         let bad = record(b"WTHR", 0x81a, vec![(b"NAM0", vec![0u8; 13 * 16])]);
         let p = plugin_with(&[(0x81a, 50, 0)], vec![bad]);
+        let (wrld, cell) = (p.find(0x3c).unwrap(), p.find(0x9732).unwrap());
+        assert!(resolve_exterior_lighting(&p, wrld, cell).is_none());
+        // A listed weather whose sky-model data is malformed
+        // (a MODT block with no MODL model to attach to):
+        // the snapshot fails loud rather than silently
+        // dropping the field (§163 Decision 5).
+        let mut broken_sky = wthr(0x81a, 0x11, 1);
+        broken_sky.fields.push(Field {
+            field_type: *b"MODT",
+            data: vec![0x11; 12],
+        });
+        let p = plugin_with(&[(0x81a, 50, 0)], vec![broken_sky]);
         let (wrld, cell) = (p.find(0x3c).unwrap(), p.find(0x9732).unwrap());
         assert!(resolve_exterior_lighting(&p, wrld, cell).is_none());
     }
