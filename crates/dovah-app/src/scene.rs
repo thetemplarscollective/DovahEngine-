@@ -3989,36 +3989,33 @@ fn largest_shadow_light(objects: &[crate::cell::PlacedObject]) -> Option<u32> {
 /// PointLight and the effective centre intensity is K / 4pi,
 /// multiplied in the shader by the curve above.
 ///
-/// K RE-DERIVATION (§139: the old K = 30,000 was fit to the
-/// superseded inverse-square law's mean contribution and is
-/// not evidence under the determined curve). Method: mean-
-/// contribution matching against the shipped Law B build.
-/// The round-3 A/B's calibration sketch (docs/rendering-
-/// perf-handoff-draft.md §6) computed volume-mean
-/// attenuations over the inn: Law B ~0.33, the linear ramp
-/// ~0.25. Cross-check: the volume mean of (1 - (d/R)^2) over
-/// a sphere is exact — integral_0^1 (1 - u^2) 3u^2 du =
-/// 3(1/3 - 1/5) = 0.40 — and the same integral for the
-/// linear ramp gives 3(1/3 - 1/4) = 0.25, reproducing the
-/// sketch's Law A figure, which validates using its Law B
-/// figure (0.33) in the same formula. The shipped build's
-/// overall light level is the A/B-validated one (Law B moved
-/// every histogram metric toward the goal shot), so preserve
-/// its mean contribution and change only the shape:
-///     K = 30,000 x 0.33 / 0.40 = 24,750.
-/// Effective centre intensity 24,750 / 4pi ~ 1,969; at the
-/// inn's canonical light (R = 7.314 m, Fade 1.0) the curve
-/// gives ~1,966 at 0.3 m (vs ~19,400 under Law B at 30,000 —
-/// the near-field hot core is the defect being removed),
-/// ~1,933 at 1 m, ~1,822 at 2 m, ~1,049 at 5 m, 0 at the
-/// radius. K carries the sketch's computed-mean uncertainty:
-/// the plausible range runs from a linear-baseline mean
-/// match (30,000 x 0.25 / 0.40 = 18,750) to a 2 m face-plane
-/// match against the shipped build (~39,500). Refinement:
-/// the post-change inn render's histogram (balcony/counter
-/// mean + p50) against the A/B baselines, and the phone F14
-/// horn check (horns textured, not clipped); K is the knob
-/// if the level, not the shape, is off.
+/// K STATUS — PROVISIONAL (§147 re-audit; the derivation
+/// originally recorded here is WITHDRAWN). K = 24,750 was
+/// derived by mean-contribution matching using the round-3
+/// A/B sketch's "Law B volume mean ~0.33"
+/// (K = 30,000 x 0.33 / 0.40). The joint Church+Ultron
+/// re-audit (consolidated report §147) established: the
+/// shipped Law B composition (1/d body x a (1-x^2)^2 window
+/// over the last quarter of the radius, unclamped) has exact
+/// spherical-volume mean 47/120 ~ 0.3917 — not 0.33; the
+/// 0.33 figure's derivation exists nowhere in the record and
+/// no standard weighting reproduces it (UNRECONSTRUCTABLE);
+/// the (1 - (d/R)^2) mean of 0.40 above is exact and stands.
+/// Exact-mean matching therefore gives
+/// K = 30,000 x (47/120) / 0.40 = 29,375. K remains 24,750
+/// AS IMPLEMENTED, with 29,375 as the corrected candidate —
+/// BOTH provisional: mean-matching is nearly blind to the
+/// near-field behaviour this change exists to fix, and the
+/// owner's ruling (§146) keeps K provisional until the
+/// controlled Skyrim comparison (desktop K-sweep; three
+/// distance anchors ~0.3-1 m / ~2 m / ~5 m from the inn's
+/// canonical light; K confirmed only if a single K fits all
+/// three) settles it. At K = 24,750 the effective centre
+/// intensity is 24,750 / 4pi ~ 1,969; at the inn's canonical
+/// light (R = 7.314 m, Fade 1.0) the curve gives ~1,966 at
+/// 0.3 m, ~1,933 at 1 m, ~1,822 at 2 m, ~1,049 at 5 m, 0 at
+/// the radius — all scaling linearly with whichever K the
+/// comparison confirms.
 const SKYRIM_LIGHT_LUX_SCALE: f32 = 24_750.0;
 
 /// Skyrim's point-light attenuation at `distance_m` from a light
