@@ -1,0 +1,292 @@
+# Riverwood GPU skinning — cost profile, Bevy facilities, design + prototype evidence, per-family bind validation (§155, EDI handoff draft)
+
+**Status: DESIGN — UNAPPROVED.** This document presents a tested design for
+generalizing §149's verified CPU skinning to Bevy's GPU skinning path. It is
+not an implementation and authorizes nothing. The CPU-skinned Orgnar (§149,
+commits `37d1daa` + `04590a5`) remains the **visual correctness reference**;
+nothing here modifies or replaces it. The prototype lives OUTSIDE shipping
+code as two untracked examples
+(`crates/dovah-app/examples/edi_gpu_skinning_proto.rs`,
+`crates/dovah-app/examples/edi_skeleton_families.rs`) and must stay untracked.
+No GPU skinning enters any protected APK or the acceptance scope on the basis
+of this document. §144's "proven" scope is not broadened by anything below.
+
+Deliverables: **D1** per-operation cost profile of the §149 slice · **D2**
+Bevy 0.20.1 skinning facilities from the pinned source · **D3** the design +
+prototype evidence · **D4** bind-alignment validation per skeleton family.
+
+---
+
+## D1 — Where the 11.391 ms goes (per-operation profile)
+
+Method: temporary timing probes + a counting global allocator inside the
+§149 test (`anim.rs` tests, **reverted after measurement; not committed**),
+same profile as §149 (cargo test, opt-level 0). Subject: Orgnar's full
+15-shape set — 8,615 vertices, 15,927 influences, max 4 influences/vertex,
+per-shape palettes 1–36 bones; clip block 0 has 75/99 dynamic tracks, block 1
+has 66/99. Phases are the real code path's functions, timed individually;
+F calls E calls D, so increments are differences.
+
+| Phase | Operation | ms/frame | Share of A+B+C+F |
+|---|---|---|---|
+| A | `sample_bones` (clip sampling) | 2.8609 | 19.9 % |
+| A2 | └ `decode_block` (inside A) | 2.4312 | 85.0 % of A |
+| A3 | └ └ block segmentation + control-point decode (inside A2) | 1.5803 | 55.2 % of A |
+| B | `compose_bone_worlds` (99 bones) | 0.0336 | 0.2 % |
+| C | `pose_bone_matrices` (15 shapes) | 0.3409 | 2.4 % |
+| D | `RetainedSkin::apply_pose` (skinning math only) | 4.4000 | 30.7 % |
+| E−D | `pose_attributes` conversion increment (per-vertex coords conversion into fresh Vecs) | ≈ 6.8887 | 48.0 % |
+| F−E | `write_pose` writeback increment (copy into mesh attributes) | ≈ −0.17 (noise; ≤ ~0.2) | ~0 % |
+| | **Total A+B+C+F** | **14.3529** | |
+
+Cross-run note: §149's integrated loop measured 11.391 ms on a different
+day/load; the shared box varies run to run. The **shares are within-run** and
+are the deliverable; absolutes move with contention.
+
+Allocations per NPC per frame (counting allocator): A 779 allocs / 136,041 B ·
+B 1 / 5,148 · C 30 / 13,624 · E (incl. D) 75 / 532,008 · writeback adds 0.
+Whole path (A+B+C+F): **≈ 885 allocs, ≈ 687 KB per NPC per frame**.
+
+**Optimization leverage, ranked by evidence:**
+
+1. **The conversion layer (~6.9 ms, 48 %)** — `pose_attributes` converts every
+   skinned vertex through the per-shape affine (mesh transform ∘ axis map ∘
+   1/70) into fresh Vecs, per frame. The affine is constant per shape: folding
+   it into the per-shape bone matrices lets `apply_pose` write Bevy-space
+   directly, and reusing buffers removes the churn. Largest single lever, and
+   it is pure data-shuffling, not math.
+2. **Sampler decode-per-call (2.86 ms; 2.43 of it is re-decoding)** —
+   `sample_bones` re-segments and re-decodes the clip block on EVERY call.
+   Caching decoded blocks per (clip, block) reduces sampling to evaluation
+   only (≈ 0.43 ms class). Helps every path, CPU or GPU.
+3. **`apply_pose` math (4.40 ms)** — four attribute streams × 15,927
+   influences. This is the CPU-skinning floor; only the GPU path deletes it.
+4. Bone-world composition, per-shape matrix setup, writeback: negligible.
+
+## D2 — Bevy 0.20.1's existing GPU skinning (pinned source, read directly)
+
+- `bevy_mesh-0.20.1/src/skinning.rs`: `SkinnedMesh { inverse_bindposes:
+  Handle<SkinnedMeshInverseBindposes>, joints: Vec<Entity> }` — **joints are
+  ECS entities**; their `GlobalTransform`s drive skinning.
+  `SkinnedMeshInverseBindposes` wraps `Box<[Mat4]>`.
+- Required mesh attributes (`bevy_mesh/src/mesh.rs`): `ATTRIBUTE_JOINT_INDEX`
+  = **Uint16x4**, `ATTRIBUTE_JOINT_WEIGHT` = **Float32x4** → **hard maximum 4
+  influences per vertex** ("Mesh only supports four influences",
+  `skinning.rs` `InfluenceIterator`).
+- `bevy_pbr-0.20.1/src/render/skin.rs`: `MAX_JOINTS = 256`. Per frame,
+  `extract_skins` computes `joint_matrix = joint GlobalTransform.affine() ×
+  inverse_bindpose`, only for joints with `Changed<GlobalTransform>`; skins
+  exist only while the mesh is visible (`ViewVisibility`); current + previous
+  frame buffers are kept (motion vectors); `prepare_skins` uploads the staged
+  matrices.
+- Two binding regimes (`skinning.wesl`): on **uniform-buffer platforms** the
+  shader indexes `joint_matrices.data[index]` directly — the 256 cap is a
+  hard per-skin binding limit there, and Bevy forces `NoAutomaticBatching`
+  for skinned meshes. On **storage-buffer platforms (Vulkan — desktop AND
+  Android)** the array is runtime-sized and indexed `skin_index +
+  joint_index`; the buffer grows dynamically, so 256 is Bevy's documented
+  supported maximum rather than a shader-enforced per-skin cap.
+- **The mesh entity's own transform is NOT applied to skinned vertices**:
+  under `SKINNED`, `world_from_local` is replaced by the blended joint
+  matrices (`mesh.wesl`). Placement must be folded into the joint matrices.
+- Normals are skinned by the same blended matrix in-shader — not
+  inverse-transpose, and not our CPU path's renormalized weighted rotations.
+  A shading-parity risk (see §Risks); tangents likewise ride the bind data.
+- **What Bevy skinning does NOT give us:** FaceGen `.tri` morphs (Bevy morphs
+  are separate machinery — `MorphWeights`/morph targets — and this path does
+  nothing for gap G6); more than 4 influences/vertex (truncation +
+  renormalization is on us); CPU readback of posed vertices (collision must
+  keep a CPU pose — our sampler provides one); animation blending/crossfade
+  (sampler-side, unchanged); IK (none).
+- **Fit for our data:** the 99-bone humanoid fits even the uniform regime.
+  Per-shape palettes (Orgnar ≤ 36) are palette-local indices — exactly
+  `retained_skin`'s model (`bone_names` = joints order; per-vertex
+  `(index, weight)` pairs). Driving it from our sampler = writing composed
+  bone worlds into joint entities per frame; IBMs are per-shape constants
+  from bind data. One joint set per actor (poses differ per actor).
+
+## D3 — The design
+
+### Matrix arrangement (derived, then proven numerically by the prototype)
+
+For a shape with mesh transform `MT` and palette bone `b`, with §149's
+alignment `A_b = BindWorld_b ∘ RefWorld_b⁻¹`, sampled world `S_b`, geometry
+skin transform `GS`, bone skin transform `BS_b`:
+
+- bind vertices fed to the mesh: `v_a = MT ∘ GS ∘ v` (Bevy units)
+- joint entity world: `JW_b = MT ∘ (A_b ∘ S_b) ∘ MT⁻¹`
+- inverse bind pose: `IBM_b = MT ∘ BS_b ∘ MT⁻¹`
+- product `JW_b ∘ IBM_b` = the CPU path's per-bone term exactly.
+
+**Design constraint (derived, with counterexample):** the naive shared-joint
+model (one joint set per actor, `JW_b = A_b ∘ S_b` in actor space) is exact
+only when every shape's `MT` is identical. Orgnar's torso shape carries
+`MT` translation `[−0.0003, −1.55, 120.34]` Skyrim units — not identity — so
+the conjugation is load-bearing. The design therefore uses **per-shape joint
+sets** (palette-sized; Orgnar: 231 entities across 15 shapes), all driven from
+the same composed bone worlds. Shapes sharing an identical `MT` may share a
+set — an integration-time optimization, not assumed. Write cost of the extra
+entities is measured negligible (§Prototype cost).
+
+### Data feed
+
+- JOINT_INDEX/WEIGHT: top-4 influences per vertex from `retained_skin`,
+  renormalized. Orgnar needs no truncation beyond ≈ 1e-6 total dropped weight
+  per shape (measured on both prototype shapes) — **per-actor evidence, not a
+  corpus guarantee**; integration must measure dropped weight per shape and
+  fail/report above a threshold.
+- POSITION (bind): `pose_attributes` evaluated at the reference pose.
+- **NORMAL (bind) must also come from bind-pose evaluation, NOT
+  `RetainedSkin::raw_normals`** — prototype finding: `raw_normals` is EMPTY
+  for BSDynamicTriShape shapes (normals live in the skin partition), and an
+  empty NORMAL attribute silently truncates the whole mesh to 0 vertices in
+  Bevy. This applies to any future GPU feed, not just this prototype.
+- Bone-name resolution must be **case-insensitive** (D4: four families are
+  blocked on casing alone, e.g. palette `"HEAD"` vs skeleton `"Head"`).
+  Fail-closed otherwise, per §149's gates.
+
+### Per-frame drive
+
+`sample_bones` → `compose_bone_worlds` (unchanged code) → per shape, write
+`GlobalTransform` on its palette joint entities (flat children of the actor
+root carrying full world matrices) → Bevy's `extract_skins` does the rest.
+The actor root entity carries placement; joint locals are actor-space worlds
+with the per-shape conjugation folded in.
+
+### Fail-closed gates carried over from §149 (unchanged)
+
+Clip-evaluation gate before claiming · palette resolution by name (plus the
+case-insensitive rule above) · **bind reconstruction self-check per shape
+through the GPU matrices** (posed-at-reference vs static bake, ≤ 0.01 Skyrim
+units) before any shape is claimed working.
+
+## D3 — Prototype evidence
+
+Prototype: `edi_gpu_skinning_proto.rs` (untracked), modes check/gpu/cpu/cost.
+Shapes: `MaleUnderwearBody:0` (malebody_1.nif, 1,385 verts, palette 24) and
+`HairMaleNord06` (FaceGen 00013479.nif, 1,365 verts, palette 4), clip mt_idle.
+
+- **Numeric arrangement check — PASS.** GPU-arrangement skinning vs the CPU
+  reference: **max Δv ≤ 0.0001 Skyrim units** at bind, t = 0, and t = 4.5667 s,
+  both shapes. The check caught a real bug on its first run (a
+  similarity-scale error in the axis-map matrix, ~118.6 m off) — the
+  discipline works as intended.
+- **CPU-side cost of the GPU drive** (headless example binary, dev profile —
+  indicative, NOT profile-comparable to D1): sample + compose alone
+  2.7813 ms/update; adding 28 joint writes + TransformPlugin propagation:
+  flat world-matrix writes 2.7539 ms, local-TRS writes 2.8028 ms — **write +
+  propagation cost is within noise (≤ ~0.05 ms)**; the sampler is the entire
+  cost, and both paths pay it. Against D1: the GPU path deletes D + E +
+  writeback (≈ 11.1 of 14.35 ms) and keeps A + B (≈ 2.9 ms, → ~0.5 ms class
+  with D1 lever 2). Per-NPC CPU ≈ **4–5× lower before sampler caching**.
+- **Screenshot comparison — PENDING (environment).** The VM was replaced and
+  lavapipe (mesa-vulkan-drivers) was wiped; Jarvis is reinstalling. A
+  pre-restart CPU-mode capture did display both posed shapes on screen, but
+  the files were in /tmp and are lost. The gpu-vs-cpu changed-pixel diff at
+  t = 0 / mid-clip will be run and this section updated when the GPU stack is
+  confirmed back. **The render-parity claim (incl. the normals question in
+  §Risks) is UNPROVEN until then**; the numeric check above is the current
+  evidence.
+
+## D4 — Bind-alignment validation per skeleton family
+
+Method = §149's: compose skeleton.hkx reference worlds, derive per-bone
+`A_b` from the NIF's own bind worlds, skin at reference pose via retained
+data, max Δv vs the static bake. Aligned Δv decides. Enumeration from
+`Skyrim_-_Animations.bsa`: **307 skeleton.hkx**; ~255 are prop/clutter/
+architecture skeletons (out of scope — counted, not validated); **45 actor
+families** under `meshes\actors\`. One representative body NIF per family
+(the §149 15-shape Orgnar run remains the primary character evidence).
+
+**VALIDATED — 39 families** (aligned max Δv, Skyrim units): hare 0.000008 ·
+atronachflame 0.000050 · atronachfrost 0.000031 · bear 0.000047 · canine
+0.000028 · character 0.000074 · chaurus 0.000067 · deer 0.000107 ·
+dlc01\chaurusflyer 0.000068 · dlc01\vampirebrute 0.000048 ·
+dlc02\benthiclurker 0.000062 · dlc02\boarriekling 0.000076 ·
+dlc02\dwarvenballistacenturion 0.000098 · dlc02\hmdaedra 0.000062 ·
+dlc02\netch 0.000065 · dlc02\riekling 0.000048 · dlc02\scrib 0.000055 ·
+dragon **0.001590** (worst validated; still 6× inside the 0.01 gate) ·
+dragonpriest 0.000003 · draugr 0.000031 · dwarvenspherecenturion 0.000143 ·
+dwarvenspider 0.000114 · dwarvensteamcenturion 0.000116 · falmer 0.000112 ·
+frostbitespider 0.000048 · giant 0.000228 · goat 0.000026 · hagraven 0.000072 ·
+horker 0.000028 · horse 0.000039 · mammoth 0.000204 · mudcrab 0.000072 ·
+sabrecat 0.000062 · slaughterfish 0.000016 · spriggan 0.000023 · troll
+0.000048 · vampirelord 0.000069 · werewolfbeast 0.000033 · wisp 0.000059.
+
+Alignment is load-bearing, not cosmetic: raw (unaligned) Δv reaches **13.82**
+(frostbitespider), 5.85 (mammoth), 0.249 (chaurusflyer) — the method earns
+its keep per family, and it held on every family where names resolve.
+
+**NOT VALIDATED — 6 families, precise reasons:**
+
+- **chicken, atronachstorm, skeever** — palette bone `"HEAD"` vs skeleton
+  `"Head"`: case mismatch ONLY (NIF worlds agree under palette casing). The
+  method is not refuted; validation is blocked on name resolution.
+- **cow** — `"SPINE1"/"SPINE2"` vs `"Spine1"/"Spine2"`: case only, same as
+  above.
+- **icewraith** — palette bones `"IW Seg01..04"` exist in the NIF's bind
+  worlds but are **absent from skeleton.hkx under any casing**: the shipped
+  skeleton's rig structure differs from the mesh's. Genuinely different
+  grammar; needs its own investigation.
+- **witchlight** — mesh palettes share **zero** bone names with the shipped
+  2-bone skeleton.hkx: disjoint rig. Same conclusion as icewraith.
+
+**Humanoid note:** there is exactly **one** character skeleton file — no
+`skeleton_female.hkx` exists; male and female share `skeleton.hkx`. The
+female body mesh was not separately reconstructed this pass (the family
+representative was childbody.nif); female-body validation is **not claimed**.
+
+## Risks / limits
+
+- **Shading parity unproven** until the render diff runs: Bevy skins normals
+  with the blended joint matrix; the CPU reference renormalizes weighted
+  rotations. Silhouette parity is numerically proven; lit-surface parity is
+  not.
+- **Uniform-platform fallback** (non-Vulkan): 256-joint binding window per
+  skin + forced `NoAutomaticBatching`. Our targets are Vulkan/storage, but
+  the Adreno path must be confirmed to take the storage branch — and any new
+  GPU submission pattern on the phone needs its own scoped trial. Nothing
+  here is evidence about the phone.
+- **Entity count**: per-shape joint sets ≈ 231 entities for one Orgnar;
+  crowds multiply this (a 20-NPC scene ≈ 4,600 joint entities). Propagation
+  measured cheap per entity at 28 joints; the 231-joint full-actor figure is
+  extrapolated, not measured.
+- **Visibility churn**: Bevy allocates/frees skins on `ViewVisibility`
+  changes; actors crossing visibility boundaries re-stage joint matrices
+  (small allocations, but a churn source to watch in busy cells).
+- **Changed-transform gating**: `extract_skins` only recomputes joints whose
+  `GlobalTransform` changed. Our flat writes touch every palette joint every
+  frame (measured cheap), so no stale-pose risk in this design; a future
+  optimization that skips writes must respect the gating.
+- **4-influence truncation** is per-actor evidence so far (Orgnar ≈ 1e-6
+  dropped). Creature meshes with richer weighting must be measured per shape
+  at integration; the design fails/reports rather than silently truncating.
+- **Sampler cost is untouched by this design** — it is the floor for both
+  paths (≈ 2.9 ms) until D1 lever 2 (decoded-block caching) lands.
+
+## Proposed integration steps — UNAPPROVED, for Dylan's later decision
+
+1. Land the sampler decoded-block cache first (helps the CPU reference path
+   too; separate review, separate evidence).
+2. Add a GPU-skinning backend in `anim.rs` behind a per-actor opt-in flag;
+   the CPU path remains the default and the reference. Reuse §149's setup
+   gates verbatim, plus case-insensitive bone resolution and the bind-normal
+   sourcing rule.
+3. Desktop A/B: screenshot diffs vs the CPU reference at bind / t = 0 /
+   mid-clip for Orgnar and one validated creature (canine); changed pixels
+   confined to the silhouette; shading-parity verdict recorded, not assumed.
+4. Cost gate: per-NPC CPU ≤ 1 ms at 15 shapes on the §149 test profile before
+   any multi-NPC step.
+5. Phone: only as its own scoped experiment, later, under the Phase rules —
+   never inside v0.4.35-diag or the frozen acceptance scope.
+
+## What is NOT claimed
+
+- No render/visual parity claim for the GPU path yet (numeric parity only;
+  screenshot diff pending the lavapipe reinstall).
+- No female-body bind validation; no validation for chicken, atronachstorm,
+  skeever, cow (case-blocked), icewraith, witchlight (rig mismatch).
+- No corpus-wide 4-influence guarantee; no claim about the ~255 prop
+  skeletons; no claim about any phone GPU.
+- §144's proven scope is unchanged. The CPU Orgnar (§149) is untouched by
+  this work and remains the reference.
