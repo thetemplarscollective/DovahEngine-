@@ -12898,3 +12898,73 @@ points) in any future comparison — Church's analysis contract
 correction rides with the R15 re-validation. Nothing here
 speaks to the absolute level; K remains 24,750 implemented /
 29,375 candidate / both provisional.
+
+## §160 — EDI's §155 deliverables: cost profile, Bevy skinning facts, per-family bind validation, GPU-skinning design (2026-11-29)
+
+Design doc: docs/riverwood-gpu-skinning-design-edi-handoff-
+draft.md (commit 655049a, doc only; JARVIS VERIFIED: anim.rs
+clean in tree, prototype untracked, CPU-skinned Orgnar
+preserved as the correctness reference; integration steps
+labelled UNAPPROVED in the doc).
+D1 — COST PROFILE (instrumented verified run; an early
+misattributed tool output was discarded by EDI and is not
+reported): Orgnar 15 shapes / 8,615 verts / 15,927 influences.
+Total 14.35 ms within-run (§149's 11.391 ms was a cross-run
+figure; both stand as recorded). By operation: CONVERSION
+LAYER ≈6.89 ms (48.0%) — the dominant cost; apply_pose math
+4.40 ms (30.7%); sampler 2.86 ms (19.9%), of which ~85% is
+re-decoding the clip block on every call; per-shape matrices
+0.34 ms (2.4%); bone-world compose 0.034 ms (0.2%); writeback
+≈0. ≈885 allocations / ≈687 KB per NPC-frame. Leverage,
+evidence-ranked: (1) fold the constant per-shape affine into
+the bone matrices (attacks the 48%); (2) cache decoded clip
+blocks (sampler → ~0.43 ms class); (3) the GPU path deletes
+the apply_pose floor entirely.
+D2 — BEVY 0.20.1 SKINNING (pinned source): joints are ECS
+entities whose GlobalTransforms feed joint matrices; vertex
+format is a HARD 4 influences (JOINT_INDEX Uint16x4 /
+JOINT_WEIGHT Float32x4) — our retained data must cap/sort to
+4 (Skyrim data fits; the conversion must enforce it);
+MAX_JOINTS 256 is a hard per-skin cap ONLY on uniform-buffer
+platforms — Vulkan (desktop + Android) uses a runtime-sized
+storage array; under SKINNED the mesh entity's own transform
+is NOT applied (placement folds into the joint matrices);
+normals ride the blended matrix (a parity risk vs our
+renormalized-rotation normals — unproven until the render
+diff); morphs are separate machinery — this path does nothing
+for G6 FaceGen .tri morphs.
+D3 — DESIGN + PROTOTYPE (isolated, untracked): the matrix
+arrangement is derived and NUMERICALLY PROVEN against the CPU
+reference — GPU arrangement vs CPU max Δv ≤ 0.0001 u at bind,
+t=0, and mid-clip on two shapes; the check caught a real
+118.6 m bug on its first run (the value of testing the design
+before proposing it). Derived constraint: PER-SHAPE joint sets
+are required — the torso mesh transform carries a real
+120.34 u offset, so a naive shared-joint model is inexact.
+Cost split (headless): sample+compose 2.781 ms survives; joint
+writes + transform propagation add NOTHING measurable
+(≤0.05 ms) → the GPU path keeps ≈2.9 ms of the CPU path's
+14.35 and deletes ≈11.1 ms. Prototype finding of general
+force: raw_normals is EMPTY for BSDynamicTriShape shapes —
+bind normals must come from bind-pose evaluation, or Bevy
+silently truncates the mesh to 0 vertices.
+D4 — BIND VALIDATION PER SKELETON FAMILY: 307 skeleton.hkx in
+the data (255 prop skeletons — out of scope); 45 actor
+families. 39 VALIDATED: aligned max Δv ≤ 0.00023 u (dragon
+0.00159); the alignment is LOAD-BEARING (frostbite spider raw
+error 13.82 u → 0.000048 aligned). 6 NOT VALIDATED: chicken,
+atronachstorm, skeever, cow — blocked on bone-name CASING ONLY
+("HEAD" vs "Head") → case-insensitive resolution is the named
+fix; icewraith + witchlight — rigs genuinely disjoint from
+their skeleton.hkx (data property, not a method failure). NO
+skeleton_female.hkx exists (one shared humanoid skeleton);
+the female body is NOT separately validated and is not
+claimed.
+REMAINING: the D3 render comparison (GPU vs CPU captures at
+t=0/mid + changed-pixel diff; the normals/shading parity
+question stays UNPROVEN until it runs) — PENDING-ENVIRONMENT:
+lavapipe was wiped by a VM replacement; Jarvis's restore is
+queued behind the runtime's own package-replay (dpkg lock);
+EDI's prototype binary is built and ready. On restore: EDI
+re-dispatch for the four captures + doc update, and Jarvis's
+§159 closing render (--no-shadows) in the same window.
