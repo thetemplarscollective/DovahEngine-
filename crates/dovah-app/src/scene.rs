@@ -5612,6 +5612,23 @@ fn spawn_terrain_cell(builder: &mut Builder<'_, '_, '_>, land: &LandData) {
 /// (the player wades to the riverbed; swimming is later).
 /// The `WaterFlow` component on each plane is what
 /// `animate_water_flow` scrolls (see `water.rs`).
+
+/// Water Step 1 (§135; Church's G4): the water material's
+/// optical constants, driven by the WATR record instead of
+/// hand values — `reflectance` is the record's reflectivity
+/// (DNAM @20; 0.8 for the river types), and `metallic` is
+/// 0.0: water's F0 is a dielectric term, which Bevy's
+/// `reflectance` already models, while the old hardcoded
+/// metallic 0.15 tinted the specular with the near-black
+/// base colour and suppressed the dielectric response.
+/// Returns (reflectance, metallic). This is hygiene, not
+/// the water fix: the surface stays dark until Step 2a's
+/// fresnel material — what changes here is a cleaner,
+/// brighter sun glint where it crosses the view.
+fn water_material_optics(watr: &dovah_esm::water::WaterType) -> (f32, f32) {
+    (watr.reflectivity, 0.0)
+}
+
 fn spawn_water(builder: &mut Builder<'_, '_, '_>, cell: &CellData) {
     if cell.waters.is_empty() {
         return;
@@ -5622,13 +5639,16 @@ fn spawn_water(builder: &mut Builder<'_, '_, '_>, cell: &CellData) {
         let material = materials
             .entry(surface.watr.form_id)
             .or_insert_with(|| {
+                // Step 1 (§135): reflectance from the WATR
+                // record, metallic 0.0 — see water_material_optics.
+                let (reflectance, metallic) = water_material_optics(&surface.watr);
                 let mut material = StandardMaterial {
                     base_color: crate::water::water_base_color(&surface.watr),
                     base_color_texture: Some(noise.clone()),
                     alpha_mode: AlphaMode::Blend,
-                    metallic: 0.15,
+                    metallic,
                     perceptual_roughness: 0.06,
-                    reflectance: 0.9,
+                    reflectance,
                     ..Default::default()
                 };
                 // The WATR normal map (DefaultWater.dds for the
@@ -6417,6 +6437,29 @@ mod tests {
             window.emittance_bits,
             (bucket[0].to_bits(), bucket[1].to_bits(), bucket[2].to_bits())
         );
+    }
+
+    /// Water Step 1 (§135): `spawn_water`'s material takes
+    /// its reflectance from the WATR record's reflectivity
+    /// and its metallic is 0.0. Two different reflectivities
+    /// prove the value is driven by the record, not a new
+    /// hardcoded constant.
+    #[test]
+    fn water_material_optics_come_from_the_watr_record() {
+        let watr = |reflectivity: f32| dovah_esm::water::WaterType {
+            form_id: 0x0000010d,
+            reflectivity,
+            fresnel: 0.5,
+            shallow: [38, 39, 24],
+            deep: [5, 14, 18],
+            reflection: [119, 140, 157],
+            flow: [0.0, 0.0],
+            normal_map: None,
+        };
+        // DefaultWater / the river types: reflectivity 0.8.
+        assert_eq!(water_material_optics(&watr(0.8)), (0.8, 0.0));
+        assert_eq!(water_material_optics(&watr(0.35)), (0.35, 0.0));
+        assert_eq!(water_material_optics(&watr(0.0)), (0.0, 0.0));
     }
 
     /// P9: the test-function → Bevy alpha-mode mapping.
