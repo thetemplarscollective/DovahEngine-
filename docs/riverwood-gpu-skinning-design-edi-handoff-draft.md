@@ -409,6 +409,90 @@ The shared arrangement remains available for any future actor class
 whose shapes provably share one mesh transform (the hair result
 shows it is exact there).
 
+## Phase 3 — CPU optimization investigation (§163 Decision 3)
+
+Measured against the preserved CPU reference (unchanged), on the
+real 15-shape Orgnar set at mt_idle mid-clip, via a temporary
+in-crate bench harness (D1 pattern; harness removed after the run,
+`anim.rs` untouched in the tree). Profile:
+`CARGO_PROFILE_TEST_DEBUG=0`, desktop, medians of 300 frames after
+warmup. Frame scope here = `sample_bones` + `compose_bone_worlds`
++ per-shape `pose_bone_matrices` + `pose_attributes` (no Bevy mesh
+writeback) — a narrower scope than D1's in-run total, so absolute
+numbers are not comparable to D1's 11.391/14.35 ms; the shares are
+(sampler ≈ 18 % of frame here, ≈ 20 % in D1).
+
+**The two fixes, separately and combined (median ms per frame, one actor):**
+
+| Configuration | Sampler | Skin (fixed worlds) | Full frame |
+|---|---|---|---|
+| Baseline (reference path) | 1.528 | 6.776 | **8.558** |
+| (b) decoded-block cache only | **0.056** | 6.776 | 6.950 |
+| (a) per-shape affine fold only | 1.528 | **3.311** | 4.911 |
+| (a) + (b) | 0.056 | 3.311 | **3.421** |
+
+- **(b) Decoded-block cache:** `decode_block` runs once per block
+  per clip (mt_idle: 2 blocks); per-sample work is the eval loop
+  only. Sampler cost falls 27× (1.528 → 0.056 ms). Identity:
+  composed bone worlds are **bitwise identical** to the baseline
+  sampler at t = 0 and mid-clip (max dev 0.000000000) — the cache
+  changes no output, by construction and by measurement.
+- **(a) Per-shape affine fold:** the constant `F = C4 ∘ MT` is
+  folded into each palette bone matrix per frame (231 Mat4
+  multiplies + similarity decompositions for Orgnar), `apply_pose`
+  runs once on the folded matrices, and its output IS the
+  Bevy-space attribute set — `pose_attributes`' separate
+  conversion pass disappears. Exactness argument: positions by
+  associativity; directions because the fold's rotation part is
+  exactly the reference's direction chain and `rotate_weighted`
+  renormalizes; tangent handedness `w` recovered with the
+  per-shape sign of `det(F)` (the axis map is a proper rotation,
+  det +1). Measured identity vs the reference: max deviation
+  **3.6 × 10⁻⁷ m** over positions, normals and tangents (incl. `w`)
+  at bind and mid-clip — float-associativity noise, four orders
+  inside any tolerance in this project. Skin-side cost falls
+  6.776 → 3.311 ms; what remains is `apply_pose`'s weighted blends
+  themselves plus `pose_bone_matrices` and the fold composition.
+- **Combined: 8.558 → 3.421 ms per actor-frame (2.50×)** on this
+  profile. The fold also removes `pose_attributes`' four
+  intermediate Skyrim-space attribute arrays per shape per frame;
+  the cache removes `decode_block`'s per-sample allocations
+  (D1 counted ≈ 885 allocations / ≈ 687 KB per NPC-frame on the
+  unoptimized path; the cached/folded path's residual allocation
+  count was not separately measured).
+
+**Against Dylan's objective (≈ 2–3 ms total CPU animation for the
+visible population, subject to phone measurement) — stated
+plainly:** the two fixes together leave ONE actor at 3.42 ms on
+this desktop profile, already at the objective's top end, and
+each additional actor adds approximately its own skin cost
+(≈ 3.3 ms at this profile; the cached sampler and world
+composition are per-skeleton/per-clip and shareable, the skinning
+is per-actor). **The two fixes do not reach the population
+objective.** They are worth landing on their own merits (2.5×,
+identity-proven), but the population number needs the GPU path —
+which deletes `apply_pose` + conversion per actor and leaves
+≈ sampler + composition (≈ 0.3–0.5 ms per actor at this profile)
+— or further CPU work beyond the two tasked fixes. Phone numbers
+will differ and are unmeasured.
+
+**PROPOSAL (for Jarvis's review — nothing landed):**
+
+1. **Land (b) first**, as its own change in `dovah-hkx`: a
+   per-clip decoded-block cache (decode each block once, keyed by
+   block index, held alongside the clip; the fail-closed fallback
+   for an unsegmentable block is preserved — a `None` decode is
+   cached as `None`). Zero output change (bitwise, measured);
+   helps every current and future CPU-path consumer.
+2. **Land (a) second**, as its own change in `anim.rs`: precompute
+   per-shape `F` and `sign(det F)` at setup; per frame, fold the
+   palette matrices and write attributes from the single folded
+   `apply_pose` (tangent `w` via the det-sign rule above). Gate it
+   on the §149-style identity checks (bind reconstruction + a
+   mid-clip deviation bound at the 1e-5 m scale, two orders above
+   the measured 3.6e-7 m noise) so any future regression fails
+   closed in tests.
+
 ## Risks / limits
 
 - **Shading parity measured, not exact** (D3 render comparison): the
@@ -439,12 +523,17 @@ shows it is exact there).
   dropped). Creature meshes with richer weighting must be measured per shape
   at integration; the design fails/reports rather than silently truncating.
 - **Sampler cost is untouched by this design** — it is the floor for both
-  paths (≈ 2.9 ms) until D1 lever 2 (decoded-block caching) lands.
+  paths until D1 lever 2 (decoded-block caching) lands. Phase 3 has since
+  measured that cache (bitwise-identical output, sampler 1.528 → 0.056 ms
+  on the bench profile) and the conversion fold; see the Phase 3 section
+  and its proposal.
 
 ## Proposed integration steps — UNAPPROVED, for Dylan's later decision
 
 1. Land the sampler decoded-block cache first (helps the CPU reference path
-   too; separate review, separate evidence).
+   too; separate review, separate evidence). Phase 3 measured it and the
+   affine fold, and proposes both as separately-reviewable changes —
+   see the Phase 3 section's PROPOSAL.
 2. Add a GPU-skinning backend in `anim.rs` behind a per-actor opt-in flag;
    the CPU path remains the default and the reference. Reuse §149's setup
    gates verbatim, plus case-insensitive bone resolution and the bind-normal
