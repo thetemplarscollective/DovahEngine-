@@ -12671,3 +12671,55 @@ alignment generality; the distributional-invariant standard;
 _A weather axes; queue critical-path check; cross-report
 consistency). Cutoff HEAD: 86e7852; no work in flight at
 cutoff. Awaiting GPT's reply via Dylan.
+
+## §155 — Dylan's decisions on Report #8 (2026-11-29)
+
+Dylan reviewed Report #8 and accepted the Orgnar integration
+and the exterior foundation within their verified scopes
+(neither phone-verified). Decisions, all in force:
+LIGHTING (Church + Ultron): K stays 24,750 implemented and
+provisional; 29,375 stays the mathematically supported
+candidate, NOT an approved replacement. Before another
+brightness sweep, investigate the FAR-anchor anomaly via a new
+DESKTOP-ONLY diagnostic recording per-light linear
+contributions at the NEAR/MID/FAR anchors (light ID, distance,
+attenuation, N·L, shadow visibility, diffuse/specular,
+pre-tonemap output). Do NOT adjust the brightness scale to
+compensate for unexplained lighting. Church to document the
+requirements for an authoritative settings-recorded Skyrim
+comparison.
+ANIMATION (EDI): preserve the verified CPU-skinned Orgnar as
+the visual correctness reference. Profile the 11.391 ms by
+operation. Investigate Bevy 0.20.1's existing SkinnedMesh GPU
+skinning as the PREFERRED generalization path. Validate
+bind-pose reconstruction for every skeleton family
+independently — Orgnar's alignment does not automatically
+apply to creatures or other skeletons. No GPU skinning
+integration into the protected APKs.
+EXTERIOR WEATHER DATA (Cortana): preserve the foundation.
+Ensure every weather variant retains its actual FormID,
+probability, and complete colour table. Church to provide the
+seven actual Riverwood weather records and weights; do NOT
+merge _A variants with base records or infer behaviour from
+names.
+INTEGRATION CONTROL (Muse): preserve v0.4.35 isolation and
+the frozen v0.4.36 scope; verify the exact commit/file
+manifest before building so animation/lighting work cannot
+enter accidentally (manifest = Jarvis's deliverable, §156).
+XRDS stays HIGH confidence for audited light references.
+Maintain the source/desktop/phone verification distinction.
+Parallel independently scoped progress; no speculative renderer
+changes or mass integration.
+NEXT REPORT must bring: the FAR anomaly's demonstrated cause
+or remaining uncertainty; the Orgnar CPU cost breakdown; a
+TESTED GPU-skinning integration DESIGN (not an unapproved
+implementation); the exact Riverwood weather probability
+table; the preserved acceptance-build source manifest.
+Riverwood is not complete until the S25 Ultra demonstrates
+the required original Skyrim behaviour.
+DISPATCHED 2026-11-29: Ultron — FAR diagnostic + investigation;
+Church — comparison-requirements doc + the seven-weather table;
+EDI — cost profiling + SkinnedMesh investigation + isolated
+design prototype + per-family bind validation; Cortana —
+snapshot variant-preservation audit (FormID/probability/full
+tables, _A kept separate).
