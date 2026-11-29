@@ -11082,3 +11082,179 @@ route; STOP + preserve log + bug report on any loss, noting
 WHERE it died; max 3 trials; no T2-Long). AWAITING Dylan's
 phone trials. No verdict exists until the trials are read
 under §133.2; making the cap permanent is a separate decision.
+
+## §134 — Riverwood completion research wave (Dylan: "keep working researching and bring me the complete Riverwood — fix everything")
+
+Four read-only research/prepared-fix assignments, all delivered
+2026-11-28 and verified by Jarvis against source/data before
+synthesis. NO shipped code changed (HEAD b254b08, diff empty);
+the v0.4.35-diag experiment build and its phone trials are
+unaffected. Handoffs: docs/riverwood-visual-defects-ultron-handoff-draft.md,
+docs/riverwood-door-fix-cortana-handoff-draft.md,
+docs/riverwood-water-church-handoff-draft.md,
+docs/riverwood-animation-edi-handoff-draft.md.
+
+### §134.1 Visual defects (Ultron) — the register
+
+- DEFECT 1, "mouth flap" — MECHANISM CONFIRMED, and misnamed:
+  it is the FaceGen head skin's neck-front rim patch, weighted
+  1.0 to NPC Spine2, torn forward. FaceGen stub skeletons store
+  correct bone-world TRANSLATIONS but IDENTITY rotations; the
+  head's BoneSkin carries +7.68° pitch authored against a
+  Spine2 world pitch of −7.68° (the body skeleton's value).
+  meshes() composes bone worlds from the stub's own nodes, so
+  the pitch never cancels: rim verts land y +13.3..15.2 vs
+  y ≈ 1.5 corrected (matrix decomposition on Delphine's head;
+  Python mirror of mesh_from_skin validated at 0.00u on both
+  body NIFs). Affects EVERY FaceGen head (Embry's rim y +16.6;
+  his "pale wedge" is this flap). FIX (small-medium, LOW risk):
+  optional bone-world override map by bone NAME in dovah-nif's
+  meshes() path; npc.rs builds overrides from the NPC's own
+  body NIF when loading a FaceGen head. Default path
+  byte-identical. Test: bind-consistency |B_b − B_head| < 1u /
+  pitch < 0.5° (currently 13.6u / 7.68°).
+- DEFECT 2, neck seam — SAME ROOT CAUSE: the torn rim opens the
+  junction; corrected, the head stub tucks 3–4u BELOW the body
+  neck rim (authored overlap). Rides defect 1's fix at zero
+  extra cost; a hairline from the authored cross-section
+  mismatch may remain — judge on the phone shot, no second fix
+  pre-built.
+- DEFECT 3, Embry pale skin — SUSPECTED only: Law B near-field
+  overexposure at his fireplace position. Per-NPC paths
+  ELIMINATED from the assets (vertex colors uniformly white on
+  all three inn heads + both bodies; no NPC tint code path
+  exists; his face diffuse measures dark (77,68,64); his arms
+  are pale on the SHARED male body texture; Orgnar is the
+  same-assets control at a different position). NO fix
+  proposed; the two-angle phone probe (fire behind camera vs
+  behind Embry) assigns it to the lighting-law workstream or
+  reopens the NAM9/tint path. NOT an Embry patch either way.
+- DEFECT 4, windows pure white — CONFIRMED end-to-end: the
+  [3,3,3] is AUTHORED (NIF emissive (1,1,1) × multiple 3.0,
+  dovah-nif shader_emissive lib.rs:3128 → scene.rs material
+  emissive); the missing half is XEMI — placing REFR
+  0x0005d6a8 carries XEMI 0x0002a72d (REGN WeatherPineForest);
+  DovahEngine has ZERO XEMI handling (Jarvis grep: 0 hits in
+  dovah-esm + dovah-app), so windows render at authored
+  maximum constantly. FIX (medium, = §82 Slice 11): parse XEMI
+  in dovah-esm cell.rs; resolve REGN→WTHR window-emittance for
+  time of day; scale emissive for XEMI placements only (v1:
+  static interior daytime value).
+- DEFECT 5, sconce flames — CONFIRMED by census: the inn's
+  flames are NOT particles. Its 33 CandleHorn* fixtures carry
+  a BSLightingShaderPropertyColorController (7 keys, 1.67 s
+  loop) animating emissive color — the flicker IS an emissive
+  animation; the bare LIGH points carry no flicker bits. We
+  parse/play no controllers → static amber blob. FIX
+  (medium-small, LOW-MEDIUM risk): parse the controller chain
+  in dovah-nif (expose emissive_color_anim on the material
+  data); tick material.emissive in dovah-app. Accepted v1 gap:
+  shared materials flicker in sync (vanilla phases per
+  placement). Fireplace NiPSys remains the separate §82
+  Layer-2 item.
+- DEFECT 6, FaceGen gap — REFRAMED + CONFIRMED: not load
+  failures. 1,187/3,735 humanoid NPCs (32%) have NO FaceGen
+  file in the game data (npc.rs:58–59 module docs concur);
+  Skyrim assembles those heads from HDPT head parts at
+  runtime; we render them headless. FIX = Foundation C12
+  (asset-index-aware resolver + HDPT assembly), LARGE.
+  Riverwood census (which placed NPCs lack files) was the one
+  unfinished item in Ultron's run — a continuation is
+  completing it in the handoff doc.
+
+### §134.2 Trader door (Cortana) — fix fully designed
+
+One shared resolver in doors.rs (resolve_door_target + action/
+crosshair wrappers) replacing BOTH the action resolver and the
+ruffle.rs:810 duplicate (deleted, not adapted). The eye gate
+is removed for doors; floor-aware reachability from existing
+data: player floor = greatest FloorGrid::heights_at ≤ feet +
+STEP_HEIGHT; door floor = grid height nearest
+DoorRuntime::base_y. Hard reject when the support-to-door
+floor delta is outside the doorway interval [−2.0, +2.6] m —
+the Trader's 3.43 m cross-floor separation is excluded both
+directions; the inn porch's 1.35 m rise stays reachable.
+Lexicographic ranking (same-floor tier |Δ| ≤ 0.3 m, then |Δ|,
+then 3D distance, then ref ID); facing only in crosshair mode.
+Plumbing is param-cap-safe (bundled DoorTargeting SystemParam;
+HUD via existing HudDriveParams). 12 unit tests specified
+(§89 regression both forms, boundary ±0.01 cases, symmetry,
+parity) + desktop chain check + 5-point phone plan (PH1–PH5,
+incl. first-ever upper-floor exit PH2). AUDIT extras: autosave
+freshness = LATENT GAP (write_autosave_now save.rs:618
+best-effort into one fixed slot, no freshness marker, §§85–87's
+TransitionRecord never built; no phone incident; needs its own
+authorization — NOT bundled); cache line checked clean (§128);
+upper-door paths = verification gaps, not defects.
+
+### §134.3 Water (Church) — why it doesn't read as water
+
+CONFIRMED gaps from our code: WATR fresnel (DNAM @24) and
+reflection colour (119,140,157) are parsed and NEVER read by
+the renderer (no view-angle term exists); no EnvironmentMap
+anywhere in the app (zero grep hits — nothing to reflect);
+alpha is a constant 0.6 with no shore fade (hard bank line);
+shallow colour parsed, unused; material optics hardcoded
+(metallic 0.15 / reflectance 0.9, scene.rs ~5455) while WATR
+reflectivity 0.8 sits unread; the flow's only albedo signal is
+a 0.85–1.0 noise texture over a near-black base (~1 LSB in the
+project's own render proof — motion exists, nearly invisible).
+§3.5 RECOMMENDATION: PIN animate_water_flow to
+AnimTimeOverride with the absolute-offset pattern of
+animate_uv_scroll (uvanim.rs) — phone behaviour unchanged
+(override exists only in the screenshot branch, lib.rs:1449);
+it makes the river pixel-diffable, which every later step
+depends on. Fix order: Step 0 pin → Step 1 material hygiene
+(reflectance from WATR, metallic 0.0; spawn_water only) →
+Step 2a dedicated water material (fresnel deep→reflection,
+two-layer scrolling normals, sun specular) — GATED on the
+v0.4.35 experiment resolving (GPU-behaviour change) → Step 2b
+depth-fade shore softening via DepthPrepass (separately gated:
+DepthPrepass is also the occlusion precondition).
+
+### §134.4 Animation (EDI) — feasible; smallest step defined
+
+Premise corrected: Meshes0/1 contain ZERO .hkx. All animation
+data is in Skyrim_-_Animations.bsa (116 MB; 8,920 files,
+7,699 .hkx — Jarvis verified presence of skeleton.hkx,
+0_master.hkx, mt_idle.hkx, mt_walkforward.hkx in the name
+table). Format measured from the bytes: Havok binary tagfiles,
+hk_2010.2.0-r1, self-describing __types__ metadata (layouts
+from the data itself; SDK-derived converters and GPL code
+excluded). Both sampled clips are hkaSplineCompressedAnimation
++ hkaAnimationBinding — no uncompressed shortcut. SMALLEST
+STEP ("Orgnar breathes", C4-lite → C5-idle): (1) dovah-hkx
+reader core proven by dumping hkaSkeleton and diffing against
+the skeleton.nif tree already loaded; (2) container walk to
+clip + binding; (3) spline sampler validated by mechanical
+self-checks (non-root bone translation lengths ≈ constant
+across the clip); (4) retain NiSkinPartition weights that
+mesh_from_skin (dovah-nif lib.rs:3421) currently bakes away
+(C3); (5) per-frame skinning via the proven M12 formula with
+sampled locals replacing static BoneWorld; (6) loop mt_idle at
+Orgnar's spawn. Behavior graph, root motion, facial anim,
+blending skipped for the idle slice. BIGGEST BLOCKER: the
+spline decompression itself (per-track quantization modes are
+the least documented part; failure mode is silent twisted
+poses — the step-3 self-checks are the mitigation). Fallback
+(procedural idle/walk off the NIF skeleton) is NON-faithful —
+placeholder only, never the answer. Voices scoped: 75,408 .fuz
+in Voices_en0.bsa; container trivial, xWMA has no mature
+clean-room decoder — separate later decision.
+
+### §134.5 Execution order (Jarvis, under Dylan's "fix everything")
+
+Wave 1 (implementation starts on the tree; NO APK ships until
+the v0.4.35 trials conclude — attribution): defect 1+2
+(Ultron, dovah-nif + npc.rs) and the Trader door fix (Cortana,
+doors.rs + call sites) in parallel — disjoint files.
+Wave 2: water Step 0 pin + Step 1 hygiene; sconce flicker
+(dovah-nif controllers — Ultron, sequenced after defect 1 for
+file ownership); windows XEMI (dovah-esm + scene.rs).
+Wave 3 (larger, separately reported): C12 FaceGen fallback;
+animation slice (dovah-hkx reader → Orgnar idle).
+STILL GATED: water Step 2a/2b (experiment resolution);
+autosave freshness remediation (own authorization); combat
+and forge feature work (Dylan's halts stand — not lifted by
+this order's wording); making the NoIndirectDrawing cap
+permanent (separate decision after trials).
