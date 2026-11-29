@@ -13505,3 +13505,58 @@ sliding, capsule sweep, exact MOVT speeds, ruled sprint-strafe,
 zero-cap-safe blend. Open remainders unchanged: slice 2
 (acceleration, slopes, water) + the blend projection weighting
 (native-trace item) + phone route walk.
+
+## §173 — Exterior lighting consumption slice 1 IMPLEMENTED: Riverwood daylight now takes the weather records' own colours (2026-11-29)
+
+Ultron, commit 6b6ba8e (JARVIS VERIFIED scope: cell.rs +
+scene.rs + one-line CellData-field fixtures in dialogue.rs/
+lib.rs/ruffle.rs + handoff docs/riverwood-exterior-
+consumption-ultron-handoff-draft.md; his commit message's
+"§171" is a numbering slip — this is the record). Built
+exactly per the §170 design: cell.rs::resolve_cell_exterior_
+lighting beside resolve_cell_lighting, snapshot via
+dovah_esm::exterior::resolve_exterior_lighting (centre cell +
+Tamriel WRLD), active weather from region_at(centre-cell
+world centre) under the shipped winner rule (best chance,
+first on tie, ID 0 skipped — a pick_weather helper mirroring
+region_weather on the snapshot triples), climate list as
+fallback; called from load_exterior ONLY; result on
+CellData.exterior_lighting. PHASE = DAY slot (index 1),
+labelled in code (EXTERIOR_PHASE_DAY) and in the startup log —
+no game clock exists in the app; CLMT windows carried,
+unevaluated (slice 2 material).
+CONSUMPTION: sun colour ← NAM0 sunlight day, ambient colour ←
+NAM0 ambient day, Color::srgb per the LGTM idiom; sun colour
+rides SpawnProgress.exterior_sun_color into spawn_sky_and_sun
+(falls back to the previous #fff5e0 exactly when no weather
+colour resolves); ambient applied in begin_spawning's exterior
+branch with a labelled log line. SUN_ILLUMINANCE 12,000 and
+EXTERIOR_AMBIENT_BRIGHTNESS 2400 UNCHANGED — colours only; no
+brightness, K, or falloff change anywhere.
+HIS VERIFICATION: real-ESM test exterior_lighting_resolves_
+riverwood_day_colours PASSES — weather 0x0000081a, region
+Some(0x0002a72d), slot DAY, sun (163,150,135), ambient
+(180,192,197), plus load_exterior's CellData carrying the
+identical resolution. Exterior screenshot (Riverwood (5,−11),
+30 frames, clean exit): log budget matches the data EXACTLY —
+"exterior weather 0x0000081a region 0x0002a72d phase DAY slot
+1 — sun rgb(163,150,135) ambient rgb(180,192,197)"; "sun
+illuminance 12000 lux color #a39687" (the applied sun colour
+in hex). Frame visually inspected by him; NO visual delta
+claimed from a single frame. Interior non-interference by
+construction (resolver reachable only from load_exterior;
+interior branch byte-identical).
+HIS SUITE NOTE, EXPLAINED: his full run read 576 passed / 1
+failed / 1 ignored, the failure being player::tests::speeds_
+come_from_the_movt_table — Cortana's HELD NaN state (§171),
+in the tree uncommitted at the hour he ran; her fix has since
+landed (§172, her run 578/0/1). Not his slice; no cross-
+ownership fix attempted — flagged instead, correctly.
+STATUS: IMPLEMENTED + desktop-validated (log budget). Jarvis's
+independent re-run executes against a clean HEAD worktree
+(§174) — the main tree currently carries EDI's mid-edit
+anim.rs WIP, which does not compile (two errors, both in his
+uncommitted D4 code at anim.rs:1454/1493 — a missing dist3
+helper and a closure signature; his work-in-progress, NOT a
+defect in any committed state). Phone-tested NOT claimed;
+nothing in either protected build.
