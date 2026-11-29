@@ -13117,3 +13117,46 @@ visual diffs) then D3 (fold-affine + clip-block cache
 investigation against the preserved CPU reference; ≈2–3 ms
 visible-population objective). EDI's D4 validation half waits
 on Church's audit, by dependency.
+
+## §165 — Dylan's completion directive + the Riverwood Completion Plan (2026-11-29)
+
+Dylan clarified the goal in full: fix EVERYTHING in Riverwood —
+not investigate individual systems indefinitely. Research and
+verification appreciated, but implementation must progress
+alongside it. Protected lines unchanged (GPU experiment,
+acceptance build). Anything safely developable independently
+moves from research into implementation once the evidence is
+sufficient — his list: complete NPC animations + AI behaviour;
+correct collision/movement/physics; original lighting, weather,
+fog, shadows; accurate trees, foliage, water, fire, smoke;
+original menus, inventory, containers, barter; correct NPC
+faces, clothing, appearances; buildings, interiors,
+interactions, world accuracy. Each agent maintains a clear list
+of what's researched / implemented / independently verified /
+phone-tested. No research repeated once a solution is
+sufficiently established. No rushing unrelated changes into one
+APK, no fidelity sacrifice, no compromise of the GPU
+investigation. The blocked phone experiment must NOT stop
+independent development. He requires a real completion plan for
+ALL remaining Riverwood systems, with active implementation
+ownership and measurable acceptance criteria: "a complete,
+playable, faithful Riverwood, not an endless collection of
+investigations."
+PLAN ISSUED: docs/riverwood-completion-plan.md (copy in goal
+files) — 12 systems, each with owner, status on the four-rung
+ladder (RESEARCHED → IMPLEMENTED → INDEPENDENTLY VERIFIED →
+PHONE-TESTED), remaining implementation, measurable acceptance
+criteria, and gates. Sequencing: §163 items in flight now; next
+wave — Cortana: movement-model slice 1 (wall sliding, capsule
+sweep, record speeds); Ultron: exterior-lighting consumption
+slice 1; Muse: F-UI-01 + main-menu slice (Muse's own
+implementation track begins); EDI: generalization decision on
+§163 evidence. Combat + forge GAMEPLAY remain PAUSED under the
+standing order (not in Dylan's list today); System 10 covers
+machine animation/interactivity wording carefully and activates
+in full when he lifts the pause. Voices remain a separate
+decision (xWMA). Post-acceptance phone builds batch one major
+system per build with pre-registered phone batches.
+QUEUED to running agents by message: Cortana (movement slice 1
+after D5), Ultron (exterior consumption slice 1 after the mip
+diagnostic).
