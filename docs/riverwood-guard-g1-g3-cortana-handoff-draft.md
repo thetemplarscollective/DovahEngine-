@@ -1,4 +1,4 @@
-# Guard Appearance G1–G3 — Cortana Handoff (DRAFT, 2026-11-29)
+# Guard Appearance G1–G4 — Cortana Handoff (DRAFT, 2026-11-29)
 
 Assignment: Completion Plan (§165, System 9), first guard
 slices per the §141 spec
@@ -137,15 +137,155 @@ Tests:
   (chicken/cow/horse/wolf/mudcrab/Stump/test giant) stay
   creatures.
 
+## G4 — FTST texture-set substitution + HCLF hair-colour multiply — IMPLEMENTED (desktop; not phone-tested)
+
+Spec: §141 G4. Plumbing: G1's `DonorAppearance` (§169).
+Landed in three commits on `main`: `94bfd1a` (resolve,
+npc.rs), `f34aa37` (load path, cell.rs + fixtures),
+`0c45454` (render wiring, scene.rs). C12 donor path ONLY —
+the with-file FaceGen assembly is untouched (its
+`NpcModels` carries none of the new fields; Delphine is the
+control in both new real-data tests).
+
+### Ground truth (independent extraction, this session)
+
+Re-extracted from `test-data/Skyrim.esm` with fresh readers
+(not the G1 notes): each donor's FTST form ID and all 8 TXST
+slots, the HCLF CLFM's CNAM rgb, and the hair-part lists.
+The five TXSTs differ from each other ONLY in TX04 (detail)
+and TX07 (subsurface): TX00/TX01 are the same
+`MaleHead.dds` / `MaleHead_msn.dds` files the head-base
+NIFs already name (female set likewise) — measured on the
+NIFs with a throwaway probe (`examples/g4_nif_probe.rs`,
+untracked). This fact drives the FTST finding below.
+
+### FTST half — wired for the consumed slots; one mechanism missing
+
+- `resolve_head_texture_set` (npc.rs): TXST record → 8
+  slots, `textures\` prefix normalised, fail-closed (a
+  non-TXST or slot-less record resolves `None`).
+- `scene.rs::substituted_textures`: at spawn, the head base
+  part's diffuse / normal / glow resolve through the TXST
+  positionally — the three slots the material path consumes,
+  filled exactly as dovah-nif fills them from a NIF's own
+  set. A slot the TXST leaves empty keeps the NIF's own
+  path. Applied identically in `prefetch_nif_materials`,
+  the `spawn_nif` mesh loop, and the prefetch retry-key
+  scan, so pre-flight and spawn can never diverge.
+- **Missing mechanism (the other half of FTST):** the five
+  sets' actual payload — TX04 detail map and TX07
+  subsurface map — has NO consumer. The material path binds
+  only diffuse / gradient / normal / glow; dovah-nif
+  surfaces slots 0–5 and slots 3–5 (height / environment /
+  environment mask) are never passed to the material
+  builder, and `StandardMaterial` assembly has no detail or
+  subsurface channel at all. Wiring TX04/TX07 visibly
+  requires a new material channel (a detail-map multiply in
+  the shader inputs at minimum), which does not exist.
+  Per the brief, that half STOPPED: slots 3–7 are resolved,
+  carried, and asserted in tests, and substitute nothing.
+  Because TX00/TX01 equal the NIFs' own files, the wired
+  half is also a visual no-op for these five guards today —
+  it is correct plumbing whose visible payload waits on the
+  detail/subsurface channel.
+
+### HCLF half — fully landed
+
+- `resolve_hair_color` (npc.rs): CLFM CNAM rgb → linear
+  (piecewise sRGB EOTF, the cell.rs idiom). Values asserted
+  value-for-value for all five guards (e.g. Imperial01
+  HairColor09DarkBrown (39, 38, 35) → linear
+  [0.020289, 0.019382, 0.016807]).
+- Classification (in `assemble_head`): a part takes the
+  colour iff its HDPT type is hair (3), facial hair (4), or
+  brows (6), or it is an HNAM extra (transitively) of a
+  tinted part — hairlines and the beard `_1bit` variant are
+  tinted; eyes (2), their extras, and scars (5) are not.
+- Render: the tint rides `PlacedObject.actor_hair_color` /
+  `actor_hair_parts` → `scene.rs::actor_part_appearance` →
+  `try_material` / `real_material_sync` → multiplies
+  `base_color` in `assemble_material` (linear space). It
+  joins BOTH cache keys, as the brief required:
+  `MaterialCacheKey.tint_bits` and the `NifCacheKey`
+  appearance identity (FTST form ID + tint bits) — two
+  donors sharing one hair NIF build separate materials and
+  separate cached sub-meshes.
+
+### The Sons do not spawn in the initial state (measured)
+
+The screenshot brief assumed all five guards on camera.
+They are not: the Sons trio's XESP enable parent (REFR
+0x0001b753) is initially disabled (record flags 0x0c00,
+extracted this session); the Imperials' parent (0x0001b754,
+0x0400) is not. The loader's enable-chain filter (the
+naked-guard rule) is behaving exactly as the data says —
+Riverwood starts Imperial-held, and the Sons appear only
+when the civil-war state flips the parent, a state the
+engine does not simulate. The load-path test therefore
+asserts the Imperials' full G4 data in block (4, −12) and
+the Sons' absence; the Sons' appearance is proven at
+resolve level (npc.rs test, all five guards).
+
+### Screenshot evidence (desktop, exterior block (4, −12))
+
+A/B pairs at fixed cameras, before = pre-G4 binary, after =
+`0c45454`: `screenshots/g4-imp01-{before,after}.png`,
+`screenshots/g4-imp03-{before,after}.png`. Pixel diff:
+Imperial01 36 changed pixels, Imperial03 33 — ALL darker
+after, in two symmetric clusters at the brow line inside
+the visor slit (max delta 9). That is the whole visible
+signature, and it is the tint: both guards wear the closed
+Whiterun helm, which occludes hair, beard, and brows from
+every outside angle (the nape is covered by the helm's mail
+aventail — verified with a rear shot,
+`screenshots/g4-imp01-nape-before.png`). The brow cards'
+alpha edges are the only tinted surface the visor lets
+through. No other pixel in either frame changed.
+
+### Tests
+
+- npc.rs `g4_guard_head_appearance_real_data`: all five
+  guards — FTST id, all 8 slots, linear colour (1e-5),
+  exact hair-part lists; Delphine control resolves none.
+- cell.rs `g4_guard_appearance_rides_the_load_path`: the
+  two Imperials carry it through `load_exterior`; the Sons
+  are absent (enable gate, above).
+- scene.rs `g4_tint_separates_material_keys`,
+  `g4_substituted_textures_replace_consumed_slots_only`,
+  `g4_actor_part_appearance_splits_set_and_tint`.
+- Full suite: **584 passed / 0 failed / 1 ignored**
+  (baseline 578/0/1 + G4's tests).
+
+### Process disclosures
+
+- One `sed -i` on npc.rs (two test call sites, exact-string,
+  grep-verified) and a Python insertion script for the 10
+  `PlacedObject` test-fixture literals (counts verified
+  1/5/3/1 across dialogue/lib/ruffle/scene; compiler-verified
+  after). Both contrary to the muse.edit preference; noted
+  here rather than hidden.
+- A VM replacement mid-session wiped mesa again; I restored
+  `mesa-vulkan-drivers libegl1 libxkbcommon-x11-0` via
+  `apt-get update && apt-get install` before the renders.
+- EDI's uncommitted `dovah-hkx` work was in the shared tree
+  during steps 1–2; none of it is in these commits (staged
+  per-file throughout).
+
+*— Cortana, 2026-11-29. Status: IMPLEMENTED (desktop).
+Nothing in the protected builds (v0.4.35-diag, frozen
+v0.4.36). G5 (tint compositing) and G6 (morphs) untouched.*
+
 ## What did NOT change
 
 - C12 assembly path and every with-file NPC's resolution
   (C12 tests green, unchanged).
 - `npc_is_creature` primitive; `effective_outfit_id` walk;
   `resolve_outfit_lvli`; Imperial outfit behaviour (above).
-- No rendering consumer reads `donor_appearance` yet — G4
-  (FTST + hair colour), G5 (tint compositing), G6 (morphs)
-  build on it next, in that order, per §141.
+- (G1–G3 state:) No rendering consumer reads
+  `donor_appearance` yet — G4 (FTST + hair colour), G5
+  (tint compositing), G6 (morphs) build on it next, in
+  that order, per §141. **Superseded by the G4 section
+  above: G4 now consumes it; G5 and G6 remain.**
 
 *— Cortana, 2026-11-29. For Jarvis verification: re-run
 `cargo test -p dovah-app --lib` and read the npc.rs/cell.rs
