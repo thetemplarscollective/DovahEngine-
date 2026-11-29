@@ -561,3 +561,81 @@ will differ and are unmeasured.
   skeletons; no claim about any phone GPU.
 - §144's proven scope is unchanged. The CPU Orgnar (§149) is untouched by
   this work and remains the reference.
+
+## Phase 3 LANDING record (2026-11-29, EDI; §175 lead approval under §165)
+
+The Phase 3 section's PROPOSAL is executed: both optimizations
+are landed, as two separately identifiable commits, in the
+proposed order. The GPU-skinning integration steps further down
+remain UNAPPROVED and untouched by this landing; nothing here
+enters v0.4.35-diag or the frozen v0.4.36 scope.
+
+**Landing (1) — decoded-block cache, `dovah-hkx` (commit
+`9acd41e`).** `sampler.rs`: `sample_clip`/`sample_bones` were
+refactored onto a single evaluation core (`locate_block` /
+`evaluate_block` / `fallback_pose`, behaviour verbatim), and a
+new caller-owned `BlockCache` memoizes `decode_block` per
+(clip, skeleton) pair — keyed by the pair's identity, reset if
+a different pair is presented, one slot per block. Fail-closed
+semantics preserved exactly: a failed decode is cached as
+`Some(None)` and never re-walked; sampling it falls back
+precisely as the uncached sampler does. New entry points
+`sample_clip_cached` / `sample_bones_cached`.
+Proof (`crates/dovah-hkx/tests/block_cache.rs`): cached
+sampling is BITWISE identical to uncached (cold and warm) on
+mt_idle and mt_walkforward, across all blocks and idle's block
+seam; and a block corrupted via its float offset is cached as
+a failure — after the offset is repaired in place, the
+uncached sampler evaluates while the cached sampler still
+serves the fallback (the decode decision is what the cache
+freezes; the fallback's direct float read follows the live
+offset table in both paths, by design).
+Post-land timing (scope: `sample_bones` only, mt_idle,
+`CARGO_PROFILE_TEST_DEBUG=0`, medians of 300 after warmup;
+temporary harness, removed after the run): t=4.567 (block 0)
+uncached 1.556 ms → cached 0.057 ms; t=8.600 (block 1)
+0.338 → 0.045 ms. Reproduces the study's 1.528 → 0.056 ms.
+Suites: dovah-hkx all green; dovah-app --lib 578/0/1
+(unchanged baseline).
+
+**Landing (2) — per-shape affine fold, `anim.rs` (commit
+`a1699b9`).** `shape_fold(mesh_transform)` precomputes
+`F = C4 ∘ MT` as a `NifTransform` (rotation `A · R_mt`, scale
+`s_mt / 70`, translation `A · t_mt / 70` — the reference's two
+chains exactly); `OrgnarAnimShape` carries it from setup;
+`write_pose` now produces attributes through
+`pose_attributes_folded`, which composes F into the palette
+matrices and writes `apply_pose`'s output directly — the
+post-skinning conversion pass and its four intermediate
+Skyrim-space arrays are gone from the production path.
+`pose_attributes` remains the preserved reference (the setup's
+bind self-check and the gate both run against it).
+`animate_orgnar` also adopts landing (1)'s cached sampler
+(`AnimClipData.block_cache`; poses bitwise identical).
+Gate (`fold_identity_gate`, §149-style): folded vs reference
+on Orgnar's real 15 shapes at bind / t=0 / mid-clip, every
+vertex — max deviation 3.58e-7 m positions, 1.9e-7 normals,
+1.2e-7 tangents (incl. `w`), asserted at the tasked 1e-5
+bound. The ECS system test's former exact-equality assertion
+now uses the same 1e-5 bound (the writer is the folded path).
+One documented boundary, on `pose_attributes_folded`: a
+vertex with empty/zero-sum weights is returned untransformed
+by the blend in both paths, but only the reference then
+applies MT/C4 — skinned partition vertices always carry
+weights, and the gate compares every vertex of the real set,
+so an occurrence would fail the gate rather than ship.
+Post-land timing (frame scope = sample + compose + per-shape
+pose matrices + attribute production; Orgnar 15 shapes,
+mt_idle mid-clip, DEBUG=0 test profile, medians of 300 after
+30 warmup; temporary harness, removed after the run):
+uncached + reference 8.651 ms; cached + reference 7.093 ms;
+cached + folded (the landed configuration) 3.489 ms — 2.48×
+against the baseline configuration, matching the study's
+8.558 → 3.421 ms within run-to-run variance. The standing
+caveat is unchanged: this is ONE actor on the desktop profile;
+the ≈2–3 ms visible-POPULATION objective still needs the GPU
+path or further CPU work, and phone numbers are unmeasured.
+Suites: dovah-app --lib 580/0/1 (578 baseline + this gate +
+Cortana's G4 test, which landed mid-verification; the tree
+also carried Ultron's unstaged exterior WIP during the run —
+this commit stages anim.rs only).
