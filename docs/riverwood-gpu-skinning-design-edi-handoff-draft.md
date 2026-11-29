@@ -331,6 +331,84 @@ family, as in §160.
 female body mesh was not separately reconstructed this pass (the family
 representative was childbody.nif); female-body validation is **not claimed**.
 
+## Phase 2 — Shared-skeleton study (§163 Decision 2): REJECTED on the mandatory test case
+
+**Question:** one shared animated skeleton per actor (joint entities =
+skeleton bone count), with per-mesh inverse-bind matrices, instead of
+the D3 per-shape joint sets (entities = Σ palette sizes). Measured in
+the prototype (`EDI_PROTO_MODE=check_shared` / `gpu_shared`; prototype
+stays untracked).
+
+**Why it cannot be exact, in one line:** Bevy's per-mesh IBM is
+constant, but the correct per-shape term conjugates the posed bone
+world by the shape's mesh transform (`MT ∘ (A∘S) ∘ BS ∘ MT⁻¹`); a
+shared joint world can carry that conjugation for at most one MT, so
+shapes with differing MTs cannot all be exact — and Orgnar's shapes
+differ by up to **120.34 u** of translation (the torso).
+
+**Two variants tested** (joint worlds in actor space, `JW = A ∘ S`):
+
+- **Variant A (naive):** per-shape IBMs kept as-is. Torso error at
+  *bind*: **240.30 u** — wrong by twice the offset before the clip
+  even plays (240.43 u at t = 0, 240.32 u mid-clip).
+- **Variant B (bind-exact — the strongest possible constant-IBM
+  shared arrangement):** each IBM solved at the reference pose so
+  `JW(Ref) ∘ IBM` equals the per-shape term at bind. Torso error at
+  bind: **0.0001 u** (exact, by construction). At clip poses:
+  **43.30 u at t = 0** and **42.27 u at mid-clip** — five orders of
+  magnitude outside the 0.0001 u-class tolerance, at ordinary idle
+  amplitudes. No other constant IBM can do better at bind than
+  exact, and the drift is set by pose deviation × the MT offset, so
+  this bounds the whole arrangement family.
+
+**Control:** the hair shape (FaceGen head NIF, mesh transform =
+identity) is **exact under both variants at all three times
+(0.0000 u)** — the failure is specifically the MT conjugation, not
+the shared topology. A shared skeleton is exact exactly when every
+shape of the actor shares one mesh transform, which Skyrim actor
+data does not satisfy.
+
+**Visual (variant B render, same camera as the Phase-1 parity
+captures; `screenshots/edi-shared-{t0,t4567}.png`):** the numeric
+failure is plainly visible. The shared subject is larger (66,723 vs
+62,237 subject px at t = 0) and stretches lower (bbox y to 686 vs
+673) — the torso is sheared around wrong rotation centres, not
+cleanly translated. Silhouette IoU vs the CPU reference collapses
+to **0.584 at t = 0 and 0.485 at mid-clip** (per-shape arrangement:
+0.900 at both). 78,152 px differ by > 2 LSB at t = 0, with 10.1 %
+of the changed pixels *outside both silhouettes* — geometry
+occupying places the reference never reaches. Even the
+hair-dominated top band shows mean |Δlum| 9.37 LSB, but that band
+is contaminated by the displaced torso behind the head; the hair's
+own exactness is the numeric result above (0.0000 u), not this
+band.
+
+**What sharing would have bought (honest accounting):**
+
+| Quantity (one Orgnar, 15 shapes / 99-bone skeleton) | Per-shape (D3) | Shared |
+|---|---|---|
+| Joint entities | 231 (Σ palettes) | 99 |
+| Our per-frame joint Transform writes | 231 | 99 |
+| Joint matrices staged/uploaded per frame | 231 | **231** |
+| IBM storage | 231 Mat4 | 231 Mat4 |
+
+The upload row is the catch: Bevy stages joint matrices **per skin
+(per mesh)**, iterating that mesh's own joints list (pinned
+`skin.rs`), so a shared joint referenced by k meshes is staged k
+times — upload volume and staging memory (231 Mat4 ≈ 14.8 KB per
+buffer set) are identical under both arrangements. The real savings
+would have been entity count and our write count only (132 fewer
+Mat4 writes per actor-frame — second-order next to the ≈ 2.78 ms
+sampler floor, and at the 2-shape prototype scale the shared set is
+*larger*: 99 entities vs 28). Even if it had been exact, the win
+was modest; it is not exact.
+
+**Verdict: the per-shape joint sets in D3 stand.** The conjugation
+is forced by the shipped data, not an implementation preference.
+The shared arrangement remains available for any future actor class
+whose shapes provably share one mesh transform (the hair result
+shows it is exact there).
+
 ## Risks / limits
 
 - **Shading parity measured, not exact** (D3 render comparison): the
@@ -347,7 +425,9 @@ representative was childbody.nif); female-body validation is **not claimed**.
 - **Entity count**: per-shape joint sets ≈ 231 entities for one Orgnar;
   crowds multiply this (a 20-NPC scene ≈ 4,600 joint entities). Propagation
   measured cheap per entity at 28 joints; the 231-joint full-actor figure is
-  extrapolated, not measured.
+  extrapolated, not measured. The shared-skeleton alternative that would
+  cut this was studied and rejected on accuracy (Phase 2 section): the
+  count is the price of exactness on this data.
 - **Visibility churn**: Bevy allocates/frees skins on `ViewVisibility`
   changes; actors crossing visibility boundaries re-stage joint matrices
   (small allocations, but a churn source to watch in busy cells).
