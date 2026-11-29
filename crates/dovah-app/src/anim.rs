@@ -12,7 +12,10 @@
 //!   bind worlds: `v' = Σ w_b × (World_b ∘ BoneSkin_b ∘ GeomSkin)
 //!   × v` (`RetainedSkin::apply_pose` — the bake's own helpers).
 //! - The sampled locals come from `dovah_hkx::sample_bones`
-//!   (binding is the identity map for this skeleton) and are
+//!   (the per-frame system uses the cached sampler,
+//!   `sample_bones_cached` — bitwise identical output, Phase 3
+//!   landing (1); binding is the identity map for this
+//!   skeleton) and are
 //!   composed into worlds over the HKX hierarchy with the same
 //!   parent-composition rule as the NIF bind path. The two
 //!   hierarchies were proven to agree (§136 skeleton diff:
@@ -57,6 +60,13 @@
 //! this slice. Per-frame cost is CPU skinning + a full attribute
 //! rewrite of his shapes' dedicated mesh assets (which re-upload
 //! to the GPU); measured in the module tests and the handoff.
+//! The writer produces attributes through the folded path
+//! ([`pose_attributes_folded`], Phase 3 landing (2)): the
+//! shape's constant Skyrim→Bevy conversion is composed into the
+//! palette matrices and `apply_pose`'s output is written
+//! directly. [`pose_attributes`] remains the preserved
+//! reference — the setup's bind self-check and the module's
+//! identity gate both run against it.
 
 use std::collections::HashMap;
 
@@ -70,7 +80,7 @@ use bevy::time::Time;
 use dovah_hkx::binding::AnimationBinding;
 use dovah_hkx::container::AnimationContainer;
 use dovah_hkx::packfile::Packfile;
-use dovah_hkx::sampler::sample_bones;
+use dovah_hkx::sampler::{sample_bones, sample_bones_cached, BlockCache};
 use dovah_hkx::skeleton::Skeleton;
 use dovah_hkx::spline::SplineCompressedAnimation;
 use dovah_hkx::types::QsTransform;
@@ -302,6 +312,94 @@ pub fn pose_attributes(
     (positions, bevy_normals, tangents)
 }
 
+/// The constant half of the per-shape conversion in
+/// [`pose_attributes`], as a single transform: `F = C4 ∘ MT`,
+/// where `MT` is the shape's mesh transform and `C4` is the
+/// Skyrim→Bevy conversion [`pose_attributes`] applies after
+/// skinning (axis map `A`: Bevy = (x, z, −y) of Skyrim, a
+/// proper rotation with det +1, plus the units→metres scale
+/// for positions). As a [`NifTransform`]: rotation `A · R_mt`,
+/// scale `s_mt / 70`, translation `A · t_mt / 70` — so
+/// `F.apply(v) == to_bevy_position(MT.apply(v))` and
+/// `F.rotate(d) == to_bevy_direction(R_mt · d)`, exactly the
+/// reference's two chains.
+pub fn shape_fold(mesh_transform: &NifTransform) -> NifTransform {
+    const A: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]];
+    let r = mesh_transform.rotation;
+    let mut rotation = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            rotation[i][j] = A[i][0] * r[0][j] + A[i][1] * r[1][j] + A[i][2] * r[2][j];
+        }
+    }
+    let inv = 1.0 / coords::SKYRIM_UNITS_PER_METER;
+    let t = mesh_transform.translation;
+    NifTransform {
+        translation: [t[0] * inv, t[2] * inv, -t[1] * inv],
+        rotation,
+        scale: mesh_transform.scale * inv,
+    }
+}
+
+/// The folded twin of [`pose_attributes`] (Phase 3 landing):
+/// instead of skinning in shape space and converting every
+/// vertex afterwards, the shape's constant [`shape_fold`] is
+/// composed into the palette bone matrices once per shape per
+/// frame, `apply_pose` runs once on the folded matrices, and
+/// its output IS the Bevy-space attribute set — the separate
+/// conversion pass (and its four intermediate Skyrim-space
+/// arrays per shape per frame) disappears.
+///
+/// Exactness: positions by associativity of the affine blend
+/// (the weight-sum normalization in the blend commutes with an
+/// affine map); directions because the fold's rotation part is
+/// exactly the reference's direction chain and the blend's
+/// renormalization commutes with an orthogonal map; tangent
+/// `w` because the same (tangent × bitangent) · normal sign is
+/// computed in the folded frame and det(A · R_mt) = +1. The
+/// identity is measured, not just argued: the Phase 3 bench
+/// found max deviation 3.6e-7 m against the reference over
+/// positions, normals and tangents, and the module's gate test
+/// asserts 1e-5 on the real 15-shape set at bind, t=0 and
+/// mid-clip.
+///
+/// One honest boundary: a vertex whose weights are empty or
+/// sum to zero is returned untransformed by the blend helpers
+/// in BOTH paths — the reference then still applies MT/C4 to
+/// it, the folded path cannot (the fold lives inside the
+/// matrices). Skinned partition vertices always carry weights,
+/// and the gate test compares every vertex of the real set,
+/// so any occurrence would fail the gate rather than ship.
+pub fn pose_attributes_folded(
+    skin: &RetainedSkin,
+    bone_mats: &[NifTransform],
+    fold: &NifTransform,
+    normal_flip: f32,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>) {
+    let folded: Vec<NifTransform> = bone_mats.iter().map(|m| fold.compose(m)).collect();
+    let (positions, normals, tangents, bitangents) = skin.apply_pose(&folded);
+    let bevy_normals: Vec<[f32; 3]> = normals
+        .iter()
+        .map(|n| [n[0] * normal_flip, n[1] * normal_flip, n[2] * normal_flip])
+        .collect();
+    let tangents = tangents
+        .iter()
+        .zip(bitangents.iter())
+        .zip(normals.iter())
+        .map(|((t, b), n)| {
+            let cross = [
+                t[1] * b[2] - t[2] * b[1],
+                t[2] * b[0] - t[0] * b[2],
+                t[0] * b[1] - t[1] * b[0],
+            ];
+            let dot = cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2];
+            let w = if dot * normal_flip >= 0.0 { 1.0 } else { -1.0 };
+            [t[0], t[1], t[2], w]
+        })
+        .collect();
+    (positions, bevy_normals, tangents)
+}
+
 /// Everything the slice needs from the animation archives: the
 /// male skeleton, the `mt_idle` clip, its binding, and a
 /// bone-name → skeleton-index map.
@@ -310,6 +408,12 @@ pub struct AnimClipData {
     pub clip: SplineCompressedAnimation,
     pub binding: AnimationBinding,
     pub bone_index: HashMap<String, usize>,
+    /// Decoded-block cache for the per-frame sampler (Phase 3
+    /// landing (1)): the clip's blocks are decoded once, then
+    /// every frame is the evaluation loop only. Bitwise
+    /// identical output to the uncached sampler — proven in
+    /// dovah-hkx's `tests/block_cache.rs`.
+    pub block_cache: BlockCache,
 }
 
 /// Load `skeleton.hkx` + the male `mt_idle.hkx` through the
@@ -361,6 +465,7 @@ pub fn load_idle_clip(assets: &mut AssetProvider) -> Result<AnimClipData, String
         clip,
         binding,
         bone_index,
+        block_cache: BlockCache::new(),
     })
 }
 
@@ -390,6 +495,11 @@ pub struct OrgnarAnimShape {
     /// computed at setup from the bind worlds the static path
     /// used for this shape's part.
     bind_alignment: Vec<NifTransform>,
+    /// The shape's constant conversion fold (see [`shape_fold`]),
+    /// precomputed at setup from `mesh_transform`; the per-frame
+    /// writer composes it into the palette matrices instead of
+    /// converting attributes after skinning.
+    fold: NifTransform,
 }
 
 /// The slice's runtime state: the parsed clip (built once),
@@ -659,6 +769,7 @@ pub fn setup_orgnar_anim(
                     mesh_transform: sub.transform,
                     normal_flip: flip,
                     bind_alignment: alignment,
+                    fold: shape_fold(&sub.transform),
                 },
             ));
             animated += 1;
@@ -690,11 +801,11 @@ pub fn setup_orgnar_anim(
 pub fn animate_orgnar(
     time: Option<Res<Time>>,
     anim_time: Option<Res<AnimTimeOverride>>,
-    rig: Res<OrgnarAnimRig>,
+    mut rig: ResMut<OrgnarAnimRig>,
     mut mesh_assets: ResMut<Assets<Mesh>>,
     shapes: Query<&OrgnarAnimShape>,
 ) {
-    let Some(data) = &rig.data else {
+    let Some(data) = rig.data.as_mut() else {
         return;
     };
     let Some(t) = anim_time
@@ -707,7 +818,13 @@ pub fn animate_orgnar(
         return;
     }
     let t_pose = t.rem_euclid(data.clip.duration);
-    let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t_pose);
+    let pose = sample_bones_cached(
+        &data.clip,
+        &data.binding,
+        &data.skeleton,
+        t_pose,
+        &mut data.block_cache,
+    );
     if !pose.dynamic_tracks_evaluated {
         return; // Fail closed: hold the last written pose.
     }
@@ -722,13 +839,7 @@ pub fn animate_orgnar(
             continue;
         };
         if let Some(mut mesh) = mesh_assets.get_mut(&shape.mesh) {
-            write_pose(
-                &mut mesh,
-                &shape.skin,
-                &mats,
-                &shape.mesh_transform,
-                shape.normal_flip,
-            );
+            write_pose(&mut mesh, &shape.skin, &mats, &shape.fold, shape.normal_flip);
         }
     }
 }
@@ -742,11 +853,11 @@ fn write_pose(
     mesh: &mut Mesh,
     skin: &RetainedSkin,
     bone_mats: &[NifTransform],
-    mesh_transform: &NifTransform,
+    fold: &NifTransform,
     normal_flip: f32,
 ) {
     let (positions, normals, tangents) =
-        pose_attributes(skin, bone_mats, mesh_transform, normal_flip);
+        pose_attributes_folded(skin, bone_mats, fold, normal_flip);
     if let Some(VertexAttributeValues::Float32x3(values)) =
         mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
     {
@@ -1201,6 +1312,7 @@ mod tests {
             mesh_transform: mesh.transform,
             normal_flip: flip,
             bind_alignment: alignment.clone(),
+            fold: shape_fold(&mesh.transform),
         });
         app.add_systems(Update, animate_orgnar);
         app.update();
@@ -1222,8 +1334,12 @@ mod tests {
             .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
         assert!(moved > 0.001, "the pose moved the mesh: {moved}");
 
-        // And it is exactly the sampler's pose at that time,
-        // through the module's own pure path.
+        // And it is the sampler's pose at that time, through the
+        // module's reference path. The system writes through
+        // the FOLDED path (Phase 3 landing (2)), so the
+        // comparison is the identity bound, not bit equality —
+        // the per-attribute proof on the full shape set is
+        // `fold_identity_gate` below.
         let rig = app.world().resource::<OrgnarAnimRig>();
         let data = rig.data.as_ref().unwrap();
         let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, 4.5667);
@@ -1235,6 +1351,84 @@ mod tests {
             .iter()
             .zip(expected.iter())
             .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
-        assert_eq!(dev, 0.0, "the system wrote the sampled pose exactly");
+        assert!(
+            dev < 1e-5,
+            "the system wrote the sampled pose (folded path, identity bound): {dev}"
+        );
+    }
+
+    /// The Phase 3 landing (2) gate, §149-style: the folded
+    /// attribute path against the preserved reference path, on
+    /// Orgnar's real 15-shape set, at three poses — the bind
+    /// (skeleton reference worlds), t=0, and mid-clip. Every
+    /// vertex of every shape is compared, positions in Bevy
+    /// metres, normals and tangents (including the handedness
+    /// component) as raw component deviations; the bound is
+    /// 1e-5, two orders above the bench's measured 3.6e-7 m
+    /// float-associativity noise. Any future regression in the
+    /// fold — or a weightless vertex, the one case the fold
+    /// cannot represent — fails here rather than shipping.
+    #[test]
+    fn fold_identity_gate() {
+        let (_models, data, parts) = load_orgnar();
+        let reference_locals: Vec<QsTransform> =
+            data.skeleton.bones.iter().map(|b| b.reference).collect();
+        let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+        let t_mid = data.clip.duration / 2.0;
+        let worlds_at = |t: f32| {
+            let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
+            assert!(pose.dynamic_tracks_evaluated, "idle evaluates at {t}");
+            compose_bone_worlds(&data.skeleton, &pose.transforms)
+        };
+        let pose_sets: [(&str, Vec<NifTransform>); 3] = [
+            ("bind", ref_worlds),
+            ("t=0", worlds_at(0.0)),
+            ("mid", worlds_at(t_mid)),
+        ];
+        let mut shape_count = 0usize;
+        for (label, worlds) in &pose_sets {
+            let (mut max_p, mut max_n, mut max_t) = (0.0f32, 0.0f32, 0.0f32);
+            for part in &parts {
+                for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                    if *label == "bind" {
+                        shape_count += 1;
+                    }
+                    let skin = &part.retained[mesh.name.as_str()];
+                    let alignment = &part.alignments[mesh.name.as_str()];
+                    let mats =
+                        pose_bone_matrices(skin, worlds, &data.bone_index, Some(alignment))
+                            .expect("palette resolves in the skeleton");
+                    let flip = convert::normal_flip_for(mesh);
+                    let (rp, rn, rt) = pose_attributes(skin, &mats, &mesh.transform, flip);
+                    let (fp, fn_, ft) = pose_attributes_folded(
+                        skin,
+                        &mats,
+                        &shape_fold(&mesh.transform),
+                        flip,
+                    );
+                    assert_eq!(rp.len(), fp.len(), "{label}: position count");
+                    assert_eq!(rn.len(), fn_.len(), "{label}: normal count");
+                    assert_eq!(rt.len(), ft.len(), "{label}: tangent count");
+                    for (a, b) in rp.iter().zip(fp.iter()) {
+                        max_p = max_p.max(dist(*a, *b));
+                    }
+                    for (a, b) in rn.iter().zip(fn_.iter()) {
+                        max_n = max_n.max(dist(*a, *b));
+                    }
+                    for (a, b) in rt.iter().zip(ft.iter()) {
+                        for c in 0..4 {
+                            max_t = max_t.max((a[c] - b[c]).abs());
+                        }
+                    }
+                }
+            }
+            println!(
+                "fold identity ({label}): max Δpos {max_p:.3e} m, Δn {max_n:.3e}, Δt {max_t:.3e}"
+            );
+            assert!(max_p < 1e-5, "{label}: folded positions match: {max_p}");
+            assert!(max_n < 1e-5, "{label}: folded normals match: {max_n}");
+            assert!(max_t < 1e-5, "{label}: folded tangents match: {max_t}");
+        }
+        assert_eq!(shape_count, 15, "Orgnar's skinned shape set is the §149 15");
     }
 }
