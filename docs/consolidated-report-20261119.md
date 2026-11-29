@@ -13426,3 +13426,45 @@ colour ← NAM0 sunlight day (163,150,135), ambient ← ambient
 day (180,192,197), Color::srgb per the LGTM idiom; illuminance
 constants UNCHANGED — colours only). Re-dispatched for
 implementation as the next Ultron task.
+
+## §171 — Strafe patch HELD on a measured blend degeneracy; lead decision: a zero cap removes the axis from the blend (2026-11-29)
+
+Cortana applied the §168 patch in the working tree (constant
+370→0, ruling cited, the lateral-sprint test updated to the
+ruled value) and STOPPED before committing — correctly. Full
+suite with the patch: 575 passed / 1 FAILED / 1 ignored. The
+failure is real and measured: wish_velocity's ellipse was
+built assuming positive caps. At strafe=0, an axis-aligned
+wish has lateral component ur = 0 exactly, so the lateral term
+(ur/0)² is 0/0 = NaN and the ENTIRE velocity goes NaN (forward
+sprint assertion at 500/70 returns NaN; back-pedal NaN by the
+same mechanism). Off-axis sprint wishes give ur/0 = ∞ → zero
+velocity. Landed as-is, sprinting would produce NaN or zero
+displacement in-game. §168's assumption ("with strafe=0 the
+ellipse yields purely-forward velocity") does NOT hold for the
+formula as written — recorded as a correction to §168's
+expectation (the ruling itself, cap = 0, is untouched). She
+improvised no fix: the ruling + tasking both reserved the
+blend equation, and a red suite does not land on main. The
+patch sits uncommitted in final form (player.rs + the movement
+handoff note).
+LEAD DECISION (Jarvis, this record — implementation semantics
+under the ruled caps, not a data question): a movement cap of
+ZERO removes that axis from the blend entirely — the axis's
+term is dropped and the wish's component on that axis is
+discarded. Consequences, all forced by the records: pure-
+forward sprint = 500/70 exactly; pure-lateral sprint = 0
+exactly (the ruled behaviour); diagonal sprint input proceeds
+on its forward component alone. The rejected alternative —
+letting ∞ zero the whole velocity — would stop the player
+dead on any diagonal sprint input, contradicting the
+forward-only sprint clips and the sprint rotate entries (the
+game turns you toward heading; it does not halt you). The
+general input-blend PROJECTION WEIGHTING (Church's open
+native-trace item) remains open and untouched by this
+decision; this defines only the zero-cap degenerate case,
+which the data forces. Cortana tasked: implement the zero-cap
+rule in wish_velocity as its own identifiable change, land it
+WITH the held strafe patch, full battery + suite green
+(expected 577/0/1: 569 + G1–G3's 7 + the mip gate's 1, with
+sprint assertions at ruled values).
