@@ -626,6 +626,62 @@ impl ObstacleGrid {
         move_blocked(cell, band_lo, band_hi)
     }
 
+    /// How deeply a horizontal disc of `radius` centred on
+    /// (x, z) penetrates the band's obstacles: the largest
+    /// `radius − distance` over the cells the disc overlaps
+    /// whose intervals meet `[band_lo, band_hi]`, or 0.0 when
+    /// the disc is clear. Query-only — the grid's data (built
+    /// by add_triangle / add_footprint / finish) is unchanged.
+    /// The movement model (§165) compares penetration between
+    /// the current position and a candidate rather than
+    /// testing the candidate absolutely: a player already
+    /// touching a wall (disc overlapping by less than the
+    /// radius) must still be able to move away or slide, which
+    /// an absolute test would forbid — every nearby candidate
+    /// overlaps too, and the player glues to the wall.
+    pub fn circle_penetration(
+        &self,
+        x: f32,
+        z: f32,
+        radius: f32,
+        band_lo: f32,
+        band_hi: f32,
+    ) -> f32 {
+        let c0 = self.col(x - radius);
+        let c1 = self.col(x + radius);
+        let r0 = self.row(z - radius);
+        let r1 = self.row(z + radius);
+        let mut deepest = 0.0f32;
+        for r in r0..=r1 {
+            for col in c0..=c1 {
+                let cell = &self.intervals[r * self.cols + col];
+                if cell.is_empty() || !move_blocked(cell, band_lo, band_hi) {
+                    continue;
+                }
+                // Closest point of the cell square to the
+                // centre; penetration is how far inside the
+                // radius that point lies (negative when the
+                // disc does not reach the cell).
+                let x0 = self.origin_x + col as f32 * self.cell;
+                let z0 = self.origin_z + r as f32 * self.cell;
+                let dx = x - x.clamp(x0, x0 + self.cell);
+                let dz = z - z.clamp(z0, z0 + self.cell);
+                let pen = radius - (dx * dx + dz * dz).sqrt();
+                if pen > deepest {
+                    deepest = pen;
+                }
+            }
+        }
+        deepest
+    }
+
+    /// Whether a horizontal disc of `radius` centred on
+    /// (x, z) touches any obstacle in the band — the capsule
+    /// form of [`blocked`](Self::blocked).
+    pub fn blocked_circle(&self, x: f32, z: f32, radius: f32, band_lo: f32, band_hi: f32) -> bool {
+        self.circle_penetration(x, z, radius, band_lo, band_hi) > 0.0
+    }
+
     /// The obstacle intervals in the cell containing (x, z) —
     /// a diagnostic hook (the collision_walk probe prints them
     /// at a stop point). Empty when the cell has no obstacles.
@@ -983,5 +1039,28 @@ mod tests {
             Vec3::new(5.0, 4.0, 9.0),
         );
         assert_interval_approx(grid.intervals_at(1.125, 1.125), (0.0, 0.125));
+    }
+
+    #[test]
+    fn circle_penetration_measures_disc_overlap() {
+        // A wall band across z ∈ [4, 6], full height, in the
+        // 10×10 test bounds.
+        let mut grid = ObstacleGrid::new(&bounds());
+        grid.add_footprint(0.0, 10.0, 4.0, 6.0, 0.0, 2.0);
+        let (lo, hi) = (0.3, 1.7);
+        // Centre 1 m short of the wall: the 0.35 disc is clear.
+        assert_eq!(grid.circle_penetration(5.0, 3.0, 0.35, lo, hi), 0.0);
+        assert!(!grid.blocked_circle(5.0, 3.0, 0.35, lo, hi));
+        // Centre 0.25 short: the disc reaches 0.10 into the
+        // wall's cells.
+        let pen = grid.circle_penetration(5.0, 3.75, 0.35, lo, hi);
+        assert!((pen - 0.10).abs() < 1e-6, "pen {pen}");
+        assert!(grid.blocked_circle(5.0, 3.75, 0.35, lo, hi));
+        // The band rules still apply: the same wall entirely
+        // below the band (a step) does not penetrate.
+        assert_eq!(grid.circle_penetration(5.0, 3.75, 0.35, 2.5, 4.0), 0.0);
+        // Inside the wall the penetration is the full radius
+        // (closest cell point is the centre itself).
+        assert_eq!(grid.circle_penetration(5.0, 5.0, 0.35, lo, hi), 0.35);
     }
 }

@@ -24,6 +24,19 @@
 //! the player through a closed door's plane is cancelled (see
 //! [`doors::door_blocks_move`]). USE (E / the USE button) toggles
 //! the nearest door; that lives in [`doors::door_use`].
+//!
+//! §165 movement slice 1: the player is a capsule (a disc of
+//! [`PLAYER_RADIUS`]) moved by [`sweep_horizontal`] — substeps
+//! capped at [`MAX_SUBSTEP`] so a one-cell-thick obstacle cannot
+//! be tunnelled at any speed, each axis resolved separately so a
+//! blocked axis never cancels the other (wall sliding) and never
+//! touches the vertical state (the pre-slice code restored
+//! position AND vy/grounded on any block). Speeds come from
+//! Skyrim's MOVT records ([`RUN_SPEEDS`] / [`SPRINT_SPEEDS`]),
+//! replacing the unsourced 4.0 m/s flat / ×3 sprint. The whole
+//! per-frame update is the pure [`move_player_frame`], unit-
+//! tested against synthetic grids. Acceleration ramps, slope
+//! rules, and water interaction are slice 2 and are NOT here.
 
 use crate::collision::ObstacleGrid;
 use crate::scene::{FloorGrid, Player, RoomBounds, TerrainHeights};
@@ -70,6 +83,20 @@ pub const STEP_HEIGHT: f32 = 0.3;
 /// the head, a beam below it blocks. Same as the eye height:
 /// the head is at the eye for this purpose.
 pub const PLAYER_HEIGHT: f32 = 1.7;
+/// The player capsule's radius, in metres. Skyrim's character
+/// controller is a capsule of the ~0.35 m radius class (Church's
+/// movement register §3.4); the horizontal block test is a disc
+/// of this radius ([`ObstacleGrid::circle_penetration`]), not a
+/// point, so the eye can no longer be brought flush into a wall
+/// plane. Doorway clearance at this radius is covered by the
+/// movement tests (a 1.0 m and a 0.9 m gap both pass).
+pub const PLAYER_RADIUS: f32 = 0.35;
+/// Largest horizontal distance one movement substep may cover:
+/// half an obstacle cell (0.25 m). Consecutive disc positions
+/// overlap heavily, so the thinnest obstacle the grid can hold
+/// (one cell) can never be jumped between samples — the swept-
+/// movement guarantee, at any frame rate and speed.
+pub const MAX_SUBSTEP: f32 = 0.125;
 /// Stamina scale (0–100, like the bar).
 pub const STAMINA_MAX: f32 = 100.0;
 /// Stamina drained per second of sprinting (10 s of sprint).
@@ -136,6 +163,227 @@ pub fn step_vertical(
         grounded = true;
     }
     (y, vy, grounded)
+}
+
+/// One movement type's top speeds, m/s: forward, backpedal,
+/// strafe. Sourced from the MOVT records — see [`RUN_SPEEDS`]
+/// and [`SPRINT_SPEEDS`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveSpeeds {
+    pub forward: f32,
+    pub back: f32,
+    pub strafe: f32,
+}
+
+/// Run speeds: MOVT `NPC_Default_MT` (form 0x0003580d),
+/// SPED run entries in the record's (Left, Right, Forward,
+/// Back) order — 370, 370, 370, 205.25 units/s, ÷ 70 units
+/// per metre. Measured from Skyrim.esm (Church's register
+/// §3.1; Cortana's movt_sped_probe, §165 — the probe reads
+/// the exact floats: back is 205.25, not a round 205). This
+/// is the speed Skyrim actually travels at — the old
+/// unsourced 4.0 m/s flat was ~24% slow.
+pub const RUN_SPEEDS: MoveSpeeds = MoveSpeeds {
+    forward: 370.0 / 70.0,
+    back: 205.25 / 70.0,
+    strafe: 370.0 / 70.0,
+};
+
+/// Sprint speeds: MOVT `NPC_Sprinting_MT` (form 0x00034d9c),
+/// SPED — forward 500, back 270.84 units/s ÷ 70 (both the
+/// walk and run slots carry these values). Replaces the old
+/// sprint = run × 3 (12.0 m/s, ~68% faster than Skyrim's
+/// sprint). STRAFE is the one entry NOT from this record:
+/// the Sprinting record's Left/Right entries are 0 in both
+/// slots (it authoritatively drives forward/back only), so
+/// the lateral component falls back to `NPC_Default_MT`'s
+/// run strafe, 370 — a labelled cross-record fallback, not
+/// a measured sprint value; diagonal sprint is therefore
+/// exact forward, approximate lateral.
+pub const SPRINT_SPEEDS: MoveSpeeds = MoveSpeeds {
+    forward: 500.0 / 70.0,
+    back: 270.84 / 70.0,
+    strafe: 370.0 / 70.0,
+};
+
+/// Horizontal velocity (m/s) for a movement wish, from a
+/// [`MoveSpeeds`] table. `fwd`/`rgt` are the camera's unit
+/// ground-plane axes; `wish` is the raw input vector built
+/// from them (keyboard: components of ±1; joystick: the
+/// deflection vector). The wish's direction is blended
+/// through the table on an ellipse in facing space: the pure
+/// directions return exactly the table values (run forward
+/// 5.29, backpedal 2.93, strafe 5.29; sprint 7.14 / 3.87 /
+/// 5.29), and a diagonal is no faster than its components'
+/// ellipse — diagonal-forward runs at 5.29, not 5.29·√2.
+/// `analog` scales the result for joystick deflection
+/// (keyboard passes 1.0). Pure — unit-tested.
+pub fn wish_velocity(table: &MoveSpeeds, fwd: Vec3, rgt: Vec3, wish: Vec3, analog: f32) -> Vec3 {
+    let wf = wish.dot(fwd);
+    let wr = wish.dot(rgt);
+    let len = (wf * wf + wr * wr).sqrt();
+    if len < 1e-6 {
+        return Vec3::ZERO;
+    }
+    let (uf, ur) = (wf / len, wr / len);
+    let dir_speed = if uf >= 0.0 { table.forward } else { table.back };
+    let denom = ((ur / table.strafe).powi(2) + (uf / dir_speed).powi(2)).sqrt();
+    wish.normalize_or_zero() * (analog / denom)
+}
+
+/// Swept, axis-separated horizontal movement of the player
+/// disc from `from` toward `to` (feet x/z), against the
+/// obstacle band `[band_lo, band_hi]`. The displacement is
+/// split into substeps of at most [`MAX_SUBSTEP`]; each
+/// substep applies its X component, then its Z component,
+/// each only when the candidate does not penetrate the band's
+/// obstacles DEEPER than the current position does
+/// ([`ObstacleGrid::circle_penetration`]). Three properties
+/// follow: a blocked axis never cancels the other, so diagonal
+/// movement into a wall slides along it at full tangential
+/// speed; a one-cell-thick obstacle cannot be tunnelled (the
+/// substep cap); and a player already touching a wall can
+/// always move away or slide — penetration may shrink or hold,
+/// never grow — instead of gluing to the surface. Pure —
+/// unit-tested against synthetic grids.
+pub fn sweep_horizontal(
+    obstacles: &ObstacleGrid,
+    from: (f32, f32),
+    to: (f32, f32),
+    band_lo: f32,
+    band_hi: f32,
+) -> (f32, f32) {
+    let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+    let dist = (dx * dx + dz * dz).sqrt();
+    if dist < 1e-9 {
+        return from;
+    }
+    let steps = ((dist / MAX_SUBSTEP).ceil() as usize).max(1);
+    let (sx, sz) = (dx / steps as f32, dz / steps as f32);
+    let (mut x, mut z) = from;
+    let mut pen = obstacles.circle_penetration(x, z, PLAYER_RADIUS, band_lo, band_hi);
+    // Slack for float noise in the penetration comparison;
+    // four orders below the substep, so it cannot tunnel.
+    const EPS: f32 = 1e-4;
+    for _ in 0..steps {
+        let cand = x + sx;
+        let p = obstacles.circle_penetration(cand, z, PLAYER_RADIUS, band_lo, band_hi);
+        if p <= pen + EPS {
+            x = cand;
+            pen = p;
+        }
+        let cand = z + sz;
+        let p = obstacles.circle_penetration(x, cand, PLAYER_RADIUS, band_lo, band_hi);
+        if p <= pen + EPS {
+            z = cand;
+            pen = p;
+        }
+    }
+    (x, z)
+}
+
+/// The ground height under (x, z) for a probe at `probe`:
+/// the mesh floor grid, raised by the terrain height
+/// outdoors — the rule `keyboard_move` has always applied,
+/// factored out for [`move_player_frame`].
+fn ground_at(
+    grid: Option<&FloorGrid>,
+    terrain: Option<&TerrainHeights>,
+    bounds: &RoomBounds,
+    x: f32,
+    z: f32,
+    probe: f32,
+) -> f32 {
+    let mut ground = match grid {
+        Some(grid) => grid.ground_height(x, z, probe),
+        None => bounds.floor_y,
+    };
+    if let Some(terrain) = terrain {
+        if let Some(th) = terrain.height_at(x, z) {
+            ground = ground.max(th);
+        }
+    }
+    ground
+}
+
+/// One frame of player movement (§165 slice 1), pure and
+/// unit-tested: the vertical step ([`step_vertical`]) plus the
+/// swept horizontal resolution ([`sweep_horizontal`]).
+/// `eye` is the current eye position, `(vy, grounded)` the
+/// vertical state, `disp` the frame's horizontal displacement
+/// (y ignored), `jump_pressed` the edge-triggered jump input.
+/// Returns `(new eye position, new vy, new grounded)`.
+///
+/// Order: the ground is sampled at the DESTINATION and the
+/// vertical step runs first, so the obstacle band uses the
+/// feet the player is moving TO (the stair rule — a riser
+/// pokes into the band from the tread below, not from the
+/// tread above). The horizontal sweep then resolves against
+/// that band. If the sweep stopped short of the destination,
+/// the vertical step is re-run from the ORIGINAL state
+/// against the ground at the RESOLVED position: the player
+/// never reached the destination's ground, so a wall at a
+/// ledge edge does not drop them into a pit they never
+/// entered. Horizontal blocking itself never restores or
+/// alters the vertical state — the pre-slice code cancelled
+/// position AND vy/grounded on any block, un-landing the
+/// player mid-fall against a wall.
+#[allow(clippy::too_many_arguments)]
+pub fn move_player_frame(
+    eye: Vec3,
+    vy: f32,
+    grounded: bool,
+    disp: Vec3,
+    jump_pressed: bool,
+    dt: f32,
+    grid: Option<&FloorGrid>,
+    terrain: Option<&TerrainHeights>,
+    obstacles: Option<&ObstacleGrid>,
+    bounds: &RoomBounds,
+) -> (Vec3, f32, bool) {
+    let feet_y = eye.y - EYE_HEIGHT;
+    let dest = (eye.x + disp.x, eye.z + disp.z);
+    // Step-up probe while grounded, exact feet while airborne
+    // (the rule the vertical step has always used).
+    let probe = if grounded { feet_y + STEP_HEIGHT } else { feet_y };
+    let ground = ground_at(grid, terrain, bounds, dest.0, dest.1, probe);
+    let (mut new_feet, mut new_vy, mut new_grounded) =
+        step_vertical(feet_y, vy, grounded, jump_pressed, dt, ground);
+    let (mut rx, mut rz) = dest;
+    if let Some(obstacles) = obstacles {
+        let band_lo = if new_grounded {
+            new_feet + STEP_HEIGHT
+        } else {
+            new_feet
+        };
+        let (sx, sz) = sweep_horizontal(
+            obstacles,
+            (eye.x, eye.z),
+            dest,
+            band_lo,
+            new_feet + PLAYER_HEIGHT,
+        );
+        rx = sx;
+        rz = sz;
+        if (rx, rz) != dest {
+            // Stopped short or slid off the destination line:
+            // re-ground where the player actually is, from
+            // the original vertical state.
+            let ground = ground_at(grid, terrain, bounds, rx, rz, probe);
+            let (f, v, g) = step_vertical(feet_y, vy, grounded, jump_pressed, dt, ground);
+            new_feet = f;
+            new_vy = v;
+            new_grounded = g;
+        }
+    }
+    // Stay inside the room; the margin is the capsule radius
+    // now, so the disc — not just the eye point — stays in.
+    let margin = PLAYER_RADIUS;
+    let mut out = Vec3::new(rx, new_feet + EYE_HEIGHT, rz);
+    out.x = out.x.clamp(bounds.min.x + margin, bounds.max.x - margin);
+    out.z = out.z.clamp(bounds.min.z + margin, bounds.max.z - margin);
+    out.y = out.y.min(bounds.max.y - margin);
+    (out, new_vy, new_grounded)
 }
 
 /// Mouse-look state, kept on the player entity.
@@ -292,12 +540,15 @@ pub fn mouse_look(
 /// Public so the touch plugin can order its tracking system
 /// before it (M8).
 ///
-/// Horizontal movement is the M6/M8 scheme (WASD + joystick,
-/// sprint = 3x); vertical movement is M8.1 gravity: the feet fall
-/// to the [`FloorGrid`] height under the player, Space / the jump
-/// button is a real jump (edge-triggered, grounded only), and
-/// there is no ascend or descend any more. Stamina drains while
-/// sprinting and regens otherwise; an empty bar means no sprint.
+/// Horizontal movement is WASD + joystick at the MOVT speeds
+/// ([`wish_velocity`]); the frame itself — vertical step,
+/// capsule sweep, wall sliding — is [`move_player_frame`]
+/// (§165 slice 1). Vertical movement is M8.1 gravity: the feet
+/// fall to the [`FloorGrid`] height under the player, Space /
+/// the jump button is a real jump (edge-triggered, grounded
+/// only), and there is no ascend or descend any more. Stamina
+/// drains while sprinting and regens otherwise; an empty bar
+/// means no sprint.
 // Bevy systems take their inputs as parameters by design; the
 // count is the dependency list, not a smell to refactor away.
 #[allow(clippy::too_many_arguments)]
@@ -401,104 +652,57 @@ pub fn keyboard_move(
         input.pressed(KeyCode::ShiftLeft) || input.pressed(KeyCode::ShiftRight) || touch_sprint;
     let sprinting = want_sprint && moving && stamina.value > 0.0;
     stamina.value = step_stamina(stamina.value, sprinting, dt);
-    let sprint = if sprinting { 3.0 } else { 1.0 };
     // Keyboard input is digital (full speed); a lone joystick is
     // analog, so its deflection sets the speed.
     let analog = if keyboard_moving { 1.0 } else { touch_speed };
-    let speed = 4.0 * sprint * analog; // m/s
+    // §165: the frame's displacement at Skyrim's MOVT speeds,
+    // direction-blended (RUN_SPEEDS / SPRINT_SPEEDS via
+    // wish_velocity) — replacing the old 4.0 m/s flat, ×3 sprint.
+    let table = if sprinting {
+        &SPRINT_SPEEDS
+    } else {
+        &RUN_SPEEDS
+    };
+    let mut disp = if moving {
+        wish_velocity(table, fwd, rgt, wish, analog) * dt
+    } else {
+        Vec3::ZERO
+    };
 
-    let mut next = transform.translation;
-    if moving {
-        next += wish.normalize_or_zero() * speed * dt;
-    }
-
-    // The feet height for the horizontal door block: the CURRENT
-    // feet — next.y is still the old eye height here (the
-    // vertical step below has not run yet).
-    let feet_y = transform.translation.y - EYE_HEIGHT;
-
-    // M15: a closed door blocks passage — a move that would carry
-    // the player through a closed door's plane is cancelled
-    // (horizontal only; the vertical step below is untouched).
+    // M15: a closed door blocks passage — a move whose segment
+    // crosses a closed door's plane is cancelled (horizontal
+    // only; the vertical step inside move_player_frame is
+    // untouched). The feet height is the CURRENT feet: the
+    // vertical step has not run yet.
     if let Some(doors) = &doors {
+        let feet_y = transform.translation.y - EYE_HEIGHT;
         let current_feet = Vec3::new(transform.translation.x, feet_y, transform.translation.z);
-        let next_feet = Vec3::new(next.x, current_feet.y, next.z);
+        let next_feet = Vec3::new(current_feet.x + disp.x, feet_y, current_feet.z + disp.z);
         for door in doors.doors.values() {
             if crate::doors::door_blocks_move(door, current_feet, next_feet) {
-                next.x = transform.translation.x;
-                next.z = transform.translation.z;
+                disp = Vec3::ZERO;
                 break;
             }
         }
     }
 
-    // --- vertical: jump + gravity + ground ---
+    // --- the frame: vertical step + capsule sweep (§165) ---
     let jump_pressed = input.just_pressed(KeyCode::Space)
         || touch.as_deref().map(|t| t.jump_pressed).unwrap_or(false);
-    // Step-up applies while walking (grounded): the probe height
-    // is the feet plus STEP_HEIGHT, so stairs and sills lift the
-    // player. While airborne the probe is the feet exactly, so a
-    // fall lands on the surface rather than 0.3 m above it.
-    let probe = if physics.grounded {
-        feet_y + STEP_HEIGHT
-    } else {
-        feet_y
-    };
-    let mut ground = match &grid {
-        Some(grid) => grid.ground_height(next.x, next.z, probe),
-        None => bounds.floor_y,
-    };
-    // M9: outdoors the terrain is the floor the meshes sit on.
-    // (Inside, `terrain` is absent and this is a no-op.)
-    if let Some(terrain) = &terrain {
-        if let Some(th) = terrain.height_at(next.x, next.z) {
-            ground = ground.max(th);
-        }
-    }
-    let (new_feet_y, new_vy, grounded) = step_vertical(
-        feet_y,
+    let (next, new_vy, new_grounded) = move_player_frame(
+        transform.translation,
         physics.vy,
         physics.grounded,
+        disp,
         jump_pressed,
         dt,
-        ground,
+        grid.as_deref(),
+        terrain.as_deref(),
+        obstacles.as_deref(),
+        &bounds,
     );
-    let vy_before = physics.vy;
-    let grounded_before = physics.grounded;
     physics.vy = new_vy;
-    physics.grounded = grounded;
-    next.y = new_feet_y + EYE_HEIGHT;
-
-    // Per-object collision: AFTER the vertical step, so the band
-    // uses the feet height the player is moving TO. A stair riser
-    // tops out below the band from the tread above it, but pokes
-    // into the band from the tread below — checking from the old
-    // feet blocks every stair (the first walk sim failed on the
-    // porch's first riser for exactly this reason). The band
-    // bottom follows the step-up probe: grounded, feet +
-    // STEP_HEIGHT (stairs pass under it); airborne, the feet
-    // themselves (a jumping player hits the table side). On a
-    // block the whole move is cancelled — position AND vertical
-    // state — the player never left the old spot.
-    if let Some(obstacles) = &obstacles {
-        let band_lo = if grounded {
-            new_feet_y + STEP_HEIGHT
-        } else {
-            new_feet_y
-        };
-        if obstacles.blocked(next.x, next.z, band_lo, new_feet_y + PLAYER_HEIGHT) {
-            next = transform.translation;
-            physics.vy = vy_before;
-            physics.grounded = grounded_before;
-        }
-    }
-
-    // Stay inside the room (a small margin keeps the camera out of
-    // the walls). The floor is the ground grid now, not a clamp.
-    let margin = 0.3;
-    next.x = next.x.clamp(bounds.min.x + margin, bounds.max.x - margin);
-    next.z = next.z.clamp(bounds.min.z + margin, bounds.max.z - margin);
-    next.y = next.y.min(bounds.max.y - margin);
+    physics.grounded = new_grounded;
     transform.translation = next;
 }
 
@@ -585,6 +789,208 @@ mod tests {
         // state. Must not panic.
         app.update();
         app.update();
+    }
+
+    // ---- §165 movement slice 1 battery ----
+
+    fn test_bounds() -> RoomBounds {
+        RoomBounds {
+            min: Vec3::new(-10.0, 0.0, -10.0),
+            max: Vec3::new(10.0, 5.0, 10.0),
+            floor_y: 0.0,
+        }
+    }
+
+    /// A full-height wall band across z ∈ [1.0, 1.25] (one
+    /// obstacle cell thick — the thinnest the grid can hold).
+    fn wall_grid() -> ObstacleGrid {
+        let mut grid = ObstacleGrid::new(&test_bounds());
+        grid.add_footprint(-10.0, 10.0, 1.0, 1.25, 0.0, 2.0);
+        grid
+    }
+
+    #[test]
+    fn speeds_come_from_the_movt_table() {
+        let fwd = Vec3::new(0.0, 0.0, -1.0);
+        let rgt = Vec3::new(1.0, 0.0, 0.0);
+        let mag = |v: Vec3| v.length();
+        // Pure directions return the table values exactly
+        // (NPC_Default_MT run 370/205.25/370 units/s ÷ 70).
+        assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd, 1.0)) - 370.0 / 70.0).abs() < 0.01);
+        assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, -fwd, 1.0)) - 205.25 / 70.0).abs() < 0.01);
+        assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, rgt, 1.0)) - 370.0 / 70.0).abs() < 0.01);
+        // Sprint (NPC_Sprinting_MT 500/270.84; strafe is the
+        // labelled Default-MT fallback, 370).
+        assert!(
+            (mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, fwd, 1.0)) - 500.0 / 70.0).abs() < 0.01
+        );
+        assert!(
+            (mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, -fwd, 1.0)) - 270.84 / 70.0).abs() < 0.01
+        );
+        assert!(
+            (mag(wish_velocity(&SPRINT_SPEEDS, fwd, rgt, rgt, 1.0)) - 370.0 / 70.0).abs() < 0.01
+        );
+        // Diagonal-forward is NOT faster than forward (the
+        // ellipse blend): 5.29, not 5.29·√2 ≈ 7.48.
+        let diag = wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd + rgt, 1.0);
+        assert!((diag.length() - 370.0 / 70.0).abs() < 0.01, "diag {}", diag.length());
+        // Diagonal back-strafe sits on the back/strafe ellipse:
+        // between the two pure values, below the strafe value.
+        let back_diag = wish_velocity(&RUN_SPEEDS, fwd, rgt, -fwd + rgt, 1.0);
+        assert!(back_diag.length() > 205.25 / 70.0 && back_diag.length() < 370.0 / 70.0);
+        // Analog scaling and the zero wish.
+        assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd, 0.5)) - 0.5 * 370.0 / 70.0).abs() < 0.01);
+        assert_eq!(wish_velocity(&RUN_SPEEDS, fwd, rgt, Vec3::ZERO, 1.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn sweep_slides_along_a_wall_without_sticking() {
+        let grid = wall_grid();
+        let (mut x, mut z) = (0.0f32, 0.5f32);
+        // Diagonal walk into the wall, 20 frames of (0.1, 0.1).
+        for _ in 0..20 {
+            let (nx, nz) = sweep_horizontal(&grid, (x, z), (x + 0.1, z + 0.1), 0.3, 1.7);
+            x = nx;
+            z = nz;
+            // The disc never enters the wall: centre stops at
+            // the wall face (z = 1.0) minus the radius, within
+            // one substep.
+            assert!(z <= 0.66, "z {z} penetrated the wall band");
+        }
+        // Tangential axis fully applied — sliding at full
+        // speed — while the blocked axis stopped at the wall.
+        assert!((x - 2.0).abs() < 0.05, "x {x} should have slid the full 2 m");
+        assert!(z > 0.55 && z <= 0.66, "z {z} should rest at the wall face");
+        // And it keeps sliding — no sticking once in contact.
+        for _ in 0..10 {
+            let (nx, nz) = sweep_horizontal(&grid, (x, z), (x + 0.1, z + 0.1), 0.3, 1.7);
+            x = nx;
+            z = nz;
+        }
+        assert!((x - 3.0).abs() < 0.05, "x {x} stuck against the wall");
+    }
+
+    #[test]
+    fn sweep_cannot_tunnel_a_thin_wall() {
+        let grid = wall_grid();
+        // A 0.4 m frame step (the old sprint at 30 fps) aimed
+        // head-on at the one-cell wall: stopped on the near
+        // side, never past the wall's near face (z = 1.0).
+        let (_, z) = sweep_horizontal(&grid, (0.0, 0.5), (0.0, 0.9), 0.3, 1.7);
+        assert!(z <= 0.66 && z < 1.0, "z {z}");
+        // Starting close, same step.
+        let (_, z) = sweep_horizontal(&grid, (0.0, 0.9), (0.0, 1.3), 0.3, 1.7);
+        assert!(z < 1.0, "z {z} tunnelled");
+        // A 1.5 m lag-spike step: still stopped by the sweep.
+        let (_, z) = sweep_horizontal(&grid, (0.0, 0.5), (0.0, 2.0), 0.3, 1.7);
+        assert!(z <= 0.66 && z < 1.0, "z {z} tunnelled on a lag spike");
+    }
+
+    #[test]
+    fn sweep_passes_doorway_width_gaps() {
+        // Walls leaving exactly 1.0 m of free cells (x ∈
+        // [−0.5, 0.5]) — the rasterized form of a 1.0 m
+        // doorway (footprint edges pulled 0.01 past the free
+        // span so the boundary cells stay free).
+        let mut grid = ObstacleGrid::new(&test_bounds());
+        grid.add_footprint(-10.0, -0.51, 1.0, 1.25, 0.0, 2.0);
+        grid.add_footprint(0.51, 10.0, 1.0, 1.25, 0.0, 2.0);
+        // Dead centre: the 0.7 m disc passes through.
+        let (_, z) = sweep_horizontal(&grid, (0.0, 0.5), (0.0, 1.5), 0.3, 1.7);
+        assert_eq!(z, 1.5, "disc should pass a 1.0 m gap dead centre");
+        // Off centre by 0.12 m: still passes.
+        let (_, z) = sweep_horizontal(&grid, (0.12, 0.5), (0.12, 1.5), 0.3, 1.7);
+        assert_eq!(z, 1.5, "disc should pass a 1.0 m gap off centre");
+        // A 0.5 m free span (walls to ±0.25 of free cells)
+        // cannot pass the 0.7 m disc.
+        let mut narrow = ObstacleGrid::new(&test_bounds());
+        narrow.add_footprint(-10.0, -0.26, 1.0, 1.25, 0.0, 2.0);
+        narrow.add_footprint(0.26, 10.0, 1.0, 1.25, 0.0, 2.0);
+        let (_, z) = sweep_horizontal(&narrow, (0.0, 0.5), (0.0, 1.5), 0.3, 1.7);
+        assert!(z < 1.0, "z {z} squeezed through a 0.5 m span");
+    }
+
+    #[test]
+    fn frame_landing_against_a_wall_still_lands() {
+        // The pre-slice defect, crisply: a horizontal block on
+        // the very frame a fall LANDS restored the airborne
+        // state (vy, grounded) — the player un-landed. Now the
+        // block stops the horizontal move and the landing
+        // stands.
+        let mut obstacles = ObstacleGrid::new(&test_bounds());
+        obstacles.add_footprint(1.0, 1.26, -10.0, 10.0, 0.0, 2.0);
+        let eye = Vec3::new(0.5, 0.02 + EYE_HEIGHT, 0.0);
+        let (out, vy, grounded) = move_player_frame(
+            eye,
+            -2.0,
+            false,
+            Vec3::new(0.3, 0.0, 0.0),
+            false,
+            1.0 / 60.0,
+            None,
+            None,
+            Some(&obstacles),
+            &test_bounds(),
+        );
+        assert!(grounded, "the landing must survive the horizontal block");
+        assert_eq!(vy, 0.0);
+        assert!((out.y - EYE_HEIGHT).abs() < 1e-6, "feet on the floor");
+        // Horizontally stopped at the wall face minus radius.
+        assert!(out.x > 0.5 && out.x <= 0.66, "x {}", out.x);
+    }
+
+    #[test]
+    fn frame_climbs_a_step_cleanly() {
+        // Porch geometry in miniature: a flat floor at 0, a
+        // 0.26 m tread over x ∈ [2, 6], and the tread's riser
+        // in the obstacle grid. A grounded walk across the
+        // riser line steps up onto the tread — the riser never
+        // blocks (it tops out below the band from the new feet).
+        let bounds = test_bounds();
+        let mut floors = FloorGrid::new(&bounds);
+        floors.add_triangle(
+            Vec3::new(-10.0, 0.0, -10.0),
+            Vec3::new(-10.0, 0.0, 10.0),
+            Vec3::new(10.0, 0.0, 10.0),
+        );
+        floors.add_triangle(
+            Vec3::new(-10.0, 0.0, -10.0),
+            Vec3::new(10.0, 0.0, 10.0),
+            Vec3::new(10.0, 0.0, -10.0),
+        );
+        floors.add_triangle(
+            Vec3::new(2.0, 0.26, -2.0),
+            Vec3::new(2.0, 0.26, 2.0),
+            Vec3::new(6.0, 0.26, 2.0),
+        );
+        floors.add_triangle(
+            Vec3::new(2.0, 0.26, -2.0),
+            Vec3::new(6.0, 0.26, 2.0),
+            Vec3::new(6.0, 0.26, -2.0),
+        );
+        floors.finish();
+        let mut obstacles = ObstacleGrid::new(&bounds);
+        obstacles.add_footprint(2.0, 2.25, -2.0, 2.0, 0.0, 0.26);
+        let eye = Vec3::new(1.9, EYE_HEIGHT, 0.0);
+        let (out, _vy, grounded) = move_player_frame(
+            eye,
+            0.0,
+            true,
+            Vec3::new(0.2, 0.0, 0.0),
+            false,
+            1.0 / 60.0,
+            Some(&floors),
+            None,
+            Some(&obstacles),
+            &bounds,
+        );
+        assert!(grounded);
+        assert!((out.x - 2.1).abs() < 1e-6, "x {} — the riser blocked the climb", out.x);
+        assert!(
+            (out.y - EYE_HEIGHT - 0.26).abs() < 1e-6,
+            "feet {} should stand on the tread",
+            out.y - EYE_HEIGHT
+        );
     }
 
     #[test]
