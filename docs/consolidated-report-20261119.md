@@ -12512,3 +12512,50 @@ owner reference (pending Dylan) + resolution of the FAR/MID
 budget anomalies. The falloff CURVE is not impugned by this
 result — the failure is the reference's unknown global level
 plus our unexplained FAR share, both named.
+
+## §151 — XRDS SETTLED: signed delta; the engine was right, the probe (and Mudcrab §22) wrong; falloff ratios amended (2026-11-29)
+
+Investigation: docs/riverwood-xrds-church-handoff-draft.md
+(Church; Jarvis verified the engine site: cell.rs:638
+effective_light_radius = (record_radius + xrds).clamp(1,
+8192) — delta semantics in the shipped code).
+VERDICT (HIGH confidence): XRDS on a placed light is a SIGNED
+DELTA added to the base LIGH record's radius. The decisive
+evidence is the bytes: across all five official plugins,
+13,671 XRDS-carrying LIGH refs, of which 3,300 (24%) are
+NEGATIVE — and record + XRDS is positive for every single one
+(minimum sum 49.8 u; no negative XRDS ever exceeds its
+record's radius). Absolute semantics would require a quarter
+of all placed lights — including the standard farmhouse light
+(512 u base, 291 placements, XRDS [−363.4, +340.6], delta sums
+a plausible [2.12, 12.18] m) — to carry a meaningless negative
+radius. The documentary record is silent on the arithmetic
+(CK wiki shows the editor's EFFECTIVE radius; UESP documents
+the sibling field XLIG explicitly as offsets; xEdit names it
+"Radius"); the "override" claim exists only in
+docs/mudcrab-reference.md §22, whose cited sources are
+Mudcrab's own spec and schema — circular. The bytes carry the
+verdict where the documents don't.
+CONSEQUENCES: (1) NO ENGINE FIX — the engine already
+implements the correct semantics (verified above); 0 of the
+17 cells' 38 placed lights change. (2) The inn_light_audit
+PROBE is the wrong artifact (under its override-with-guards
+reading, 34 of 36 XRDS lights silently fall back to record
+radius, the inn fire collapses to 0.14 m, the Trader's fire
+to 0.91 m — refuted by the hearth-lit inn in Skyrim itself).
+Fix spec in the handoff (delta semantics in
+effective_radius_u; rewrite its §22-citing comments) — queued
+as a micro-fix; the probe is a dev example, no build impact.
+(3) AMENDED PRE-REGISTRATION: §§139–140's falloff arbitration
+ratios were computed at the RECORD radius 7.314 m; at the true
+PLACED radius 7.453 m (521.7 u; XRDS +9.6769 u) they are
+att(0.3)/att(2) = 1.076 and att(1)/att(5) = 1.786 (vs 1.079 /
+1.842). The amendment corrects an input constant BEFORE any
+phone arbitration exists — the criterion (single-law fit) is
+unchanged; unamended, that leg would inherit a ~3% bias.
+(4) Non-light XRDS (STAT 321, MSTT 8, FURN 8, CONT 1) carries
+positive integral values consistent with an offset from a
+zero base (labelled inference); the engine's LIGH-only
+scoping is correct. Residual, noted not settled: the 7 refs
+with XRDS > 8192 u and the engine's [1, 8192] clamp are
+policy, untestable from this data.
