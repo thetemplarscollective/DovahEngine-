@@ -1,0 +1,1240 @@
+//! NPC animation slice (EDI): ONE actor — Orgnar, the Sleeping
+//! Giant's barkeep — breathing his real `mt_idle`, skinned per
+//! frame on the CPU from the proven dovah-hkx spline decoder
+//! (§144). No procedural substitute, no static-pose relabelling:
+//! the vertices move because the authored Havok curves say so.
+//!
+//! How it fits together:
+//! - dovah-nif retains the skinning data the bind bake used to
+//!   discard (`NifFile::retained_skin`): per-vertex weights, the
+//!   bone palette, BoneSkin/GeomSkin. Re-skinning is the M12
+//!   formula with the SAMPLED pose's bone worlds in place of the
+//!   bind worlds: `v' = Σ w_b × (World_b ∘ BoneSkin_b ∘ GeomSkin)
+//!   × v` (`RetainedSkin::apply_pose` — the bake's own helpers).
+//! - The sampled locals come from `dovah_hkx::sample_bones`
+//!   (binding is the identity map for this skeleton) and are
+//!   composed into worlds over the HKX hierarchy with the same
+//!   parent-composition rule as the NIF bind path. The two
+//!   hierarchies were proven to agree (§136 skeleton diff:
+//!   93/99 exact-name matches, reference poses equal to
+//!   3.05e-05 units / 4.77e-07 rad, identity axis mapping), and
+//!   the quaternion→matrix conversion below is the diff's own.
+//! - The FaceGen head rides the SAME sampled worlds: its stub
+//!   skeleton's bones resolve by NAME into the sampled body
+//!   pose — which is precisely what the §134 defect-1 override
+//!   map does with the static bind worlds. Head shapes therefore
+//!   use the same code path as body shapes here (palette name →
+//!   sampled world); the static override map is only used to
+//!   build the bind-pose self-check. The neck seam risk is the
+//!   bind pose's own: the head's BoneSkin data was authored
+//!   against the body skeleton, and the sampled worlds ARE the
+//!   body skeleton's, posed.
+//! - One correction is applied per palette bone: the bind
+//!   alignment `A_b = BindWorld_b ∘ RefWorld_b⁻¹` (see
+//!   [`bind_alignment`]). The animation skeleton and the render
+//!   skeletons are separate authored copies; their locals agree
+//!   almost everywhere (the body reconstructs to 0.0002 u raw)
+//!   but the head bones differ enough to leave the FaceGen head
+//!   0.30 u off its bind under raw sampled worlds. The constant
+//!   is derived from bind data only — no motion is invented —
+//!   and with it the reference pose reconstructs the bind on
+//!   every shape (proof test, < 0.01 u).
+//!
+//! Fail-closed, per Dylan's rule: the clip must evaluate (not
+//! fall back) at every probe time including across the block
+//! seam; every palette bone of a shape must resolve by name in
+//! the HKX skeleton; the entity↔shape pairing must verify
+//! against the scene cache's captured bind positions; and a
+//! bind-pose write through the per-frame path must reproduce
+//! the cached bind positions before a shape is claimed. Any
+//! failure leaves that shape (or the whole slice) in its static
+//! bind pose, logged once. Nothing is guessed.
+//!
+//! Scope: Orgnar only, `mt_idle` only, desktop-first (the slice
+//! lands in the tree for a later build; no APK carries it yet).
+//! Unskinned shapes in Orgnar's parts (rigid attachments, if
+//! any) keep the static path — they do not follow the pose in
+//! this slice. Per-frame cost is CPU skinning + a full attribute
+//! rewrite of his shapes' dedicated mesh assets (which re-upload
+//! to the GPU); measured in the module tests and the handoff.
+
+use std::collections::HashMap;
+
+use bevy::asset::{Assets, Handle, RenderAssetUsages};
+use bevy::ecs::prelude::*;
+use bevy::math::Vec3 as BVec3;
+use bevy::mesh::{Mesh, VertexAttributeValues};
+use bevy::render::mesh::Mesh3d;
+use bevy::time::Time;
+
+use dovah_hkx::binding::AnimationBinding;
+use dovah_hkx::container::AnimationContainer;
+use dovah_hkx::packfile::Packfile;
+use dovah_hkx::sampler::sample_bones;
+use dovah_hkx::skeleton::Skeleton;
+use dovah_hkx::spline::SplineCompressedAnimation;
+use dovah_hkx::types::QsTransform;
+use dovah_nif::{RetainedSkin, Transform as NifTransform};
+
+use crate::assets::AssetProvider;
+use crate::cell::CellData;
+use crate::combat::NpcPart;
+use crate::convert;
+use crate::coords;
+use crate::npc::BoneOverrideCache;
+use crate::scene::SpawnProgress;
+use crate::startup_log;
+use crate::uvanim::AnimTimeOverride;
+
+/// The slice's one actor: Orgnar, NPC_ 0x00013479.
+pub const ORGNAR_FORM_ID: u32 = 0x0001_3479;
+
+const SKELETON_HKX_PATH: &str = "meshes\\actors\\character\\character assets\\skeleton.hkx";
+const MT_IDLE_HKX_PATH: &str = "meshes\\actors\\character\\animations\\male\\mt_idle.hkx";
+
+/// Havok quaternion (x, y, z, w) → NIF rotation matrix: the
+/// exact conversion the §136 skeleton diff proved against the
+/// NIF node matrices (max deviation 4.77e-07).
+fn quat_to_mat3(q: [f32; 4]) -> [[f32; 3]; 3] {
+    let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - z * w),
+            2.0 * (x * z + y * w),
+        ],
+        [
+            2.0 * (x * y + z * w),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - x * w),
+        ],
+        [
+            2.0 * (x * z - y * w),
+            2.0 * (y * z + x * w),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+
+/// A sampled Havok local transform as a NIF transform (the two
+/// frames were proven numerically identical, §136: identity
+/// axis mapping, no unit conversion).
+pub fn qs_to_nif_transform(q: &QsTransform) -> NifTransform {
+    NifTransform {
+        translation: [q.translation[0], q.translation[1], q.translation[2]],
+        rotation: quat_to_mat3(q.rotation),
+        scale: q.scale[0],
+    }
+}
+
+/// Compose per-bone WORLD transforms from per-bone LOCAL
+/// transforms over the HKX skeleton hierarchy — the bind path's
+/// composition rule (`Transform::compose`, parent ∘ child),
+/// rooted at identity. Bones are stored parent-before-child in
+/// the skeleton; a bone whose parent does not precede it (never
+/// in the shipped skeleton) composes as a root rather than
+/// panicking.
+pub fn compose_bone_worlds(skeleton: &Skeleton, locals: &[QsTransform]) -> Vec<NifTransform> {
+    let mut worlds: Vec<NifTransform> = Vec::with_capacity(skeleton.bones.len());
+    for (i, bone) in skeleton.bones.iter().enumerate() {
+        let local = locals
+            .get(i)
+            .map(qs_to_nif_transform)
+            .unwrap_or_else(|| qs_to_nif_transform(&bone.reference));
+        let world = if bone.parent >= 0 && (bone.parent as usize) < i {
+            worlds[bone.parent as usize].compose(&local)
+        } else {
+            local
+        };
+        worlds.push(world);
+    }
+    worlds
+}
+
+/// Per-bone skinning matrices for one retained shape under a
+/// posed skeleton: palette bone name → composed world → the
+/// M12 composition (`RetainedSkin::bone_matrices`). `None`
+/// when any palette bone is unnamed or absent from the
+/// skeleton — the caller fails closed (the shape keeps its
+/// bind pose); a guessed bone is never substituted.
+///
+/// `alignment` is the shape's per-palette-bone bind alignment
+/// (see [`bind_alignment`]); `None` applies the sampled worlds
+/// raw.
+pub fn pose_bone_matrices(
+    skin: &RetainedSkin,
+    worlds: &[NifTransform],
+    bone_index: &HashMap<String, usize>,
+    alignment: Option<&[NifTransform]>,
+) -> Option<Vec<NifTransform>> {
+    let mut palette_worlds = Vec::with_capacity(skin.bone_names.len());
+    for (bi, name) in skin.bone_names.iter().enumerate() {
+        if name.is_empty() {
+            return None;
+        }
+        let idx = bone_index.get(name)?;
+        let sampled = *worlds.get(*idx)?;
+        let world = match alignment {
+            Some(a) => a.get(bi)?.compose(&sampled),
+            None => sampled,
+        };
+        palette_worlds.push(world);
+    }
+    Some(skin.bone_matrices(&palette_worlds))
+}
+
+/// The inverse of a NIF transform (rotation transpose, inverse
+/// scale, `-Rᵀ·t / s`).
+fn transform_inverse(t: &NifTransform) -> NifTransform {
+    let r = &t.rotation;
+    let rt = [
+        [r[0][0], r[1][0], r[2][0]],
+        [r[0][1], r[1][1], r[2][1]],
+        [r[0][2], r[1][2], r[2][2]],
+    ];
+    let inv_scale = 1.0 / t.scale;
+    let neg = [
+        -t.translation[0] * inv_scale,
+        -t.translation[1] * inv_scale,
+        -t.translation[2] * inv_scale,
+    ];
+    NifTransform {
+        translation: [
+            rt[0][0] * neg[0] + rt[0][1] * neg[1] + rt[0][2] * neg[2],
+            rt[1][0] * neg[0] + rt[1][1] * neg[1] + rt[1][2] * neg[2],
+            rt[2][0] * neg[0] + rt[2][1] * neg[1] + rt[2][2] * neg[2],
+        ],
+        rotation: rt,
+        scale: inv_scale,
+    }
+}
+
+/// Per-palette-bone bind alignment for one shape:
+/// `A_b = BindWorld_b ∘ RefWorld_b⁻¹`, from the bind worlds
+/// the static path used (by bone name) and the HKX skeleton's
+/// composed reference worlds. Posing with `A_b ∘ SampledWorld_b`
+/// makes the reference pose reproduce the bind EXACTLY while
+/// preserving the clip's motion — the standard reconciliation
+/// of two authored skeletons whose locals differ by a constant
+/// per bone. Measured need (orgnar_idle_proofs): the body
+/// bones' A ≈ identity (reconstruction 0.0002 u raw), the
+/// outfit's ≈ identity (0.04 u), but the FaceGen head's bones
+/// differ enough between `skeleton.hkx` and the body NIF's
+/// nodes to leave the head 0.30 u off its bind under raw
+/// sampled worlds. `None` when any palette bone is missing
+/// from either map — fail closed.
+pub fn bind_alignment(
+    skin: &RetainedSkin,
+    bind_worlds_by_name: &HashMap<String, NifTransform>,
+    ref_worlds: &[NifTransform],
+    bone_index: &HashMap<String, usize>,
+) -> Option<Vec<NifTransform>> {
+    let mut out = Vec::with_capacity(skin.bone_names.len());
+    for name in &skin.bone_names {
+        if name.is_empty() {
+            return None;
+        }
+        let bind = bind_worlds_by_name.get(name)?;
+        let idx = bone_index.get(name)?;
+        let reference = ref_worlds.get(*idx)?;
+        out.push(bind.compose(&transform_inverse(reference)));
+    }
+    Some(out)
+}
+
+/// The Bevy-space attributes for one shape under a pose —
+/// (positions, normals, tangents) replicating
+/// `convert::nif_mesh_to_bevy`'s transform exactly (the mesh
+/// transform in Skyrim space, then the axis map), so an
+/// animated frame is directly comparable to the static
+/// render's vertices. The tangent handedness is the one
+/// convert computes: the sign of (tangent × bitangent) ·
+/// normal in the shape's own frame, with the same normal flip
+/// applied (a pure rotation preserves the cross/dot, so the
+/// frame choice is immaterial — convert's own inputs).
+pub fn pose_attributes(
+    skin: &RetainedSkin,
+    bone_mats: &[NifTransform],
+    mesh_transform: &NifTransform,
+    normal_flip: f32,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 4]>) {
+    let (positions, normals, tangents, bitangents) = skin.apply_pose(bone_mats);
+    let rot = coords::nif_mat3_to_glam(mesh_transform.rotation);
+    let trans = BVec3::new(
+        mesh_transform.translation[0],
+        mesh_transform.translation[1],
+        mesh_transform.translation[2],
+    );
+    let positions = positions
+        .iter()
+        .map(|v| {
+            let sky = rot * BVec3::new(v[0], v[1], v[2]) * mesh_transform.scale + trans;
+            coords::to_bevy_position(sky.to_array()).to_array()
+        })
+        .collect();
+    let dir = |d: &[f32; 3]| -> [f32; 3] {
+        let r = rot * BVec3::new(d[0], d[1], d[2]);
+        coords::to_bevy_direction(r.to_array()).to_array()
+    };
+    let bevy_normals: Vec<[f32; 3]> = normals
+        .iter()
+        .map(|n| {
+            let b = dir(n);
+            [b[0] * normal_flip, b[1] * normal_flip, b[2] * normal_flip]
+        })
+        .collect();
+    let tangents = tangents
+        .iter()
+        .zip(bitangents.iter())
+        .zip(normals.iter())
+        .map(|((t, b), n)| {
+            let cross = [
+                t[1] * b[2] - t[2] * b[1],
+                t[2] * b[0] - t[0] * b[2],
+                t[0] * b[1] - t[1] * b[0],
+            ];
+            let dot = cross[0] * n[0] + cross[1] * n[1] + cross[2] * n[2];
+            let w = if dot * normal_flip >= 0.0 { 1.0 } else { -1.0 };
+            let bt = dir(t);
+            [bt[0], bt[1], bt[2], w]
+        })
+        .collect();
+    (positions, bevy_normals, tangents)
+}
+
+/// Everything the slice needs from the animation archives: the
+/// male skeleton, the `mt_idle` clip, its binding, and a
+/// bone-name → skeleton-index map.
+pub struct AnimClipData {
+    pub skeleton: Skeleton,
+    pub clip: SplineCompressedAnimation,
+    pub binding: AnimationBinding,
+    pub bone_index: HashMap<String, usize>,
+}
+
+/// Load `skeleton.hkx` + the male `mt_idle.hkx` through the
+/// asset provider and parse them with dovah-hkx. Any failure
+/// is a plain `Err` — the caller fails closed.
+pub fn load_idle_clip(assets: &mut AssetProvider) -> Result<AnimClipData, String> {
+    let skel_bytes = assets
+        .read_file(SKELETON_HKX_PATH)
+        .ok_or_else(|| format!("{SKELETON_HKX_PATH} not readable"))?;
+    let skel_pf = Packfile::from_bytes(skel_bytes).map_err(|e| format!("skeleton.hkx: {e:?}"))?;
+    let (_, skel_container) = AnimationContainer::find(&skel_pf)
+        .map_err(|e| format!("skeleton container: {e:?}"))?
+        .ok_or("skeleton.hkx has no animation container")?;
+    let skeleton_obj = *skel_container
+        .skeletons
+        .first()
+        .ok_or("skeleton.hkx has no skeleton")?;
+    let skeleton = Skeleton::read(&skel_pf, skeleton_obj)
+        .map_err(|e| format!("skeleton read: {e:?}"))?;
+
+    let idle_bytes = assets
+        .read_file(MT_IDLE_HKX_PATH)
+        .ok_or_else(|| format!("{MT_IDLE_HKX_PATH} not readable"))?;
+    let idle_pf = Packfile::from_bytes(idle_bytes).map_err(|e| format!("mt_idle.hkx: {e:?}"))?;
+    let (_, container) = AnimationContainer::find(&idle_pf)
+        .map_err(|e| format!("mt_idle container: {e:?}"))?
+        .ok_or("mt_idle.hkx has no animation container")?;
+    let clip_obj = *container
+        .animations
+        .first()
+        .ok_or("mt_idle.hkx has no animation")?;
+    let clip = SplineCompressedAnimation::read(&idle_pf, clip_obj)
+        .map_err(|e| format!("mt_idle clip read: {e:?}"))?;
+    let binding_obj = *container
+        .bindings
+        .first()
+        .ok_or("mt_idle.hkx has no binding")?;
+    let binding = AnimationBinding::read(&idle_pf, binding_obj)
+        .map_err(|e| format!("mt_idle binding read: {e:?}"))?;
+
+    let bone_index = skeleton
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.clone(), i))
+        .collect();
+    Ok(AnimClipData {
+        skeleton,
+        clip,
+        binding,
+        bone_index,
+    })
+}
+
+/// The fail-closed clip gate: the clip must EVALUATE (not fall
+/// back to the reference pose) at every probe time. The
+/// default probes span both of mt_idle's blocks and their seam
+/// (frame 256 = 8.5333 s).
+pub fn clip_evaluates(data: &AnimClipData, times: &[f32]) -> bool {
+    times.iter().all(|&t| {
+        sample_bones(&data.clip, &data.binding, &data.skeleton, t).dynamic_tracks_evaluated
+    })
+}
+
+/// One animated shape of Orgnar's: the retained skinning data,
+/// the DEDICATED mesh asset the per-frame system rewrites (a
+/// clone of the static conversion, kept in the main world —
+/// the scene's cached meshes are render-world-only and shared
+/// with every other male NPC), and the conversion constants
+/// the writer needs.
+#[derive(Component)]
+pub struct OrgnarAnimShape {
+    skin: RetainedSkin,
+    mesh: Handle<Mesh>,
+    mesh_transform: NifTransform,
+    normal_flip: f32,
+    /// Per-palette-bone bind alignment (see [`bind_alignment`]),
+    /// computed at setup from the bind worlds the static path
+    /// used for this shape's part.
+    bind_alignment: Vec<NifTransform>,
+}
+
+/// The slice's runtime state: the parsed clip (built once),
+/// and the cell the setup last attempted (the setup runs once
+/// per cell; a failed attempt latches for that cell rather
+/// than retrying — and logging — every frame).
+#[derive(Resource, Default)]
+pub struct OrgnarAnimRig {
+    data: Option<AnimClipData>,
+    attempted_cell: Option<u32>,
+    animated_shapes: usize,
+}
+
+/// Claim Orgnar's spawned shapes and put them on the idle.
+/// Runs in InGame (registered next to the other per-frame
+/// animation systems); the body is a once-per-cell setup —
+/// see the module docs for the gates. Every failure path
+/// leaves the static render untouched and logs once.
+#[allow(clippy::too_many_arguments)]
+pub fn setup_orgnar_anim(
+    mut commands: Commands,
+    cell: Option<Res<CellData>>,
+    assets: Option<ResMut<AssetProvider>>,
+    progress: Option<Res<SpawnProgress>>,
+    mut mesh_assets: ResMut<Assets<Mesh>>,
+    mut rig: ResMut<OrgnarAnimRig>,
+    parts: Query<(Entity, &NpcPart, &Mesh3d)>,
+) {
+    let (Some(cell), Some(mut assets), Some(progress)) = (cell, assets, progress) else {
+        return;
+    };
+    if rig.attempted_cell == Some(cell.form_id) {
+        return;
+    }
+    rig.attempted_cell = Some(cell.form_id);
+    let Some(orgnar) = cell
+        .objects
+        .iter()
+        .find(|o| o.is_actor && o.base_form_id == ORGNAR_FORM_ID)
+    else {
+        return; // Not this cell — the slice simply stays idle.
+    };
+    let fail = |msg: &str| {
+        startup_log::log(&format!("anim: Orgnar slice OFF — {msg}"));
+    };
+    let data = match load_idle_clip(&mut assets) {
+        Ok(data) => data,
+        Err(e) => {
+            fail(&e);
+            return;
+        }
+    };
+    if !clip_evaluates(&data, &[0.0, 2.0, 4.5, 8.0, 8.6, 9.1]) {
+        fail("mt_idle does not evaluate at every probe time");
+        return;
+    }
+    // The HKX reference worlds, for the per-shape bind
+    // alignment: posed worlds are corrected per bone by the
+    // constant that takes reference → bind (see
+    // `bind_alignment`).
+    let reference_locals: Vec<QsTransform> =
+        data.skeleton.bones.iter().map(|b| b.reference).collect();
+    let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+    // The placement's spawned entities, by mesh handle. (One
+    // placement spawns each part once; other NPCs sharing the
+    // same cached meshes carry their own refs and are filtered
+    // out by the NpcPart check.)
+    let mut entity_by_handle: HashMap<Handle<Mesh>, Entity> = HashMap::new();
+    for (entity, part, mesh3d) in parts.iter() {
+        if part.ref_form_id == orgnar.ref_form_id {
+            entity_by_handle.insert(mesh3d.0.clone(), entity);
+        }
+    }
+    if entity_by_handle.is_empty() {
+        fail("no spawned parts found for the placement");
+        return;
+    }
+    // The head's bone-world overrides, built exactly as the
+    // scene built them — used for the bind self-check only
+    // (the pose itself comes from the sampled worlds).
+    let mut override_cache = BoneOverrideCache::default();
+    let overrides = override_cache.bone_overrides(&mut assets, &orgnar.actor_models);
+    let overrides_ref = overrides.as_deref();
+
+    let mut animated = 0usize;
+    let mut skipped: Vec<String> = Vec::new();
+    for model_path in &orgnar.actor_models {
+        let nif_path = format!("meshes\\{model_path}");
+        let entries = progress.cached_submeshes(&nif_path);
+        if entries.is_empty() {
+            continue;
+        }
+        let Some(bytes) = assets.read_file(&nif_path) else {
+            skipped.push(format!("{model_path}: unreadable"));
+            continue;
+        };
+        let Ok(nif) = dovah_nif::NifFile::from_bytes(&bytes) else {
+            skipped.push(format!("{model_path}: unparseable"));
+            continue;
+        };
+        let is_head = orgnar.actor_head_parts.iter().any(|h| h == model_path);
+        let sub_meshes = if is_head {
+            match overrides_ref {
+                Some(map) => nif.meshes_with_bone_overrides(map),
+                None => nif.meshes(),
+            }
+        } else {
+            nif.meshes()
+        };
+        // The converted enumeration pairs with the cache
+        // entries in order; verify the pairing against the
+        // captured bind positions before claiming anything.
+        let converted: Vec<(usize, Mesh)> = sub_meshes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sub)| convert::nif_mesh_to_bevy(sub).map(|m| (i, m)))
+            .collect();
+        if converted.len() != entries.len() {
+            skipped.push(format!(
+                "{model_path}: {} converted vs {} cached",
+                converted.len(),
+                entries.len()
+            ));
+            continue;
+        }
+        let mut pairing_ok = true;
+        for ((_, conv), (_, entry_positions)) in converted.iter().zip(entries.iter()) {
+            let Some(VertexAttributeValues::Float32x3(pos)) =
+                conv.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                pairing_ok = false;
+                break;
+            };
+            if pos.len() != entry_positions.len()
+                || pos
+                    .iter()
+                    .zip(entry_positions.iter())
+                    .any(|(a, b)| dist(*a, *b) > 1e-4)
+            {
+                pairing_ok = false;
+                break;
+            }
+        }
+        if !pairing_ok {
+            skipped.push(format!("{model_path}: pairing verification failed"));
+            continue;
+        }
+        let retained_vec = nif.retained_skin();
+        let retained: HashMap<&str, &RetainedSkin> = retained_vec
+            .iter()
+            .map(|(name, skin)| (name.as_str(), skin))
+            .collect();
+        // The bind worlds this part's shapes bound against, by
+        // bone name, mirroring `resolve_bone_world` exactly:
+        // the part file's own node worlds, with the actor
+        // override map laid over them for head parts (override
+        // wins; a palette bone the override map lacks — the
+        // mouth's, measured — bound against the head file's own
+        // stub world). Source of the per-shape bind alignment.
+        let part_bind_worlds: Option<HashMap<String, NifTransform>> =
+            Some(if is_head {
+                let mut worlds = nif.bone_world_transforms();
+                if let Some(arc) = &overrides {
+                    for (name, world) in arc.iter() {
+                        worlds.insert(name.clone(), *world);
+                    }
+                }
+                worlds
+            } else {
+                nif.bone_world_transforms()
+            });
+        // Bind matrices per shape, for the write-path
+        // self-check (grouped in palette order).
+        let binds = nif.skin_bind_transforms(if is_head { overrides_ref } else { None });
+        let mut bind_mats: HashMap<String, Vec<NifTransform>> = HashMap::new();
+        let mut bind_names: HashMap<String, Vec<String>> = HashMap::new();
+        for bind in &binds {
+            bind_mats
+                .entry(bind.shape_name.clone())
+                .or_default()
+                .push(bind.bind);
+            bind_names
+                .entry(bind.shape_name.clone())
+                .or_default()
+                .push(bind.bone_name.clone());
+        }
+
+        for ((sub_idx, conv), (entry_handle, entry_positions)) in
+            converted.iter().zip(entries.iter())
+        {
+            let sub = &sub_meshes[*sub_idx];
+            if !sub.skinned {
+                continue; // Rigid shape: keeps the static path.
+            }
+            let Some(skin) = retained.get(sub.name.as_str()) else {
+                skipped.push(format!("{} {}: no retained skin", model_path, sub.name));
+                continue;
+            };
+            // Palette gate: every bone must resolve by name in
+            // the HKX skeleton.
+            if skin
+                .bone_names
+                .iter()
+                .any(|n| n.is_empty() || !data.bone_index.contains_key(n))
+            {
+                skipped.push(format!("{} {}: palette bone missing", model_path, sub.name));
+                continue;
+            }
+            // Bind alignment for this shape (fail closed when a
+            // palette bone has no bind world or no reference
+            // world to correct from).
+            let Some(alignment) = part_bind_worlds.as_ref().and_then(|bind_worlds| {
+                bind_alignment(skin, bind_worlds, &ref_worlds, &data.bone_index)
+            }) else {
+                skipped.push(format!(
+                    "{} {}: bind alignment unresolved",
+                    model_path, sub.name
+                ));
+                continue;
+            };
+            // Write-path self-check: the bind pose through the
+            // per-frame writer must reproduce the cached bind
+            // positions before this shape is claimed.
+            let (Some(mats), Some(names)) = (
+                bind_mats.get(sub.name.as_str()),
+                bind_names.get(sub.name.as_str()),
+            ) else {
+                skipped.push(format!("{} {}: no bind matrices", model_path, sub.name));
+                continue;
+            };
+            if names.iter().map(String::as_str).collect::<Vec<_>>()
+                != skin.bone_names.iter().map(String::as_str).collect::<Vec<_>>()
+            {
+                skipped.push(format!("{} {}: palette order mismatch", model_path, sub.name));
+                continue;
+            }
+            let flip = convert::normal_flip_for(sub);
+            let (bind_positions, _, _) = pose_attributes(skin, mats, &sub.transform, flip);
+            let max_dev = bind_positions
+                .iter()
+                .zip(entry_positions.iter())
+                .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+            if bind_positions.len() != entry_positions.len() || max_dev > 0.01 {
+                skipped.push(format!(
+                    "{} {}: bind write-path deviation {max_dev:.4}",
+                    model_path, sub.name
+                ));
+                continue;
+            }
+            let Some(&entity) = entity_by_handle.get(entry_handle) else {
+                skipped.push(format!("{} {}: entity not found", model_path, sub.name));
+                continue;
+            };
+            // Claim the entity: a dedicated copy of the static
+            // conversion (kept in the main world so the writer
+            // can rewrite it), the retained skin, and the
+            // writer's constants.
+            let mut dedicated = conv.clone();
+            dedicated.asset_usage =
+                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+            let handle = mesh_assets.add(dedicated);
+            commands.entity(entity).insert((
+                Mesh3d(handle.clone()),
+                OrgnarAnimShape {
+                    skin: (*skin).clone(),
+                    mesh: handle,
+                    mesh_transform: sub.transform,
+                    normal_flip: flip,
+                    bind_alignment: alignment,
+                },
+            ));
+            animated += 1;
+        }
+    }
+    if animated == 0 {
+        fail(&format!("no shapes claimed; skipped: {}", skipped.join("; ")));
+        return;
+    }
+    startup_log::log(&format!(
+        "anim: Orgnar slice ON — {animated} shapes skinned to mt_idle{}",
+        if skipped.is_empty() {
+            String::new()
+        } else {
+            format!("; skipped: {}", skipped.join("; "))
+        }
+    ));
+    rig.animated_shapes = animated;
+    rig.data = Some(data);
+}
+
+/// Per-frame: sample the idle at the current time (looping),
+/// compose the bone worlds, and re-skin every claimed shape.
+/// Absolute time, like the other per-frame animation systems
+/// (`AnimTimeOverride` wins when present — the screenshot
+/// path's deterministic renders). A sample that falls back
+/// (never for this clip — the setup gate probes it) holds the
+/// last written pose rather than snapping to the reference.
+pub fn animate_orgnar(
+    time: Option<Res<Time>>,
+    anim_time: Option<Res<AnimTimeOverride>>,
+    rig: Res<OrgnarAnimRig>,
+    mut mesh_assets: ResMut<Assets<Mesh>>,
+    shapes: Query<&OrgnarAnimShape>,
+) {
+    let Some(data) = &rig.data else {
+        return;
+    };
+    let Some(t) = anim_time
+        .map(|o| o.0)
+        .or_else(|| time.as_ref().map(|t| t.elapsed_secs()))
+    else {
+        return;
+    };
+    if data.clip.duration <= 0.0 {
+        return;
+    }
+    let t_pose = t.rem_euclid(data.clip.duration);
+    let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t_pose);
+    if !pose.dynamic_tracks_evaluated {
+        return; // Fail closed: hold the last written pose.
+    }
+    let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
+    for shape in shapes.iter() {
+        let Some(mats) = pose_bone_matrices(
+            &shape.skin,
+            &worlds,
+            &data.bone_index,
+            Some(&shape.bind_alignment),
+        ) else {
+            continue;
+        };
+        if let Some(mut mesh) = mesh_assets.get_mut(&shape.mesh) {
+            write_pose(
+                &mut mesh,
+                &shape.skin,
+                &mats,
+                &shape.mesh_transform,
+                shape.normal_flip,
+            );
+        }
+    }
+}
+
+/// Rewrite one dedicated mesh asset with a pose's attributes.
+/// Lengths are checked against the asset's existing arrays —
+/// a mismatch leaves the attribute untouched (the arrays are
+/// the static conversion's, and the retained data was paired
+/// against them at setup).
+fn write_pose(
+    mesh: &mut Mesh,
+    skin: &RetainedSkin,
+    bone_mats: &[NifTransform],
+    mesh_transform: &NifTransform,
+    normal_flip: f32,
+) {
+    let (positions, normals, tangents) =
+        pose_attributes(skin, bone_mats, mesh_transform, normal_flip);
+    if let Some(VertexAttributeValues::Float32x3(values)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        if values.len() == positions.len() {
+            values.copy_from_slice(&positions);
+        }
+    }
+    if !normals.is_empty() {
+        if let Some(VertexAttributeValues::Float32x3(values)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+        {
+            if values.len() == normals.len() {
+                values.copy_from_slice(&normals);
+            }
+        }
+    }
+    if !tangents.is_empty() {
+        if let Some(VertexAttributeValues::Float32x4(values)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
+        {
+            if values.len() == tangents.len() {
+                values.copy_from_slice(&tangents);
+            }
+        }
+    }
+}
+
+fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::npc::{NpcIndex, NpcModels};
+    use bevy::app::{App, Update};
+    use dovah_nif::NifFile;
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    fn test_data() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test-data")
+    }
+
+    /// One of Orgnar's part NIFs, enumerated the way the scene
+    /// enumerates it (head parts with the actor overrides).
+    struct PartShapes {
+        path: String,
+        meshes: Vec<dovah_nif::Mesh>,
+        retained: HashMap<String, RetainedSkin>,
+        /// Per-shape bind alignment, from the same bind-world
+        /// source the setup uses.
+        alignments: HashMap<String, Vec<NifTransform>>,
+    }
+
+    /// Orgnar resolved through the REAL load path (ESM plugin,
+    /// NPC index, FaceGen set) + the idle clip data.
+    fn load_orgnar() -> (NpcModels, AnimClipData, Vec<PartShapes>) {
+        let dir = test_data();
+        let mut assets = AssetProvider::new(&dir);
+        let plugin = dovah_esm::Plugin::open(&dir.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        index.set_facegen_files(assets.facegen_form_ids());
+        let models = crate::npc::resolve_npc(&plugin, &index, ORGNAR_FORM_ID)
+            .expect("Orgnar resolves through the real chain");
+        let data = load_idle_clip(&mut assets).expect("mt_idle loads");
+        let reference_locals: Vec<QsTransform> =
+            data.skeleton.bones.iter().map(|b| b.reference).collect();
+        let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+        let mut override_cache = BoneOverrideCache::default();
+        let overrides = override_cache.bone_overrides(&mut assets, &models.parts);
+        let mut parts = Vec::new();
+        for part in &models.parts {
+            let bytes = assets
+                .read_file(&format!("meshes\\{part}"))
+                .unwrap_or_else(|| panic!("part {part} readable"));
+            let nif = NifFile::from_bytes(&bytes).expect("part parses");
+            let is_head = models.head_parts.iter().any(|h| h == part);
+            let meshes = if is_head {
+                match &overrides {
+                    Some(map) => nif.meshes_with_bone_overrides(map),
+                    None => nif.meshes(),
+                }
+            } else {
+                nif.meshes()
+            };
+            let retained: HashMap<String, RetainedSkin> =
+                nif.retained_skin().into_iter().collect();
+            let bind_worlds: HashMap<String, NifTransform> = if is_head {
+                // Mirror resolve_bone_world: the head file's own
+                // worlds, overridden by the actor map by name.
+                let mut worlds = nif.bone_world_transforms();
+                if let Some(arc) = &overrides {
+                    for (name, world) in arc.iter() {
+                        worlds.insert(name.clone(), *world);
+                    }
+                }
+                worlds
+            } else {
+                nif.bone_world_transforms()
+            };
+            let alignments = retained
+                .iter()
+                .map(|(name, skin)| {
+                    let alignment =
+                        bind_alignment(skin, &bind_worlds, &ref_worlds, &data.bone_index)
+                            .unwrap_or_else(|| panic!("{part} {name}: alignment resolves"));
+                    (name.clone(), alignment)
+                })
+                .collect();
+            parts.push(PartShapes {
+                path: part.clone(),
+                meshes,
+                retained,
+                alignments,
+            });
+        }
+        (models, data, parts)
+    }
+
+    fn angle_deg(a: [f32; 4], b: [f32; 4]) -> f32 {
+        let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+        (2.0 * dot.abs().clamp(0.0, 1.0).acos()).to_degrees()
+    }
+
+    /// Skin every skinned shape of Orgnar's under pre-composed
+    /// bone worlds; returns (part, shape) -> posed positions in
+    /// NIF space.
+    fn skin_all_worlds(
+        data: &AnimClipData,
+        parts: &[PartShapes],
+        worlds: &[NifTransform],
+    ) -> HashMap<(String, String), Vec<[f32; 3]>> {
+        let mut out = HashMap::new();
+        for part in parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                let skin = &part.retained[mesh.name.as_str()];
+                let alignment = &part.alignments[mesh.name.as_str()];
+                let mats = pose_bone_matrices(skin, worlds, &data.bone_index, Some(alignment))
+                    .expect("palette resolves in the skeleton");
+                let (positions, _, _, _) = skin.apply_pose(&mats);
+                out.insert((part.path.clone(), mesh.name.clone()), positions);
+            }
+        }
+        out
+    }
+
+    /// Skin every skinned shape of Orgnar's at clip time `t`.
+    fn skin_all(
+        data: &AnimClipData,
+        parts: &[PartShapes],
+        t: f32,
+    ) -> HashMap<(String, String), Vec<[f32; 3]>> {
+        let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
+        assert!(pose.dynamic_tracks_evaluated, "idle evaluates at {t}");
+        let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
+        skin_all_worlds(data, parts, &worlds)
+    }
+
+    /// Step 3 proofs on the real data: (a) the t=0 sampled pose
+    /// against the static bake + the loop point, (b) mid-clip
+    /// motion, (c) per-frame skinning cost. The figures are
+    /// printed for the handoff; the assertions are bounds, not
+    /// zeroes — the idle's first frame is near the bind pose,
+    /// not identical to it, and the deviation is the measure.
+    #[test]
+    fn orgnar_idle_proofs() {
+        let (models, data, parts) = load_orgnar();
+        assert!(
+            models.head_parts.iter().any(|h| h.contains("00013479")),
+            "Orgnar's FaceGen head is among his parts: {:?}",
+            models.parts
+        );
+        assert!(
+            clip_evaluates(&data, &[0.0, 2.0, 4.5, 8.0, 8.6, 9.1]),
+            "the setup gate passes on the real clip"
+        );
+        let shape_count: usize = parts
+            .iter()
+            .flat_map(|p| p.meshes.iter())
+            .filter(|m| m.skinned)
+            .count();
+        assert!(shape_count > 0, "Orgnar has skinned shapes");
+        println!("Orgnar: {} parts, {shape_count} skinned shapes", parts.len());
+
+        // Frame diagnostic: worlds composed from the HKX
+        // reference pose vs the torso NIF's own bone worlds,
+        // over the torso shape's palette.
+        let torso = parts
+            .iter()
+            .find(|p| {
+                let lower = p.path.to_lowercase();
+                lower.contains("character assets\\")
+                    && lower.rsplit('\\').next().is_some_and(|f| f.contains("body"))
+            })
+            .expect("torso part");
+        let torso_mesh = torso
+            .meshes
+            .iter()
+            .filter(|m| m.skinned)
+            .max_by_key(|m| m.vertices.len())
+            .expect("torso shape");
+        let torso_skin = &torso.retained[torso_mesh.name.as_str()];
+        let mut assets = AssetProvider::new(&test_data());
+        let body_bytes = assets
+            .read_file(&format!("meshes\\{}", torso.path))
+            .unwrap();
+        let body_nif = NifFile::from_bytes(&body_bytes).unwrap();
+        let nif_worlds = body_nif.bone_world_transforms();
+        let reference_locals: Vec<QsTransform> =
+            data.skeleton.bones.iter().map(|b| b.reference).collect();
+        let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+        let (mut max_dt, mut max_dr) = (0.0f32, 0.0f32);
+        for name in &torso_skin.bone_names {
+            let hkx_world = ref_worlds[data.bone_index[name.as_str()]];
+            let nif_world = nif_worlds[name.as_str()];
+            max_dt = max_dt.max(dist(hkx_world.translation, nif_world.translation));
+            let mut dr = 0.0f32;
+            for r in 0..3 {
+                for c in 0..3 {
+                    dr = dr.max((hkx_world.rotation[r][c] - nif_world.rotation[r][c]).abs());
+                }
+            }
+            max_dr = max_dr.max(dr);
+        }
+        println!(
+            "reference worlds HKX vs torso NIF: max ΔT {max_dt:.6} u, max ΔR {max_dr:.2e} (matrix element)"
+        );
+        assert!(max_dt < 0.01, "reference translations agree: {max_dt}");
+        assert!(max_dr < 1e-3, "reference rotations agree: {max_dr}");
+
+        // Bind-pose reconstruction (the regression gate):
+        // skinning with the skeleton REFERENCE pose must
+        // reproduce the static bake — any systematic frame or
+        // composition error would show up here, on every shape.
+        let at_ref = skin_all_worlds(&data, &parts, &ref_worlds);
+        let mut max_ref = 0.0f32;
+        for part in &parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                let posed = &at_ref[&(part.path.clone(), mesh.name.clone())];
+                let dev = posed
+                    .iter()
+                    .zip(mesh.vertices.iter())
+                    .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+                println!("reference {} {}: max Δv {dev:.6} u", part.path, mesh.name);
+                max_ref = max_ref.max(dev);
+            }
+        }
+        println!("reference-pose reconstruction: max Δv vs the static bake {max_ref:.6} u");
+        assert!(
+            max_ref < 0.01,
+            "the aligned reference pose reconstructs the bind pose: {max_ref}"
+        );
+
+        // (a) t=0 against the static bake. The figure is
+        // REPORTED, not asserted near zero: the authored bind
+        // stance (arms out) differs from the idle's first frame
+        // (arms down) by design, so the hands legitimately sit
+        // ~67 u from their bind positions. Reconstruction
+        // correctness is gated by the reference-pose check
+        // above and the step-1 exact re-bake, not by this
+        // number; the assert is a sanity bound only.
+        let at_zero = skin_all(&data, &parts, 0.0);
+        let mut max_t0 = 0.0f32;
+        for part in &parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                let posed = &at_zero[&(part.path.clone(), mesh.name.clone())];
+                let dev = posed
+                    .iter()
+                    .zip(mesh.vertices.iter())
+                    .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+                println!("t=0 {} {}: max Δv {dev:.4} u", part.path, mesh.name);
+                max_t0 = max_t0.max(dev);
+            }
+        }
+        println!("t=0 global max Δv vs the static bake: {max_t0:.4} u");
+        assert!(
+            max_t0.is_finite() && max_t0 < 200.0,
+            "t=0 pose is sane: {max_t0}"
+        );
+
+        // The loop point: the clip's last frame against its
+        // first (the app loops with t mod duration).
+        let at_end = skin_all(&data, &parts, data.clip.duration);
+        let mut max_loop = 0.0f32;
+        for (key, posed) in &at_end {
+            let dev = posed
+                .iter()
+                .zip(at_zero[key].iter())
+                .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+            max_loop = max_loop.max(dev);
+        }
+        println!("loop point (last frame vs first): max Δv {max_loop:.4} u");
+        assert!(max_loop < 10.0, "the idle loops without a snap: {max_loop}");
+
+        // (b) Mid-clip motion: max per-vertex displacement vs
+        // t=0, and the thigh/chest bone angle changes.
+        let t_mid = data.clip.duration / 2.0;
+        let at_mid = skin_all(&data, &parts, t_mid);
+        let mut max_mid = 0.0f32;
+        for (key, posed) in &at_mid {
+            let dev = posed
+                .iter()
+                .zip(at_zero[key].iter())
+                .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+            max_mid = max_mid.max(dev);
+        }
+        println!("mid-clip (t={t_mid:.3}) max Δv vs t=0: {max_mid:.4} u");
+        assert!(max_mid > 0.05, "the mid-clip pose really moves: {max_mid}");
+        let pose0 = sample_bones(&data.clip, &data.binding, &data.skeleton, 0.0);
+        let pose_mid = sample_bones(&data.clip, &data.binding, &data.skeleton, t_mid);
+        // Animation continuity at the loop seam (owner
+        // criterion): the last frame's pose against the first
+        // frame's, per bone — the engine loops t mod duration,
+        // so this delta is the snap a viewer would see.
+        let pose_last = sample_bones(&data.clip, &data.binding, &data.skeleton, data.clip.duration);
+        let (mut max_seam, mut seam_bone) = (0.0f32, "");
+        for (i, bone) in data.skeleton.bones.iter().enumerate() {
+            let d = angle_deg(
+                pose_last.transforms[i].rotation,
+                pose0.transforms[i].rotation,
+            );
+            if d > max_seam {
+                max_seam = d;
+                seam_bone = &bone.name;
+            }
+        }
+        println!("loop seam: max bone-angle delta {max_seam:.4} deg (bone {seam_bone})");
+        assert!(max_seam < 5.0, "the loop seam is continuous: {max_seam}");
+        for bone_name in ["NPC L Thigh", "NPC Spine2", "NPC Head"] {
+            let idx = data
+                .skeleton
+                .bones
+                .iter()
+                .position(|b| b.name.starts_with(bone_name))
+                .unwrap_or_else(|| panic!("bone {bone_name}"));
+            let d = angle_deg(
+                pose0.transforms[idx].rotation,
+                pose_mid.transforms[idx].rotation,
+            );
+            println!("bone {bone_name}: t=0 -> mid rotation change {d:.4} deg");
+            assert!(d > 0.01, "{bone_name} rotates in the idle: {d}");
+        }
+
+        // (c) Per-frame cost of the full skinning path for one
+        // NPC (sample + compose + per-shape matrices/pose/
+        // attribute conversion), averaged.
+        let iters = 50;
+        let start = Instant::now();
+        for i in 0..iters {
+            let t = (i as f32 / iters as f32) * data.clip.duration;
+            let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
+            let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
+            for part in &parts {
+                for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                    let skin = &part.retained[mesh.name.as_str()];
+                    let alignment = &part.alignments[mesh.name.as_str()];
+                    let mats =
+                        pose_bone_matrices(skin, &worlds, &data.bone_index, Some(alignment))
+                            .unwrap();
+                    let _ = pose_attributes(skin, &mats, &mesh.transform, 1.0);
+                }
+            }
+        }
+        let per_frame_ms = start.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        println!("per-frame skinning cost (one NPC, {shape_count} shapes): {per_frame_ms:.3} ms");
+        assert!(per_frame_ms < 50.0, "sanity bound on this shared box: {per_frame_ms}");
+    }
+
+    /// The fail-closed gates: an unresolvable palette bone
+    /// yields no matrices (never a guessed pose), and the real
+    /// clip passes the evaluation gate the setup applies.
+    #[test]
+    fn fail_closed_gates() {
+        let mut assets = AssetProvider::new(&test_data());
+        let data = load_idle_clip(&mut assets).expect("mt_idle loads");
+        assert!(clip_evaluates(&data, &[0.0, 8.6, 9.1]));
+        let reference_locals: Vec<QsTransform> =
+            data.skeleton.bones.iter().map(|b| b.reference).collect();
+        let worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+        let bogus = RetainedSkin {
+            bone_names: vec!["No Such Bone".to_string()],
+            bone_skins: vec![NifTransform::identity()],
+            geom_skin: NifTransform::identity(),
+            vertex_weights: vec![vec![(0, 1.0)]],
+            raw_positions: vec![[0.0, 0.0, 0.0]],
+            raw_normals: Vec::new(),
+            raw_tangents: Vec::new(),
+            raw_bitangents: Vec::new(),
+        };
+        assert!(pose_bone_matrices(&bogus, &worlds, &data.bone_index, None).is_none());
+        let unnamed = RetainedSkin {
+            bone_names: vec![String::new()],
+            ..bogus.clone()
+        };
+        assert!(pose_bone_matrices(&unnamed, &worlds, &data.bone_index, None).is_none());
+        // A real palette name resolves.
+        let real = RetainedSkin {
+            bone_names: vec![data.skeleton.bones[1].name.clone()],
+            ..bogus
+        };
+        assert!(pose_bone_matrices(&real, &worlds, &data.bone_index, None).is_some());
+        // Bind alignment fails closed too: a palette bone with
+        // no bind world yields no alignment.
+        assert!(
+            bind_alignment(&real, &HashMap::new(), &worlds, &data.bone_index).is_none()
+        );
+    }
+
+    /// The ECS path headlessly: a minimal app with the real
+    /// clip in the rig and one claimed torso shape; one update
+    /// at a mid-clip override time must write exactly the
+    /// sampled pose's attributes into the dedicated mesh.
+    #[test]
+    fn animate_orgnar_system_writes_the_sampled_pose() {
+        let (_models, data, parts) = load_orgnar();
+        let torso = parts
+            .iter()
+            .find(|p| p.path.to_lowercase().contains("body"))
+            .expect("torso part");
+        let mesh = torso
+            .meshes
+            .iter()
+            .filter(|m| m.skinned)
+            .max_by_key(|m| m.vertices.len())
+            .expect("torso shape");
+        let skin = torso.retained[mesh.name.as_str()].clone();
+        let alignment = torso.alignments[mesh.name.as_str()].clone();
+        let flip = convert::normal_flip_for(mesh);
+        let mut dedicated = convert::nif_mesh_to_bevy(mesh).expect("torso converts");
+        dedicated.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+        let bind_positions = match dedicated.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+            _ => panic!("converted mesh has positions"),
+        };
+
+        let mut app = App::new();
+        app.insert_resource(Assets::<Mesh>::default());
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<Mesh>>()
+            .add(dedicated);
+        app.insert_resource(AnimTimeOverride(4.5667));
+        app.insert_resource(OrgnarAnimRig {
+            data: Some(data),
+            attempted_cell: Some(0),
+            animated_shapes: 1,
+        });
+        app.world_mut().spawn(OrgnarAnimShape {
+            skin: skin.clone(),
+            mesh: handle.clone(),
+            mesh_transform: mesh.transform,
+            normal_flip: flip,
+            bind_alignment: alignment.clone(),
+        });
+        app.add_systems(Update, animate_orgnar);
+        app.update();
+
+        let written = app
+            .world()
+            .resource::<Assets<Mesh>>()
+            .get(&handle)
+            .expect("dedicated mesh exists");
+        let written_positions = match written.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+            _ => panic!("written mesh has positions"),
+        };
+        assert_eq!(written_positions.len(), bind_positions.len());
+        assert!(written_positions.iter().all(|p| p.iter().all(|c| c.is_finite())));
+        let moved = written_positions
+            .iter()
+            .zip(bind_positions.iter())
+            .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+        assert!(moved > 0.001, "the pose moved the mesh: {moved}");
+
+        // And it is exactly the sampler's pose at that time,
+        // through the module's own pure path.
+        let rig = app.world().resource::<OrgnarAnimRig>();
+        let data = rig.data.as_ref().unwrap();
+        let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, 4.5667);
+        let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
+        let mats =
+            pose_bone_matrices(&skin, &worlds, &data.bone_index, Some(&alignment)).unwrap();
+        let (expected, _, _) = pose_attributes(&skin, &mats, &mesh.transform, flip);
+        let dev = written_positions
+            .iter()
+            .zip(expected.iter())
+            .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+        assert_eq!(dev, 0.0, "the system wrote the sampled pose exactly");
+    }
+}

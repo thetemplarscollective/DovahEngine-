@@ -162,6 +162,7 @@ pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Stamina>()
+            .init_resource::<crate::anim::OrgnarAnimRig>()
             .add_systems(Startup, grab_mouse)
             .add_systems(Update, (mouse_look, keyboard_move, cursor_toggle).chain())
             // Water flow: the river's UV scroll (water.rs).
@@ -190,6 +191,16 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 Update,
                 crate::sawmill::animate_sawmill_blade.run_if(in_state(crate::AppState::InGame)),
+            )
+            // NPC animation slice (anim.rs): Orgnar's idle —
+            // setup claims his shapes once per cell, then the
+            // per-frame skinning runs (chained so a first frame
+            // never samples before the claim).
+            .add_systems(
+                Update,
+                (crate::anim::setup_orgnar_anim, crate::anim::animate_orgnar)
+                    .chain()
+                    .run_if(in_state(crate::AppState::InGame)),
             );
     }
 }

@@ -686,9 +686,21 @@ struct CachedSubmesh {
 /// nothing reads it after Finish. Non-mergeable entries stay —
 /// their handles are also held by live entities, so dropping
 /// them would free nothing.
-fn drop_merged_handles(mesh_cache: &mut HashMap<NifCacheKey, Vec<CachedSubmesh>>) {
+///
+/// Actor-part entries are exempt (their handles are in
+/// `protected`): the animation slice (`anim.rs`) reads the
+/// cache AFTER Finish to claim the animated actor's entities,
+/// and it needs the full entry list plus the live mesh assets
+/// to clone. The exemption is registered per placement in
+/// `spawn_nif` (both paths) whenever `npc_ref` is set, so it
+/// covers exactly the meshes some actor placement spawned —
+/// bounded by the cell's NPC part count.
+fn drop_merged_handles(
+    mesh_cache: &mut HashMap<NifCacheKey, Vec<CachedSubmesh>>,
+    protected: &HashSet<Handle<Mesh>>,
+) {
     for entries in mesh_cache.values_mut() {
-        entries.retain(|entry| !entry.mergeable);
+        entries.retain(|entry| !entry.mergeable || protected.contains(&entry.mesh));
     }
 }
 
@@ -1152,6 +1164,13 @@ pub enum SpawnPhase {
 #[derive(Resource)]
 pub struct SpawnProgress {
     mesh_cache: HashMap<NifCacheKey, Vec<CachedSubmesh>>,
+    /// Mesh handles spawned for actor placements (`npc_ref`
+    /// set), registered in `spawn_nif` on both paths. Finish
+    /// exempts them from the merged-handle asset removal and
+    /// the cache drop, so the animation slice can still claim
+    /// the actor's entities after the build (see
+    /// `drop_merged_handles`).
+    actor_mesh_handles: HashSet<Handle<Mesh>>,
     /// NIF paths that parsed but held no drawable geometry
     /// (v0.4.7: editor markers, particle-only NIFs). Refs
     /// using them spawn nothing — no placeholder box. The
@@ -1455,6 +1474,33 @@ enum SpawnOutcome {
 }
 
 impl SpawnProgress {
+    /// The cached sub-meshes for one NIF path, in enumeration
+    /// order: (mesh handle, bind-pose positions in Bevy coords)
+    /// per entry. Read-only; for the animation slice
+    /// (`anim.rs`), which pairs these entries with a fresh
+    /// enumeration of the same NIF to claim the one animated
+    /// actor's entities and verify the pairing against the
+    /// captured bind positions. Actor parts cache under a
+    /// `None` emittance (§135 defect 4), as here. Actor-part
+    /// entries survive Finish (the actor-owned exemption in
+    /// `drop_merged_handles`), so for actor parts this list is
+    /// the full enumeration; other NIFs may have lost their
+    /// mergeable entries at Finish.
+    pub fn cached_submeshes(
+        &self,
+        nif_path: &str,
+    ) -> Vec<(Handle<Mesh>, std::sync::Arc<Vec<[f32; 3]>>)> {
+        self.mesh_cache
+            .get(&nif_cache_key(nif_path, None))
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|e| (e.mesh.clone(), std::sync::Arc::clone(&e.positions)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn new(
         bounds: &RoomBounds,
         open_doors: HashSet<u32>,
@@ -1468,6 +1514,7 @@ impl SpawnProgress {
     ) -> Self {
         SpawnProgress {
             mesh_cache: HashMap::new(),
+            actor_mesh_handles: HashSet::new(),
             no_drawable_cache: HashSet::new(),
             material_cache: HashMap::new(),
             placeholder_mesh_cache: HashMap::new(),
@@ -2721,6 +2768,14 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     self.progress.summary.real_submeshes += 1;
                     continue;
                 }
+                // Actor placement: register the handle as
+                // actor-owned, so Finish keeps the mesh asset
+                // + cache entry for the animation slice (see
+                // drop_merged_handles). Before the spawn —
+                // Mesh3d moves the handle.
+                if npc_ref.is_some() {
+                    self.progress.actor_mesh_handles.insert(entry.mesh.clone());
+                }
                 // Mill wheel: the spin data was cached per
                 // sub-mesh; the world pivot/axle derive from
                 // this placement's transform.
@@ -3137,6 +3192,15 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             );
                             self.progress.summary.real_submeshes += 1;
                             continue;
+                        }
+                        // Actor placement: register the handle
+                        // as actor-owned, so Finish keeps the
+                        // mesh asset + cache entry for the
+                        // animation slice (see
+                        // drop_merged_handles). Before the
+                        // spawn — Mesh3d moves the handle.
+                        if npc_ref.is_some() {
+                            self.progress.actor_mesh_handles.insert(handle.clone());
                         }
                         // Bevy 0.20 has no Bundle impl for
                         // Option<T>, so panels spawn through
@@ -5300,7 +5364,10 @@ pub(crate) fn spawn_chunk(
         let merge_stats = std::mem::take(&mut progress.merge_set).flush(&mut commands, &mut meshes);
         for entries in progress.mesh_cache.values() {
             for entry in entries {
-                if entry.mergeable {
+                // Actor-owned handles are exempt: the
+                // animation slice claims those meshes after
+                // Finish (see drop_merged_handles).
+                if entry.mergeable && !progress.actor_mesh_handles.contains(&entry.mesh) {
                     meshes.remove(&entry.mesh);
                 }
             }
@@ -5308,7 +5375,9 @@ pub(crate) fn spawn_chunk(
         // P3 recommendation 1: drop the merged handles from
         // the cache too, so the source sub-mesh GPU buffers
         // release at Finish (see `drop_merged_handles`).
-        drop_merged_handles(&mut progress.mesh_cache);
+        // Actor-owned entries are exempt (same reason).
+        let actor_handles = progress.actor_mesh_handles.clone();
+        drop_merged_handles(&mut progress.mesh_cache, &actor_handles);
         // P3 recommendation 2 (part 2): the second eviction
         // pass — the boundary eviction in `begin_spawning`
         // ran BEFORE the SpawnProgress replacement, while the
@@ -6104,7 +6173,7 @@ mod tests {
             vec![cached_submesh(true), cached_submesh(false)],
         );
         cache.insert(("b.nif".to_string(), None), vec![cached_submesh(true)]);
-        drop_merged_handles(&mut cache);
+        drop_merged_handles(&mut cache, &HashSet::new());
         assert_eq!(cache[&("a.nif".to_string(), None)].len(), 1);
         assert!(!cache[&("a.nif".to_string(), None)][0].mergeable);
         assert!(

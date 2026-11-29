@@ -22,6 +22,7 @@ bevy = { version = "0.20", features = ["android-native-activity"] }
 dovah-bsa = { path = "../dovah-bsa" }
 dovah-esm = { path = "../dovah-esm" }
 dovah-nif = { path = "../dovah-nif" }
+dovah-hkx = { path = "../dovah-hkx" }
 dovah-dds = { path = "../dovah-dds" }
 dovah-pex = { path = "../dovah-pex" }
 dovah-papyrus = { path = "../dovah-papyrus" }

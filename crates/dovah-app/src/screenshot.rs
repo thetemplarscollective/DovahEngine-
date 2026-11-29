@@ -88,6 +88,17 @@ impl Plugin for ScreenshotPlugin {
             .add_systems(
                 Update,
                 crate::sawmill::animate_sawmill_blade.run_if(in_state(crate::AppState::InGame)),
+            )
+            // NPC animation slice (anim.rs): same split —
+            // PlayerPlugin carries the same lines. The
+            // screenshot path's AnimTimeOverride poses Orgnar
+            // deterministically.
+            .init_resource::<crate::anim::OrgnarAnimRig>()
+            .add_systems(
+                Update,
+                (crate::anim::setup_orgnar_anim, crate::anim::animate_orgnar)
+                    .chain()
+                    .run_if(in_state(crate::AppState::InGame)),
             );
     }
 }

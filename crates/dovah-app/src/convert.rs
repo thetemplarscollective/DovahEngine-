@@ -83,6 +83,22 @@ pub const MAX_MESH_INDICES: usize = 3_000_000;
 /// reverted — the push changed zero pixels; the function stays
 /// pub because the inversion test is a generally useful mesh
 /// diagnostic).
+/// The sign [`nif_mesh_to_bevy`] applies to a mesh's normals:
+/// −1.0 when the stored normals contradict the winding (the
+/// FaceGen head case), else +1.0. Factored out for the animation
+/// slice (`anim.rs`), which re-skins normals per frame and must
+/// apply the identical flip or the head would light inverted
+/// while it moves.
+pub(crate) fn normal_flip_for(mesh: &dovah_nif::Mesh) -> f32 {
+    if !mesh.normals.is_empty()
+        && stored_normals_are_inverted(&mesh.vertices, &mesh.indices, &mesh.normals)
+    {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 pub fn stored_normals_are_inverted(
     vertices: &[[f32; 3]],
     indices: &[u32],
@@ -528,13 +544,7 @@ pub fn nif_mesh_to_bevy(mesh: &dovah_nif::Mesh) -> Option<Mesh> {
     // winding, trust the winding and flip them. The same factor
     // feeds the tangent handedness below, so normal mapping stays
     // consistent with the flipped normals.
-    let normal_flip: f32 = if !mesh.normals.is_empty()
-        && stored_normals_are_inverted(&mesh.vertices, &mesh.indices, &mesh.normals)
-    {
-        -1.0
-    } else {
-        1.0
-    };
+    let normal_flip: f32 = normal_flip_for(mesh);
     if !mesh.normals.is_empty() {
         let normals: Vec<[f32; 3]> = mesh
             .normals

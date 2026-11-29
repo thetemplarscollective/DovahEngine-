@@ -2820,6 +2820,7 @@ dependencies = [
  "dovah-bsa",
  "dovah-dds",
  "dovah-esm",
+ "dovah-hkx",
  "dovah-nif",
  "dovah-papyrus",
  "dovah-pex",

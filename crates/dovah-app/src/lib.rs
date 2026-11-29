@@ -60,6 +60,11 @@
 //! come from the [`touch`] module.
 
 mod android;
+/// NPC animation slice (EDI): Orgnar breathing his real
+/// `mt_idle` — per-frame CPU skinning fed by the proven
+/// dovah-hkx spline decoder. One actor, one clip; the general
+/// NPC animation system is a later slice.
+mod anim;
 /// Melee combat (fists + weapons): health from the vanilla
 /// formula, hit detection, damage, death. Private — the
 /// plugin + systems are wired in `lib.rs`.
