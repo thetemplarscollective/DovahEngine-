@@ -12026,7 +12026,10 @@ att(1 m) 0.8633→0.9813, att(2 m) 0.7266→0.9252, att(5 m)
 1.32→1.079 — every value matches §140's predictions exactly
 (Jarvis recomputed). Implementer suite: dovah-app lib 558/0/1,
 no regressions; Jarvis's targeted re-run of the skyrim_* tests
-was in flight at this writing (queued behind the build lock).
+completed after this writing: 9 passed / 0 failed, including
+skyrim_falloff_is_the_isl_curve_with_a_hard_cutoff and
+skyrim_light_intensity_is_fade_times_scale — the falloff line
+is verified closed on the source/test side.
 CAVEATS on record: the WGSL body is compile-verified only on
 first render (this VM currently lacks lavapipe — wiped again;
 the CPU expression of the identical formula is unit-tested);
