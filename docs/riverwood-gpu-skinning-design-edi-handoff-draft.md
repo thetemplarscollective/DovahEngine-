@@ -138,9 +138,13 @@ entities is measured negligible (§Prototype cost).
 - POSITION (bind): `pose_attributes` evaluated at the reference pose.
 - **NORMAL (bind) must also come from bind-pose evaluation, NOT
   `RetainedSkin::raw_normals`** — prototype finding: `raw_normals` is EMPTY
-  for BSDynamicTriShape shapes (normals live in the skin partition), and an
-  empty NORMAL attribute silently truncates the whole mesh to 0 vertices in
-  Bevy. This applies to any future GPU feed, not just this prototype.
+  for BSDynamicTriShape shapes, and an empty NORMAL attribute silently
+  truncates the whole mesh to 0 vertices in Bevy. Sharper still (render
+  comparison): some shapes' skin partitions carry **no normal channel at
+  all** (Orgnar's torso), so even the bind-pose evaluation returns zero
+  normals — the feed must fall back to geometry-computed smooth normals
+  for such shapes, mirroring the engine convert pipeline. This applies to
+  any future GPU feed, not just this prototype.
 - Bone-name resolution must be **case-insensitive** (D4: four families are
   blocked on casing alone, e.g. palette `"HEAD"` vs skeleton `"Head"`).
   Fail-closed otherwise, per §149's gates.
@@ -179,14 +183,54 @@ Shapes: `MaleUnderwearBody:0` (malebody_1.nif, 1,385 verts, palette 24) and
   cost, and both paths pay it. Against D1: the GPU path deletes D + E +
   writeback (≈ 11.1 of 14.35 ms) and keeps A + B (≈ 2.9 ms, → ~0.5 ms class
   with D1 lever 2). Per-NPC CPU ≈ **4–5× lower before sampler caching**.
-- **Screenshot comparison — PENDING (environment).** The VM was replaced and
-  lavapipe (mesa-vulkan-drivers) was wiped; Jarvis is reinstalling. A
-  pre-restart CPU-mode capture did display both posed shapes on screen, but
-  the files were in /tmp and are lost. The gpu-vs-cpu changed-pixel diff at
-  t = 0 / mid-clip will be run and this section updated when the GPU stack is
-  confirmed back. **The render-parity claim (incl. the normals question in
-  §Risks) is UNPROVEN until then**; the numeric check above is the current
-  evidence.
+- **Screenshot comparison — RUN (2026-11-29, lavapipe restored).** Four
+  captures, prototype camera, 1280×720: GPU and CPU modes at t = 0 and
+  t = 4.5667 s (`screenshots/edi-{gpu,cpu}-t0.png`,
+  `edi-{gpu,cpu}-t4567.png`; analysis `screenshots/edi_diff.py`, heatmap
+  `edi-diff-t0-heat.png`). Two prototype defects had to be fixed first —
+  both in the scratch prototype only, neither in engine code:
+  (i) the torso's skin data carries **no normals at all** (its skin
+  partition has no normal channel), so a fresh mesh built from the pose
+  evaluation's empty normal array was truncated by Bevy to **zero
+  vertices in both modes**; the fix sources bind normals for such shapes
+  from geometry-computed smooth normals, exactly what the engine's
+  convert pipeline leaves in the mesh. (ii) The CPU side's first fallback
+  recomputed those normals from the *posed* geometry, which flips them
+  inward at joint creases and blacked out whole patches (CPU near-black
+  pixels 6,413 vs 589 after correction; silhouette IoU 0.75) — the engine
+  does no such thing: `write_pose` skips the empty writeback and the mesh
+  keeps its **bind-pose normals, unrotated**. The fallback now mirrors
+  that. **The first comparison run is superseded and must not be cited.**
+  Results of the corrected run:
+  - **Q1 — the GPU path renders Orgnar, correctly placed: PARITY.**
+    Subject bounding boxes agree (GPU x 520–755, CPU x 525–754; y 18–673
+    identical), subject areas within 4 % (59,763 vs 62,237 px at t = 0),
+    both shapes present, pose identical to the eye.
+  - **Q2 — pixel parity: DIVERGENT-WITH-CAUSE.** Silhouette IoU **0.900**
+    at both times. Changed pixels (>2 LSB, any channel): 51,362 at t = 0,
+    48,963 at mid — ~80 % interior, ~17 % silhouette edge band, ~2 %
+    outside. Interior mean |Δluminance| 6.25 LSB (t = 0) / 5.95 (mid),
+    p50 ≈ 4–5, p90 ≈ 15. No geometric divergence (positions are the
+    numerically proven ones); the difference is shading, concentrated at
+    grazing/turning surface regions per the heatmap. Causes under Q4.
+  - **Q3 — the GPU path animates: PARITY.** t = 0 → mid changed pixels
+    (>2 LSB): GPU **61,458**, CPU **58,983** — same character (~75 %
+    interior-confined, ~6–7 % silhouette-fringe/outside in both), the GPU
+    figure slightly larger because its normals move with the pose (Q4).
+  - **Q4 — the normals question: DIVERGENT-WITH-CAUSE, small where the
+    test is clean.** On the hair (stored normals on both sides — the pure
+    matrix-blend vs renormalized-rotation comparison): top-band interior
+    mean |Δluminance| **3.25 LSB (t = 0) / 2.99 (mid)**, only 8.6 % /
+    7.4 % of pixels >8 LSB. On the torso band the divergence is larger
+    (7.27 / 6.95 LSB mean; 31 % / 28 % >8 LSB), but that figure is
+    **confounded by the reference itself**: for no-stored-normal shapes
+    the CPU reference renders with bind normals held static while the
+    surface rotates, whereas the GPU path's normals follow the pose —
+    the torso number measures reference-static vs GPU-posed as much as
+    method vs method, and on that axis the GPU side is the more faithful
+    of the two. Net: at idle amplitudes the skinning-method normals
+    effect is a few LSB of luminance on lit surfaces — visible to a diff,
+    not to the eye at a glance (both captures read as the same body).
 
 ## D4 — Bind-alignment validation per skeleton family
 
@@ -238,10 +282,12 @@ representative was childbody.nif); female-body validation is **not claimed**.
 
 ## Risks / limits
 
-- **Shading parity unproven** until the render diff runs: Bevy skins normals
-  with the blended joint matrix; the CPU reference renormalizes weighted
-  rotations. Silhouette parity is numerically proven; lit-surface parity is
-  not.
+- **Shading parity measured, not exact** (D3 render comparison): the
+  normals-method effect is a few LSB of luminance on stored-normal
+  geometry at idle amplitudes (top-band mean |Δlum| ≈ 3 LSB). Larger
+  poses (walk swings, creature gaits) will widen it — unmeasured. Any
+  integration acceptance should re-run the diff at a high-amplitude clip,
+  not only mt_idle.
 - **Uniform-platform fallback** (non-Vulkan): 256-joint binding window per
   skin + forced `NoAutomaticBatching`. Our targets are Vulkan/storage, but
   the Adreno path must be confirmed to take the storage branch — and any new
@@ -282,8 +328,10 @@ representative was childbody.nif); female-body validation is **not claimed**.
 
 ## What is NOT claimed
 
-- No render/visual parity claim for the GPU path yet (numeric parity only;
-  screenshot diff pending the lavapipe reinstall).
+- Render parity is claimed only at the measured scope: two shapes, one
+  clip (mt_idle), desktop lavapipe, prototype camera. Silhouette parity
+  IoU 0.900; shading diverges with identified causes (D3, Q2/Q4). No
+  claim for other clips, shapes, or any phone GPU.
 - No female-body bind validation; no validation for chicken, atronachstorm,
   skeever, cow (case-blocked), icewraith, witchlight (rig mismatch).
 - No corpus-wide 4-influence guarantee; no claim about the ~255 prop
