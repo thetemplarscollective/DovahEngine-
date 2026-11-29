@@ -13834,3 +13834,76 @@ measurement is the main-menu slice's phone open cost
 per Church's recommendations (QUIT shown → AppExit; version
 string = the engine's real version), each flagged for Dylan's
 overrule at delivery.
+
+## §179 — Dylan's decisions on Report #10 (2026-11-29 ~18:22 EST)
+
+Report #10 accepted within its independently verified scope;
+the pace and direction (build real systems as soon as evidence
+is sufficient; GPU experiments stay isolated) are to be
+maintained. His decisions, by his numbering:
+1. ANIMATION (EDI): preserve the two CPU optimizations and the
+   CPU-skinned Orgnar reference. GPU prototype = placement +
+   motion agreement, NOT shading/silhouette parity. ORDER OF
+   WORK: first determine whether the CPU REFERENCE itself
+   handles missing and static normals faithfully; then
+   establish the original Skyrim normal-transformation
+   behaviour; investigate a custom vertex-shader extension
+   ONLY if stock Bevy cannot reproduce that behaviour; any
+   new shader stays entirely outside protected builds until
+   the crash experiment is evaluated. Continue scaling
+   benchmarks and per-shape joint validation.
+2. LIGHTING (Ultron): the FAR residual investigation is
+   CLOSED as a bounded analytical-model limitation —
+   measurements preserved, no further mirror development.
+   K provisional and unchanged. NEXT LIGHTING IMPLEMENTATION:
+   a deterministic game-clock + phase-blending foundation
+   from the actual CLMT and WTHR records; verify smooth
+   night/sunrise/day/sunset transitions against original
+   Skyrim behaviour. No new lighting behaviour in v0.4.35 or
+   v0.4.36.
+3. MOVEMENT (Cortana): slice 1 accepted and preserved. Slice
+   2 continues: acceleration, slope handling, water
+   interaction. Diagonal sprint handling stays LABELLED an
+   implementation decision until original behaviour is
+   verified. The NaN/penetration regression tests are
+   preserved. No complete-collision-physics claim until the
+   original movement acceptance tests pass.
+4. GUARDS (Cortana): finish G4 (already closed §178 — his
+   message crossed Jarvis's G4 brief), then G5 and G6 as
+   separately reviewed implementations. G5 requirements:
+   validate tint ordering, race skin colours, opacity, and
+   colour-space behaviour; use original FaceGen tint outputs
+   as comparison references wherever available; preserve all
+   original normal, specular, and texture detail; do NOT call
+   guards visually complete until verified in actual rendered
+   close-ups.
+5. FIRE/MENUS/WEATHER/WORLD: implementation continues in
+   parallel; the original main-menu implementation begins
+   (Muse), and the fire-particle workstream begins once its
+   owner has capacity. Unrelated research must not delay
+   already-established implementation paths. Every system in
+   the Completion Plan stays tracked (trees, water, NPC AI,
+   physics, buildings, interactions included).
+6. BUILD INTEGRITY: v0.4.35 remains the isolated GPU test;
+   v0.4.36 remains sourced from the exact frozen manifest
+   until the GPU test establishes whether its
+   indirect-drawing configuration is acceptable; no new
+   renderer, animation, movement, or guard changes enter
+   either protected build. NEW STANDING RULE: every later
+   phone build must identify its exact changes and preserve a
+   comparable baseline test route.
+NEXT REPORT must bring actual implementation results:
+completed G4–G6 milestones, movement slice 2 progress,
+weather-clock work, menu implementation, fire-system
+implementation, and the remaining animation parity findings —
+with researched / implemented / independently verified /
+phone-tested kept separate. Goal restated: the complete,
+playable, faithful Skyrim Riverwood — keep implementing, not
+just investigating.
+SEQUENCING (Jarvis, under §165 ownership): EDI — normals
+faithfulness audit first (decision 1's order). Ultron — clock
++ phase foundation as pure data/evaluation first (no scene.rs
+wiring until G5 lands; shared-file discipline), wiring second;
+fire follows the clock in his queue. Cortana — G5, then
+movement slice 2, then G6 (one builder, serialized; Dylan may
+reorder). Muse — the main-menu slice, starting now.
