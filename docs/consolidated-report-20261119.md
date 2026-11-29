@@ -13274,3 +13274,48 @@ blocking. Plan statuses updated: System 2 data complete incl.
 sky models; System 4 slice 1 verified.
 NEXT: Cortana → G1–G3 (System 9); Church → sprint-strafe
 ruling (small).
+
+## §168 — Church RULES: sprint-strafe is 0 — Cortana's fallback is not the game's behaviour (2026-11-29)
+
+Ruling doc: docs/riverwood-sprint-strafe-church-ruling.md
+(commit 217c15e, doc only). VERDICT: SPRINT_SPEEDS.strafe must
+be 0 (NPC_Sprinting_MT's own SPED Left/Right entries), not
+Cortana's cross-record fallback of 370. Pure lateral input
+while sprinting produces no lateral velocity. Until Cortana's
+patch lands, the tree carries a LABELLED WRONG constant — this
+record is the marker.
+EVIDENCE (all measured with the project's parser; two
+disclosed untracked probes): (1) layout alibi refuted —
+NPC_Sprinting_MT 0x00034d9c has the identical SPED structure
+(44 B / 11 f32; Forward 500/500, Back 270.84/270.84 in the
+standard slots; walk column = run column); the zeros sit
+exactly in Left/Right. (2) Zero is the corpus's deliberate
+idiom: 107 MOVTs across the five masters; 41 zero all four
+L/R entries (every quadruped default, dragons, blocking
+types); state types permitting lateral movement carry their
+own numbers (Sneaking L/R run 200; Swimming duplicates
+Default). Nothing pairs a zeroed direction with a cross-record
+fallback. (3) Every sprint record in all five masters zeroes
+L/R (NPC, AIControlledNPC — SPED byte-identical, Horse —
+Back also 0, WerewolfBeast, VampireLord); the exception proves
+deliberateness: DLC2Netch_Sprinting_MT writes 700 in EVERY
+direction, and the only two SPMV race links in five masters
+are the two Netch races. No humanoid race carries SPMV.
+(4) GMST branch refuted: sprint settings are stamina-only;
+no gamesetting names a strafe/sprint-lateral speed.
+(5) Animation corroboration (humanoid scope): every humanoid
+sprint locomotion clip is forward-only; no sprint-left/right/
+back clip exists for the character set — stated with its limit
+(werewolf/vampire-lord forms have L/R sprint-named clips while
+their MOVTs also zero L/R; the records settle it, clips alone
+wouldn't).
+NOT RULED (boundary in the doc): the records fix the lateral
+CAP (0), not the engine's input-blend equation — diagonal
+sprint input's forward-projection weighting remains the open
+native-trace item; with strafe=0 Cortana's ellipse yields
+purely-forward velocity for diagonal sprint input. Rotate
+entries (sprint rotate-while-moving π/2 vs Default π) are
+slice-2 material, noted not ruled.
+PATCH (queued to Cortana after G1–G3): SPRINT_SPEEDS.strafe
+370 → 0 in player.rs + comment + any test asserting the old
+fallback; speed battery re-run.
