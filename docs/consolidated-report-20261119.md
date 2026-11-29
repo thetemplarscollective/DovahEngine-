@@ -12235,3 +12235,77 @@ mean) the audit must reconstruct. Dylan's catch STANDS. K =
 24,750 and the §142 range are SUPERSEDED as "provisional,
 derivation disputed" pending the joint audit + the controlled
 comparison; no code changes under the audit.
+
+## §147 — K re-audit MERGED VERDICT: 0.33 unreconstructable; shipped Law B mean is 47/120; K candidates 24,750 / 29,375, both provisional (2026-11-29)
+
+Both halves landed (docs/riverwood-k-audit-ultron-handoff-
+draft.md; docs/riverwood-k-audit-church-handoff-draft.md) and
+CONVERGE; Jarvis independently re-read the shipped code and
+re-ran the integral. SHIPPED COMPOSITION (1a4dc22^, wesl
+getDistanceAttenuation, verified by all three readers): att =
+range/(3·max(d, 0.001)) × w, where w = (1 − x²)² with
+x = saturate((d − 0.75R)/(0.25R)) — the window acts ONLY over
+the last quarter of the radius; NO clamp on att anywhere
+(function or caller); att crosses 1.0 at d = R/3 and reaches
+≈2,438 at the 1 mm floor (R = 7.314). EXACT spherical-volume
+mean of the shipped composition = 47/120 ≈ 0.3917 (analytic
+9/32 + 53/480; cross-checked by Ultron's Gauss–Legendre,
+Church's quadrature ~1e-13, and Jarvis's mpmath quadrature —
+0.39166666…). Mean-matched K = 30,000 × (47/120)/0.40 =
+29,375 exactly.
+THE 0.33: UNRECONSTRUCTABLE. Sole source is the Nov-19 A/B
+sketch's bare "Volume-mean: Law B ≈0.33" — no integral, sample
+set, code, or domain was ever recorded; pre-baseline history is
+squashed. Its sibling figure in the same sketch (Law A 0.25) IS
+the linear ramp's exact volume mean, so the sketch's stated
+method was the volume mean — under which the shipped Law B
+gives 0.3917, not 0.33; every checkable point value in the
+sketch (37,000/21,900 @2 m; 14,800/9,700 @5 m; ≈1,600 @7 m)
+re-verifies exactly against the shipped function, and no
+standard weighting or coarse quadrature (8 candidates
+tabulated by Church) reproduces 0.33. Ultron WITHDRAWS §142's
+validation argument ("reproducing 0.25 validates 0.33") and
+the "over the inn" domain gloss his handoff added. Further
+lineage finding: 30,000 itself was fit via light_level_probe's
+481-position scene-sample mean under the inverse-square-era law
+— the lineage mixes three different "means."
+CORRECTIONS ENTERED: (a) §146's preliminary span
+"12,500–36,111" is RETRACTED — both endpoints priced
+compositions that never shipped (full-range window; clamped
+body). The defensible candidate pair is 24,750 (implemented;
+sketch-derived) vs 29,375 (exact-volume-mean matched) — both
+PROVISIONAL. (b) Report #7 erratum: "Law B ≈8.5× the correct
+value at 0.3 m" reads 8.47× vs the linear ramp but 8.14× vs
+the final (1−x²) law — the Embry premise (~8× near-field
+over-delivery) is unaffected. (c) The Nov-19 "Law B WINS" A/B
+was NOT mean-matched (true means 0.3917 vs 0.25 — Law B
+carried 1.57× the light at equal K); that caveat travels with
+it henceforth. (d) §140's ratio predictions stand (pure-body,
+window inactive at the probe distances). (e) §142's curve
+implementation, its test expectations, and the 0.40 mean
+STAND; what falls is only the scale derivation.
+SETTLING INSTRUMENT (Church's design, adopted): a desktop
+K-sweep (≈12,500–39,500) of inn renders from the established
+cameras vs original-Skyrim reference imagery; three
+pre-registered anchors (surfaces ~0.3–1 m, ~2 m, ~5 m from the
+hearth light, unclipped, point-light-dominated), each yielding
+a crossing K*; K is CONFIRMED only if a single K fits all
+three within a pre-set tolerance (agreement across distances
+settles scale AND re-tests the curve; drift indicts
+curve/ambient accounting, not K). Reference constraint, stated
+plainly: the in-hand reference (Dylan's 2026-11-19 goal shot)
+has unrecorded capture settings, capping the comparison to a
+tolerance band; fresh captures from Dylan's own Skyrim copy
+with recorded settings would strengthen it (whether he still
+has a Skyrim platform is unrecorded — his call, not assumed).
+F14 is demoted to a one-sided phone gate (a K that clips the
+horns at their measured distance is refuted; it sets no K).
+Church's caveat stands on the whole mean-matching approach: it
+is nearly blind to the near-field defect being fixed — which
+is why the anchor comparison, not any mean, settles K.
+NO CODE CHANGED under the audit. Pending hygiene: scene.rs's
+K comment still recites the 0.33 derivation — Ultron's handoff
+§5 proposes corrected provisional wording; apply comment-only
+AFTER EDI's integration slice lands (tree contention), value
+unchanged at 24,750 meanwhile. Next falloff step: run the
+K-sweep comparison on desktop once the tree is free.
