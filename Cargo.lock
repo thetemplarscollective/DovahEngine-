@@ -2860,6 +2860,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dovah-hkx"
+version = "0.1.0"
+dependencies = [
+ "dovah-bsa",
+ "dovah-nif",
+]
+
+[[package]]
 name = "dovah-nif"
 version = "0.1.0"
 dependencies = [

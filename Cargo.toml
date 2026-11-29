@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/dovah-bsa", "crates/dovah-esm", "crates/dovah-nif", "crates/dovah-dds", "crates/dovah-pex", "crates/dovah-papyrus", "crates/dovah-strings", "crates/dovah-app", "crates/ruffle-harness"]
+members = ["crates/dovah-bsa", "crates/dovah-esm", "crates/dovah-nif", "crates/dovah-dds", "crates/dovah-pex", "crates/dovah-papyrus", "crates/dovah-strings", "crates/dovah-hkx", "crates/dovah-app", "crates/ruffle-harness"]
 # The vendored Ruffle tree is its OWN workspace (its crates inherit
 # edition/version from vendor/ruffle/Cargo.toml). Without this exclude,
 # cargo claims the vendored crates for THIS workspace, whose root defines

@@ -1,0 +1,12 @@
+[package]
+name = "dovah-hkx"
+version = "0.1.0"
+edition = "2021"
+description = "Clean-room reader for Havok binary tagfiles (hk_2010.2.0-r1) — skeleton, animation binding and spline-compressed clip sampling for Dovahengine"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+
+[dev-dependencies]
+dovah-bsa = { path = "../dovah-bsa" }
+dovah-nif = { path = "../dovah-nif" }
