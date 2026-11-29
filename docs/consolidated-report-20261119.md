@@ -12309,3 +12309,64 @@ K comment still recites the 0.33 derivation — Ultron's handoff
 AFTER EDI's integration slice lands (tree contention), value
 unchanged at 24,750 meanwhile. Next falloff step: run the
 K-sweep comparison on desktop once the tree is free.
+
+## §148 — Exterior-lighting data-resolution foundation SPECIFIED; three premises corrected by measurement (Church; Jarvis spot-verified) (2026-11-29)
+
+Handoff: docs/riverwood-exterior-lighting-foundation-church-
+handoff-draft.md (27,243 B; Jarvis verified existence + the
+gap claims: XCLR/CLMT/WLST/RPLD have ZERO reads in either
+crate; weather.rs region_weather/parse_dalc exist as claimed).
+All claims measured against the real Skyrim.esm via two probes
+through the project's own parser (untracked examples, isolated
+target dir; no engine code changed, nothing committed, nothing
+enters any build — per Dylan's decision 5).
+THE MEASURED CHAIN — three premises in Jarvis's own brief were
+WRONG and are corrected on the data: (1) WRLD Tamriel 0x3c has
+NO LTMP field (full census); its lighting hop is CNAM →
+SkyrimClimate 0x812, whose WLST is exactly one entry —
+SkyrimCloudy 0x12f89 at 100% (the climate fallback). (2)
+Exterior CELL LTMP is present but NULL (0x00000000) on every
+Riverwood-block cell, and there is no XCLL outdoors — the LGTM
+path is interior-only data. (3) Region assignment is CELL XCLR
++ REGN RPLD geometry, NOT the WRLD: every block cell names
+WeatherPineForest 0x2a72d in XCLR (8,441 cells carry XCLR
+ESM-wide; 1,042 name PineForest; the inn has none); PineForest's
+RPLD area 2 contains the Riverwood centre (18432, −47104) by
+point-in-polygon in WORLD units (area 1 does not; cell-unit
+readings refuted). The WRLD's 8,455 RNAM fields are measured
+NOT region data (0 resolve to REGN) — flagged so nobody looks
+there again.
+WEATHER PAYLOAD: all 7 RDWT weathers share one shape — NAM0
+272 B = 17 types × 4 phase slots (SkyrimClear Ambient day
+(180,192,197), Sunlight day (163,150,135)); FNAM fog (Clear:
+1200/80000 day, 1200/40000 night, pow 0.40, max 0.85); DALC ×4
+phases (same 32 B layout parse_dalc already reads); IMSP ×4
+IMGS form IDs per weather (association by form reference, not
+name). RDWT chances sum to exactly 100; region_weather returns
+SkyrimClear. XEMI CROSS-CHECK PASSES: type-9 day (160,167,169)
+→ linear (0.352, 0.386, 0.397) vs the shipped (0.351, 0.386,
+0.397) — ±0.001 rounding consistency between the interior and
+exterior chains.
+TIME OF DAY (measured): CLMT TNAM [33, 60, 96, 123, 50, 195] →
+sunrise 05:30–10:00, sunset 16:00–20:30 (×10-min decode);
+byte 4 = volatility 50 (labelled inference), byte 5 = 195
+carried raw, undecoded. GMST sun set measured (fSunXExtreme
+400, fSunYExtreme 40, fSunZExtreme −150, fSunDirXExtreme 200,
+fSunAlphaTransTime 0.5, fSunMinimumGlareScale 0.25). TIMESCALE
+IS ABSENT from Skyrim.esm (full GMST census — measured
+negative); the spec forbids sourcing it from the ESM.
+CONTRACT: an ExteriorLightingSnapshot (pure data; phase slots
+carried, not evaluated; full weighted weather lists exposed;
+NO invented values — there is no ambient-brightness scalar in
+the data); parsers in dovah-esm beside weather.rs; resolver in
+cell.rs beside resolve_cell_lighting; proof tests T1–T8
+specified against the measured values. Engine-side unknowns
+labelled inference/open in §6 of the handoff (weather
+roll/persistence, XCLR-vs-RPLD arbitration order, phase
+interpolation, sun-path function, WTHR DATA semantics,
+RPLI/RDAT/TNAM-byte-5 decodes).
+SEQUENCING: implementation of the dovah-esm parse layer is
+queued behind EDI's integration slice and the K-sweep
+comparison (tree contention + review order); the renderer
+consumes the snapshot only under Ultron's later scoped slices.
+Nothing here touches the diagnostic or acceptance builds.
