@@ -1894,6 +1894,7 @@ mod tests {
             skipped_effects: 0,
             // Round 3: per-cell lighting (None = no XCLL/LTMP).
             lighting: None,
+            exterior_lighting: None,
         }
     }
 

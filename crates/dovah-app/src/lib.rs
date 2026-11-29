@@ -3457,6 +3457,7 @@ mod tests {
             skipped_effects: 0,
             // Round 3: per-cell lighting (None = no XCLL/LTMP).
             lighting: None,
+            exterior_lighting: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
@@ -3654,6 +3655,7 @@ mod tests {
             skipped_other_types: 0,
             skipped_effects: 0,
             lighting: None,
+            exterior_lighting: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
@@ -3794,6 +3796,7 @@ mod tests {
             skipped_other_types: 0,
             skipped_effects: 0,
             lighting: None,
+            exterior_lighting: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),

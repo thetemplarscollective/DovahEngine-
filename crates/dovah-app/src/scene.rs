@@ -1250,6 +1250,15 @@ pub struct SpawnProgress {
     /// `begin_spawning` after construction, like
     /// `sun_shadows`.
     mobile_sun_shadows: bool,
+    /// Exterior lighting consumption, slice 1 (§171): the
+    /// sun colour resolved from the active weather's NAM0
+    /// Sunlight DAY slot, as a Bevy colour. `None` = an
+    /// interior scene, or an exterior whose weather chain
+    /// did not resolve — `spawn_sky_and_sun` then keeps the
+    /// hardcoded warm white it has always used. Set by
+    /// `begin_spawning` after construction, like
+    /// `sun_shadows`.
+    exterior_sun_color: Option<Color>,
     /// Spawn only this point light (`OnlyLight` resource;
     /// `None` = all lights). Set only with `--only-light`, a
     /// desktop-proof diagnostic — see `OnlyLight`.
@@ -1537,6 +1546,7 @@ impl SpawnProgress {
             shadows_enabled,
             sun_shadows: false,
             mobile_sun_shadows: false,
+            exterior_sun_color: None,
             only_light,
             shadow_bias,
             doll_intensity,
@@ -4523,10 +4533,39 @@ pub fn begin_spawning(
     // flips them both).
     if exterior {
         ambient.brightness = EXTERIOR_AMBIENT_BRIGHTNESS;
-        // M1: sky-blue fill, not white (see
-        // EXTERIOR_AMBIENT_COLOR) — the white ambient was half
-        // the exterior grey wash.
-        ambient.color = EXTERIOR_AMBIENT_COLOR;
+        // Consumption slice 1 (§171): the fill colour is the
+        // active weather's NAM0 Ambient colour at the DAY
+        // slot (the app has no game clock — see
+        // `cell::EXTERIOR_PHASE_DAY`) when the load resolved
+        // one. The M1 sky-blue constant (see
+        // EXTERIOR_AMBIENT_COLOR) stands when it did not.
+        // Brightness is EXTERIOR_AMBIENT_BRIGHTNESS either
+        // way — colours only, no level change.
+        ambient.color = match cell.exterior_lighting {
+            Some(l) => Color::srgb(
+                l.ambient_color[0] as f32 / 255.0,
+                l.ambient_color[1] as f32 / 255.0,
+                l.ambient_color[2] as f32 / 255.0,
+            ),
+            None => EXTERIOR_AMBIENT_COLOR,
+        };
+        if let Some(l) = cell.exterior_lighting {
+            crate::startup_log::log(&format!(
+                "light: exterior weather 0x{:08x} region {} phase DAY slot {} — sun rgb({},{},{}) ambient rgb({},{},{})",
+                l.weather,
+                match l.region {
+                    Some(r) => format!("0x{r:08x}"),
+                    None => "climate-fallback".to_string(),
+                },
+                l.phase_slot,
+                l.sun_color[0],
+                l.sun_color[1],
+                l.sun_color[2],
+                l.ambient_color[0],
+                l.ambient_color[1],
+                l.ambient_color[2],
+            ));
+        }
         clear_color.0 = Color::srgb(0.55, 0.74, 0.92);
     } else {
         // Rendering round 3: Skyrim's own cell lighting
@@ -4700,6 +4739,16 @@ pub fn begin_spawning(
         .unwrap_or((false, false));
     progress.sun_shadows = sun_on;
     progress.mobile_sun_shadows = sun_mobile;
+    // Consumption slice 1 (§171): the weather sun colour
+    // rides the progress into `spawn_sky_and_sun`, like the
+    // shadow flags above — no new system parameter.
+    progress.exterior_sun_color = cell.exterior_lighting.map(|l| {
+        Color::srgb(
+            l.sun_color[0] as f32 / 255.0,
+            l.sun_color[1] as f32 / 255.0,
+            l.sun_color[2] as f32 / 255.0,
+        )
+    });
     // D2: select the scene's single shadow-casting light
     // (largest-radius shadow-flagged point light) before
     // spawning starts, so the choice is order-independent.
@@ -5218,11 +5267,13 @@ pub(crate) fn spawn_chunk(
                 // third cannot also reach through it (E0503).
                 let sun_shadows = builder.progress.sun_shadows;
                 let mobile_sun_shadows = builder.progress.mobile_sun_shadows;
+                let sun_color = builder.progress.exterior_sun_color;
                 spawn_sky_and_sun(
                     &mut builder,
                     &bounds,
                     sun_shadows,
                     mobile_sun_shadows,
+                    sun_color,
                 );
                 crate::startup_log::log("sky done");
             }
@@ -5805,12 +5856,21 @@ fn spawn_water(builder: &mut Builder<'_, '_, '_>, cell: &CellData) {
 /// `--mobile-sun-shadows`) flips them on with the MOBILE
 /// cascade config instead: 2 cascades, 1024 maps. Fast — one
 /// frame.
+///
+/// `sun_color` (consumption slice 1, §171) is the active
+/// weather's NAM0 Sunlight DAY colour when the load resolved
+/// one; `None` keeps the hardcoded warm white (#fff5e0) the
+/// sun has always used. The illuminance is SUN_ILLUMINANCE
+/// either way — the weather supplies the colour, never the
+/// level.
 fn spawn_sky_and_sun(
     builder: &mut Builder<'_, '_, '_>,
     bounds: &RoomBounds,
     sun_shadows: bool,
     mobile_sun_shadows: bool,
+    sun_color: Option<Color>,
 ) {
+    let sun_color = sun_color.unwrap_or(Color::srgb(1.0, 0.96, 0.88));
     let dome = sky_dome_mesh();
     // Step 0 M-6: the sky dome's vertex+index bytes.
     builder.progress.m6_mesh_cum_bytes += mesh_bytes(&dome);
@@ -5848,7 +5908,7 @@ fn spawn_sky_and_sun(
         .spawn((
             DirectionalLight {
                 illuminance: SUN_ILLUMINANCE,
-                color: Color::srgb(1.0, 0.96, 0.88),
+                color: sun_color,
                 shadow_maps_enabled: sun_shadows,
                 ..Default::default()
             },
@@ -5875,10 +5935,16 @@ fn spawn_sky_and_sun(
             .commands
             .insert_resource(bevy::light::DirectionalLightShadowMap { size: 1024 });
     }
-    // M1 light logging (defect 13): the sun, one line.
+    // M1 light logging (defect 13): the sun, one line. The
+    // colour printed is the APPLIED colour (§171: the
+    // weather colour when one resolved, else #fff5e0).
+    let sc = sun_color.to_srgba();
     crate::startup_log::log(&format!(
-        "light: sun illuminance {:.0} lux color #fff5e0 shadows {}{}",
+        "light: sun illuminance {:.0} lux color #{:02x}{:02x}{:02x} shadows {}{}",
         SUN_ILLUMINANCE,
+        (sc.red * 255.0).round() as u8,
+        (sc.green * 255.0).round() as u8,
+        (sc.blue * 255.0).round() as u8,
         sun_shadows,
         if mobile_sun_shadows {
             " (mobile 2x1024)"
@@ -7445,6 +7511,7 @@ mod tests {
                 skipped_other_types: 0,
                 skipped_effects: 0,
                 lighting: None,
+                exterior_lighting: None,
             }
         }
 

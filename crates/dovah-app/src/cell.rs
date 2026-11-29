@@ -373,6 +373,103 @@ pub fn resolve_cell_lighting(
     }
 }
 
+/// The NAM0 phase slot exterior consumption evaluates: DAY,
+/// slot index 1 of [sunrise, day, sunset, night]. LABELLED,
+/// not derived: the app has no game clock, so no other slot
+/// can be chosen honestly yet. The CLMT sunrise/sunset
+/// windows stay carried in the snapshot, unevaluated, for
+/// the slice that adds a clock (consumption slice 2).
+pub const EXTERIOR_PHASE_DAY: usize = 1;
+
+/// Exterior lighting consumption, slice 1 (§171): the two
+/// colours an exterior scene takes from its active weather —
+/// the NAM0 Sunlight and Ambient colours at the DAY slot
+/// ([`EXTERIOR_PHASE_DAY`]), as authored 8-bit sRGB. The
+/// renderer turns them into Bevy colours per the LGTM idiom
+/// (`Color::srgb` of bytes/255, see `begin_spawning`). No
+/// brightness travels with them: the sun's illuminance and
+/// the ambient brightness stay the renderer's constants —
+/// colours only, by the slice's design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExteriorCellLighting {
+    /// The active WTHR form ID, exactly as the weather list
+    /// names it.
+    pub weather: u32,
+    /// The region whose list supplied the weather, when the
+    /// centre point fell inside one; `None` = the climate
+    /// fallback list supplied it.
+    pub region: Option<u32>,
+    /// The NAM0 phase slot the colours were read at —
+    /// always [`EXTERIOR_PHASE_DAY`] in this slice.
+    pub phase_slot: usize,
+    /// NAM0 Sunlight, DAY slot: the directional sun colour.
+    pub sun_color: [u8; 3],
+    /// NAM0 Ambient, DAY slot: the ambient fill colour.
+    pub ambient_color: [u8; 3],
+}
+
+/// The winner of a weather list under the shipped rule
+/// (mirrors `dovah_esm::weather::region_weather`, which
+/// reads raw RDWT bytes; the snapshot carries the same
+/// entries as triples): the best chance, the first of them
+/// on a tie, skipping entries that name no weather (ID 0).
+fn pick_weather(list: &[(u32, u32, u32)]) -> Option<u32> {
+    let mut best: Option<(u32, u32)> = None;
+    for &(weather, chance, _) in list {
+        if weather != 0 && best.is_none_or(|(_, best_chance)| chance > best_chance) {
+            best = Some((weather, chance));
+        }
+    }
+    best.map(|(weather, _)| weather)
+}
+
+/// Resolve an exterior cell's weather-driven lighting
+/// (consumption slice 1, §171): the §148 snapshot chain
+/// (WRLD CNAM → CLMT; CELL XCLR → REGN RDWT; every listed
+/// variant's full payload) via
+/// `dovah_esm::exterior::resolve_exterior_lighting`, then
+/// the active weather for the cell's own ground: the list of
+/// the region containing the cell's world centre (the
+/// centre of its XCLC grid square), picked by
+/// [`pick_weather`]; the climate's fallback list when no
+/// weather region contains the point or its list names no
+/// weather. Returns `None` when the snapshot chain breaks
+/// or no list yields a weather — the renderer then keeps
+/// its pre-slice constants, exactly as before.
+pub fn resolve_cell_exterior_lighting(
+    plugin: &Plugin,
+    worldspace: &Record,
+    cell: &Record,
+) -> Option<ExteriorCellLighting> {
+    let snapshot =
+        dovah_esm::exterior::resolve_exterior_lighting(plugin, worldspace, cell)?;
+    let (gx, gy) = cell.field(b"XCLC").and_then(|f| parse_xclc(&f.data))?;
+    let centre = (
+        (gx as f32 + 0.5) * CELL_SPAN,
+        (gy as f32 + 0.5) * CELL_SPAN,
+    );
+    let region = snapshot.region_at(centre);
+    let region_list = region.and_then(|id| {
+        snapshot
+            .region_weather
+            .iter()
+            .find(|rw| rw.region == id)
+            .map(|rw| &rw.weathers)
+    });
+    let weather = region_list
+        .and_then(|list| pick_weather(list))
+        .or_else(|| pick_weather(&snapshot.climate_fallback))?;
+    let payload = snapshot.weather_payload(weather)?;
+    let colours = payload.colours;
+    Some(ExteriorCellLighting {
+        weather,
+        region,
+        phase_slot: EXTERIOR_PHASE_DAY,
+        sun_color: colours.sunlight()[EXTERIOR_PHASE_DAY],
+        ambient_color: colours.ambient()[EXTERIOR_PHASE_DAY],
+    })
+}
+
 /// Direction the LGTM directional light SHINES (unit vector,
 /// Skyrim space, pointing along the light's travel — from the
 /// sky toward the scene). The caller converts with
@@ -566,10 +663,16 @@ pub struct CellData {
     /// Not solid geometry; their OBND is the effect's volume.
     pub skipped_effects: usize,
     /// Resolved per-cell lighting (XCLL + LGTM, rendering
-    /// round 3). `None` for exterior blocks (the WRLD
-    /// template + weather drive those — future work) and for
-    /// cells with neither LTMP nor XCLL.
+    /// round 3). `None` for exterior blocks (their
+    /// weather-driven colours live in `exterior_lighting`)
+    /// and for cells with neither LTMP nor XCLL.
     pub lighting: Option<CellLighting>,
+    /// Resolved exterior lighting (consumption slice 1,
+    /// §171): the centre cell's active-weather sun + ambient
+    /// colours at the DAY slot. `None` for interiors and for
+    /// exterior blocks whose weather chain did not resolve —
+    /// the renderer keeps its M1 constants in that case.
+    pub exterior_lighting: Option<ExteriorCellLighting>,
 }
 
 impl CellData {
@@ -1260,6 +1363,7 @@ fn empty_cell_data(
         skipped_other_types: 0,
         skipped_effects: 0,
         lighting: None,
+        exterior_lighting: None,
     }
 }
 
@@ -1369,6 +1473,17 @@ pub fn load_exterior(
         })
         .collect();
     append_objects(&in_block, plugin, &indexes.npc, &mut data);
+    // Exterior lighting consumption, slice 1 (§171): the
+    // centre cell's weather-driven sun + ambient colours,
+    // resolved through the §148 snapshot chain. `None` when
+    // the chain breaks — the renderer then keeps its M1
+    // constants, exactly as before this slice.
+    if let (Some(wrld), Some(centre_cell)) =
+        (plugin.find(TAMRIEL_WRLD), plugin.find(center_cell_id))
+    {
+        data.exterior_lighting =
+            resolve_cell_exterior_lighting(plugin, wrld, centre_cell);
+    }
     build_doors(&mut data, &indexes.cells, plugin);
     Some(data)
 }
@@ -1720,6 +1835,45 @@ mod tests {
         assert!(d[0].abs() < 1e-6, "d was {d:?}");
         assert!(d[1].abs() < 1e-6, "d was {d:?}");
         assert!((d[2] + 1.0).abs() < 1e-6, "d was {d:?}");
+    }
+
+    /// Consumption slice 1 (§171) against the real
+    /// Skyrim.esm: the Riverwood centre cell (grid (5,-11),
+    /// the block `load_exterior` builds) resolves through
+    /// the §148 chain to SkyrimClear — WeatherPineForest's
+    /// list contains its centre point, and the Clear/Cloudy
+    /// tie at chance 35 breaks to the first entry (Clear)
+    /// under the shipped rule. The colours are SkyrimClear's
+    /// NAM0 DAY slot, probe-measured in §148: Sunlight
+    /// (163,150,135), Ambient (180,192,197). The climate
+    /// fallback (SkyrimCloudy) must NOT win — the region
+    /// contains the point.
+    #[test]
+    fn exterior_lighting_resolves_riverwood_day_colours() {
+        let esm = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-data/Skyrim.esm");
+        let bytes = std::fs::read(&esm).expect("test-data/Skyrim.esm");
+        let plugin = dovah_esm::Plugin::from_bytes(&bytes).expect("parse Skyrim.esm");
+        let indexes = PluginIndexes::build(&plugin);
+        let centre_id = indexes
+            .tamriel
+            .as_ref()
+            .and_then(|t| t.get((5, -11)))
+            .expect("Riverwood centre cell");
+        let cell = plugin.find(centre_id).expect("centre cell record");
+        let wrld = plugin.find(TAMRIEL_WRLD).expect("Tamriel WRLD");
+        let l = resolve_cell_exterior_lighting(&plugin, wrld, cell)
+            .expect("Riverwood exterior lighting resolves");
+        assert_eq!(l.weather, 0x0000081a, "active weather is SkyrimClear");
+        assert_eq!(l.region, Some(0x0002a72d), "via WeatherPineForest");
+        assert_eq!(l.phase_slot, EXTERIOR_PHASE_DAY, "slot is DAY (index 1)");
+        assert_eq!(l.sun_color, [163, 150, 135], "NAM0 Sunlight DAY");
+        assert_eq!(l.ambient_color, [180, 192, 197], "NAM0 Ambient DAY");
+        // The load path carries the same resolution into the
+        // scene data (centre-cell snapshot, not per-cell).
+        let data = load_exterior(&plugin, &indexes, (5, -11), None)
+            .expect("Riverwood block loads");
+        assert_eq!(data.exterior_lighting, Some(l));
     }
 
     #[test]
