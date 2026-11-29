@@ -11997,3 +11997,41 @@ placed-chain DOFT 0x000d33c6 (Whiterun kit) vs entry DOFT
 0x000267ef (Imperial kit) turns on the ACBS template-flags
 word (offset 18, measured 0x0FDB); Imperial behaviour does not
 change until that semantics is pinned from a primary reference.
+
+## §142 — Falloff implementation landed (Ultron 1a4dc22; Jarvis-reviewed) (2026-11-29)
+
+One commit (1a4dc22, atop §139's 3c74077): the determined curve
+Fade × max(0, 1 − (d/Radius)²) now runs in BOTH places that
+describe attenuation — vendor pbr_lighting.wesl (Law B body +
+(1−x²)² tail window replaced; `return saturate(1.0 - x * x);`
+at :155; everything else in the file byte-identical in effect)
+and the CPU mirror (scene.rs:3967 skyrim_falloff = fade ×
+(1.0 − x·x).max(0.0)). The false comments that caused the §139
+contradiction are rewritten to state the implemented law + its
+sources in both files. The LIN form was written first and
+swapped pre-commit on the §140 Desmos redirect — no LIN commit
+exists in history. item_model.rs changed COMMENT-ONLY (5 spots
+stated the old formula; Jarvis verified zero non-comment diff
+lines — the preview rig self-normalizes through the mirror, so
+its behaviour is unchanged). K RE-DERIVED: SKYRIM_LIGHT_LUX_
+SCALE = 24,750 (scene.rs:3958) by mean-contribution matching
+against the shipped Law B build — 30,000 × 0.33 (Law B volume
+mean from the Nov-19 A/B sketch) / 0.40 (the (1−x²) curve's
+exact spherical volume mean, ∫₀¹(1−x²)3x²dx = 0.4 — Jarvis
+checked the arithmetic); stated range 18,750–~39,500, refinement
+via the inn histogram A/B + the phone F14 horn check. Changed
+test expectations (complete list, all dictated by the formula):
+att(1 m) 0.8633→0.9813, att(2 m) 0.7266→0.9252, att(5 m)
+0.3164→0.5327, 1 m/5 m ratio 2.73→1.84, 0.3 m/2 m discriminator
+1.32→1.079 — every value matches §140's predictions exactly
+(Jarvis recomputed). Implementer suite: dovah-app lib 558/0/1,
+no regressions; Jarvis's targeted re-run of the skyrim_* tests
+was in flight at this writing (queued behind the build lock).
+CAVEATS on record: the WGSL body is compile-verified only on
+first render (this VM currently lacks lavapipe — wiped again;
+the CPU expression of the identical formula is unit-tested);
+comment-drift residue left untouched per scope (cell.rs fade
+doc, doll/fill-light comments, light_level_probe's (1−x) field)
+— a documentation cleanup item, not a behaviour gap. The change
+is in the TREE for a post-acceptance build; the §138.3
+acceptance scope does NOT include it; no APK.
