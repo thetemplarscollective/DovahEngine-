@@ -16,6 +16,7 @@
 //! semantics are a later milestone.
 
 pub mod dialogue;
+pub mod exterior;
 pub mod map;
 pub mod quest;
 pub mod skills;
