@@ -195,6 +195,31 @@ impl AssetProvider {
     pub fn indexed_files(&self) -> usize {
         self.index.len()
     }
+
+    /// The form IDs of every FaceGen head file in the archive
+    /// index (C12): the entries under
+    /// `meshes/actors/character/facegendata/facegeom/skyrim.esm/`
+    /// whose stem parses as a hex form ID. One pass over the
+    /// already-built index — no archive is re-read. 2,549 files
+    /// in the real data. The NPC resolver compares against this
+    /// set to learn that a head file is ABSENT (the game ships
+    /// no file for 1,187 of 3,735 humanoid NPCs); a lookup in the
+    /// set is how absence is known at resolve time.
+    ///
+    /// Loose files are not in the index (they are found on
+    /// demand by [`AssetProvider::read_file`]), so a loose
+    /// FaceGen file would be missed by this set. The app loads
+    /// Skyrim.esm only and its FaceGen data ships in the BSAs,
+    /// so the set is exact for the supported load.
+    pub fn facegen_form_ids(&self) -> std::collections::HashSet<u32> {
+        const PREFIX: &str = "meshes/actors/character/facegendata/facegeom/skyrim.esm/";
+        self.index
+            .keys()
+            .filter_map(|path| path.strip_prefix(PREFIX))
+            .filter_map(|rest| rest.strip_suffix(".nif"))
+            .filter_map(|stem| u32::from_str_radix(stem, 16).ok())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -232,6 +257,22 @@ mod tests {
             normalize("textures\\architecture\\farmhouse\\Ivy01.dds"),
             "textures/architecture/farmhouse/ivy01.dds"
         );
+    }
+
+    #[test]
+    fn facegen_form_ids_from_real_archives() {
+        // Real-data check (C12): the Meshes BSAs hold exactly
+        // 2,549 Skyrim.esm FaceGen files (work-m12 census).
+        // Delphine (0x00013478) has one; GuardRiverwoodImperial01
+        // (0x000274ab) does not — that absence is the C12 case.
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let provider = AssetProvider::new(&test_data);
+        let ids = provider.facegen_form_ids();
+        assert_eq!(ids.len(), 2549);
+        assert!(ids.contains(&0x0001_3478));
+        assert!(ids.contains(&0x0002_74ac)); // Imperial02 has a file
+        assert!(!ids.contains(&0x0002_74ab)); // Imperial01 does not
+        assert!(!ids.contains(&0x0002_74b0)); // Sons03 does not
     }
 
     #[test]

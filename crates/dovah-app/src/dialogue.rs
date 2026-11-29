@@ -1587,6 +1587,7 @@ mod tests {
             is_actor: true,
             is_creature,
             actor_models: Vec::new(),
+            actor_head_parts: Vec::new(),
             xtel: None,
             xemi: None,
             emittance: None,

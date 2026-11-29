@@ -511,6 +511,12 @@ pub struct PlacedObject {
     /// head — see [`crate::npc`]). Empty for non-actors, and for
     /// actors whose NPC_ record could not be resolved.
     pub actor_models: Vec<String>,
+    /// For actors: the subset of `actor_models` forming the head
+    /// (the FaceGen path, or the C12-assembled HDPT parts). The
+    /// scene binds exactly these against the actor skeleton's
+    /// bone worlds (§134 defect 1). Empty when the actor has no
+    /// head or is not an actor.
+    pub actor_head_parts: Vec<String>,
     /// Teleport target, when the ref is a door with XTEL.
     pub xtel: Option<XtelTarget>,
     /// External-emittance source from the ref's XEMI (a REGN or
@@ -1134,12 +1140,23 @@ fn append_objects(
         // an empty list and renders as a capsule in the scene.
         // Creatures resolve to nothing (see `npc_is_creature`) —
         // they are animals, not people in animal suits.
-        let actor_models = if is_actor {
-            resolve_npc(plugin, npc_index, base_id)
-                .map(|m| m.parts)
-                .unwrap_or_default()
+        let (actor_models, actor_head_parts) = if is_actor {
+            match resolve_npc(plugin, npc_index, base_id) {
+                Some(models) => {
+                    if let Some(donor) = models.head_donor {
+                        crate::startup_log::log(&format!(
+                            "facegen: {} no file, assembled head ({} parts, donor {:#010x})",
+                            base.edid().unwrap_or_default(),
+                            models.head_parts.len(),
+                            donor
+                        ));
+                    }
+                    (models.parts, models.head_parts)
+                }
+                None => (Vec::new(), Vec::new()),
+            }
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let is_creature = is_actor && npc_is_creature(plugin, base_id);
         data.objects.push(PlacedObject {
@@ -1156,6 +1173,7 @@ fn append_objects(
             is_actor,
             is_creature,
             actor_models,
+            actor_head_parts,
             xtel,
             xemi,
             emittance,
@@ -1811,6 +1829,113 @@ mod tests {
         assert_eq!(light.radius, 512);
         assert_eq!(light.color, [0xc6, 0xa2, 0x64]);
         assert!(light.flickers());
+    }
+
+    #[test]
+    fn achr_with_assembled_head_carries_head_parts() {
+        // C12 plumbing: an ACHR whose NPC has no FaceGen file
+        // (empty existence set) resolves through cell load with
+        // the assembled head parts on the PlacedObject, so the
+        // scene can bind them against the actor skeleton.
+        fn fld(t: &[u8; 4], data: Vec<u8>) -> Field {
+            Field {
+                field_type: *t,
+                data,
+            }
+        }
+        fn rec(t: &[u8; 4], form_id: u32, fields: Vec<Field>) -> Record {
+            Record {
+                record_type: *t,
+                flags: 0,
+                form_id,
+                version: 44,
+                fields,
+            }
+        }
+        fn zstr(s: &str) -> Vec<u8> {
+            let mut v = s.as_bytes().to_vec();
+            v.push(0);
+            v
+        }
+        let mut race_data = vec![0u8; 164];
+        // NordRace's real DATA flags: bit 0x2 (offset 32) = the
+        // FaceGen-capable humanoid flag.
+        race_data[32..36].copy_from_slice(&0x50a0_8943u32.to_le_bytes());
+        let npc = 0x0003_0001u32;
+        let plugin = plugin_from_records(vec![
+            rec(b"RACE", 0x0001_3746, vec![fld(b"DATA", race_data)]),
+            rec(
+                b"FLST",
+                0x000a_8033,
+                vec![fld(b"LNAM", 0x0001_3746u32.to_le_bytes().to_vec())],
+            ),
+            rec(
+                b"HDPT",
+                0x0005_162f,
+                vec![
+                    fld(b"MODL", zstr("Actors\\Character\\Character Assets\\MaleHead.nif")),
+                    fld(b"DATA", vec![0x03]),
+                    fld(b"PNAM", 1u32.to_le_bytes().to_vec()),
+                    fld(b"RNAM", 0x000a_8033u32.to_le_bytes().to_vec()),
+                ],
+            ),
+            rec(
+                b"HDPT",
+                0x0004_0228,
+                vec![
+                    fld(b"MODL", zstr("Actors\\Character\\Character Assets\\EyesMale.nif")),
+                    fld(b"DATA", vec![0x03]),
+                    fld(b"PNAM", 2u32.to_le_bytes().to_vec()),
+                ],
+            ),
+            rec(
+                b"NPC_",
+                npc,
+                vec![
+                    fld(b"RNAM", 0x0001_3746u32.to_le_bytes().to_vec()),
+                    fld(b"ACBS", vec![0, 0, 0, 0]),
+                    fld(b"PNAM", 0x0004_0228u32.to_le_bytes().to_vec()),
+                ],
+            ),
+            rec(
+                b"ACHR",
+                0x0003_0002,
+                vec![
+                    fld(b"NAME", npc.to_le_bytes().to_vec()),
+                    fld(b"DATA", vec![0u8; 24]),
+                ],
+            ),
+        ]);
+        // File-less: the assembled head lands on the object.
+        let mut index = NpcIndex::build(&plugin);
+        index.set_facegen_files(std::collections::HashSet::new());
+        let mut data = empty_cell_data("Test".to_string(), 0x1, true, None);
+        append_objects(&[0x0003_0002], &plugin, &index, &mut data);
+        assert_eq!(data.objects.len(), 1);
+        let obj = &data.objects[0];
+        assert!(obj.is_actor);
+        assert_eq!(
+            obj.actor_head_parts,
+            vec![
+                "Actors\\Character\\Character Assets\\MaleHead.nif".to_string(),
+                "Actors\\Character\\Character Assets\\EyesMale.nif".to_string(),
+            ]
+        );
+        // The head parts are the tail of the actor's model list.
+        let tail = &obj.actor_models[obj.actor_models.len() - 2..];
+        assert_eq!(tail, obj.actor_head_parts.as_slice());
+        // With the file present, the object carries the FaceGen
+        // path instead — the pre-C12 behaviour.
+        let mut index = NpcIndex::build(&plugin);
+        index.set_facegen_files([npc].into_iter().collect());
+        let mut data = empty_cell_data("Test".to_string(), 0x1, true, None);
+        append_objects(&[0x0003_0002], &plugin, &index, &mut data);
+        assert_eq!(
+            data.objects[0].actor_head_parts,
+            vec![
+                "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00030001.nif".to_string()
+            ]
+        );
     }
 
     /// A synthetic NAM0 with `types` colour types whose

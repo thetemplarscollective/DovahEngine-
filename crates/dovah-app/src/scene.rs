@@ -3358,15 +3358,19 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             let mut parts = 0;
             for model_path in &object.actor_models {
                 let nif_path = format!("meshes\\{model_path}");
-                // §134 defect 1: the FaceGen head part binds
-                // against this NPC's body skeleton (true composed
-                // bone worlds from its torso NIF); body and outfit
+                // §134 defect 1: the head parts bind against
+                // this NPC's body skeleton (true composed bone
+                // worlds from its torso NIF); body and outfit
                 // parts are self-consistent and take the plain
                 // path. The map is built once per body path.
-                let overrides = if crate::npc::is_facegen_head_path(model_path) {
+                // Head parts are exactly `actor_head_parts` —
+                // the FaceGen file, or the C12-assembled HDPT
+                // parts (§136), which are head-frame geometry
+                // authored against the same skeleton.
+                let overrides = if object.actor_head_parts.iter().any(|h| h == model_path) {
                     self.progress
                         .bone_override_cache
-                        .facegen_overrides(&mut self.assets, &object.actor_models)
+                        .bone_overrides(&mut self.assets, &object.actor_models)
                 } else {
                     None
                 };
@@ -6860,6 +6864,7 @@ mod tests {
                 is_actor: false,
                 is_creature: false,
                 actor_models: Vec::new(),
+                actor_head_parts: Vec::new(),
                 xtel: None,
                 xemi: None,
                 emittance: None,

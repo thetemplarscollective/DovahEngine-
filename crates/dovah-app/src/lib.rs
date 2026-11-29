@@ -1782,7 +1782,17 @@ fn load_first(esm: &Path, data: &Path, target: &SceneTarget) -> Result<LoadResul
     // burst). The plugin is immutable after parsing, so the
     // indexes never go stale.
     startup_log::log("load: indexes start");
-    let indexes = Arc::new(cell::PluginIndexes::build(&plugin));
+    let mut indexes = cell::PluginIndexes::build(&plugin);
+    // C12: the NPC resolver learns which FaceGen files exist
+    // (one pass over the provider's already-built index), so a
+    // file-less NPC can fall back to HDPT head assembly.
+    let facegen_files = provider.facegen_form_ids();
+    startup_log::log(&format!(
+        "load: facegen index — {} files present (of 3735 humanoid NPCs)",
+        facegen_files.len()
+    ));
+    indexes.npc.set_facegen_files(facegen_files);
+    let indexes = Arc::new(indexes);
     startup_log::log_rss("load: indexes done");
     // An exterior first load (desktop `--exterior`) starts where
     // the player would step out of the inn: the inn door's XTEL
@@ -3344,6 +3354,7 @@ mod tests {
                 is_actor: false,
                 is_creature: false,
                 actor_models: Vec::new(),
+                actor_head_parts: Vec::new(),
                 xtel: None,
                 xemi: None,
                 emittance: None,
@@ -3369,6 +3380,7 @@ mod tests {
             is_actor: false,
             is_creature: false,
             actor_models: Vec::new(),
+            actor_head_parts: Vec::new(),
             xtel: None,
             xemi: None,
             emittance: None,
@@ -3387,6 +3399,7 @@ mod tests {
             is_actor: true,
             is_creature: false,
             actor_models: Vec::new(),
+            actor_head_parts: Vec::new(),
             xtel: None,
             xemi: None,
             emittance: None,
@@ -3584,6 +3597,7 @@ mod tests {
             is_actor: false,
             is_creature: false,
             actor_models: Vec::new(),
+            actor_head_parts: Vec::new(),
             xtel: None,
             xemi: None,
             emittance: None,
@@ -3712,6 +3726,7 @@ mod tests {
             is_actor: false,
             is_creature: false,
             actor_models: Vec::new(),
+            actor_head_parts: Vec::new(),
             xtel: None,
             xemi: None,
             emittance: None,

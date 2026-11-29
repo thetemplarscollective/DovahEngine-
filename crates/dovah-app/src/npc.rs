@@ -33,6 +33,24 @@
 //!   8-hex lowercase>.nif`. Only mod index 0 (Skyrim.esm) is
 //!   supported — the app loads Skyrim.esm only, so every NPC it
 //!   sees is index 0; DLC NPCs need the load order (later).
+//! - Head fallback (C12, §136): 1,187 of 3,735 humanoid NPCs
+//!   have NO FaceGen file in the game data at all — the game
+//!   assembles their heads at runtime from HDPT head parts.
+//!   When the resolver knows the file is absent (the
+//!   FaceGen-existence set, built from the asset index at load
+//!   — see [`NpcIndex::set_facegen_files`]), it assembles the
+//!   head instead: the head base (the unique playable,
+//!   sex-matching type-1 HDPT whose valid-races list covers the
+//!   donor's race) plus the donor's authored `PNAM` parts, each
+//!   with its `HNAM` extras. The donor is the first NPC_ in the
+//!   `TPLT` template chain that carries `PNAM` fields — an
+//!   `LVLN` step in the chain picks one entry NPC
+//!   deterministically (the Riverwood guards reach the EncGuard
+//!   entries this way; their own records carry no parts at all).
+//!   NAM9 face morphs and tint layers (TINI/TINC/TINV, HCLF)
+//!   are NOT applied — assembled heads have the parts' authored
+//!   geometry and textures at default morphs (documented v1
+//!   fidelity limit; the FaceGen path bakes both).
 //! - OTFT entries can be LVLI (leveled lists), not just ARMO:
 //!   the guard outfit is ONE LVLI entry. An LVLI resolves by its
 //!   `LVLF` flags byte: bit 2 (0x04) "Use All" gives EVERY
@@ -54,21 +72,19 @@
 //! Limitations (documented, not bugs): no RACE body-part list
 //! lookup (the Naked* ARMAs are the standard human body —
 //! mannequin/Astrid variants are NPC-specific overrides the
-//! outfit chain doesn't reach); no 1st-person models; no
-//! hair/eyes from HDPT (FaceGen covers it). 1,187 of 3,735
-//! humanoid NPCs (32%) have NO FaceGen file — the game assembles
-//! their heads at runtime from head parts, which this engine
-//! does not do yet, so they render headless (the Riverwood
-//! guards 01/03 are the visible case). No record-level signal
-//! predicts the missing file (proven by `facegen_signal_probe`:
-//! race, TPLT, NAM9, TINI all fail) — the fallback needs the
-//! asset index at resolve time, which `resolve_npc` does not
-//! have (cell.rs loads from the plugin only). Follow-up, not
-//! this milestone.
+//! outfit chain doesn't reach); no 1st-person models. The C12
+//! fallback above covers the 1,187 file-less NPCs whose
+//! head-part chain resolves; a file-less NPC with NO donor in
+//! its template chain, or whose donor race has no unique
+//! playable head base (Dremora heads are not playable-flagged),
+//! still renders headless — no record-level signal predicts a
+//! missing file (proven by `facegen_signal_probe`: race, TPLT,
+//! NAM9, TINI all fail), so absence is only ever learned from
+//! the asset index, never guessed from the record.
 
 use crate::assets::AssetProvider;
 use dovah_esm::{Field, Plugin, Record};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// The DefaultRace form ID (0x00000019): the fallback race for
@@ -84,8 +100,25 @@ pub struct NpcModels {
     /// The NPC's sex (ACBS flags bit 0). Unused by the renderer —
     /// the parts already encode it — but the animation and dialogue
     /// milestones will need it, so the resolution reports it.
+    /// For a template-donor NPC (see [`resolve_npc`]) this is the
+    /// DONOR's sex — the sex the body and head were resolved with.
     #[allow(dead_code)]
     pub female: bool,
+    /// The subset of `parts` that forms the head: the FaceGen
+    /// path when the file exists, else the C12-assembled HDPT
+    /// models (head base first, then the donor's parts in
+    /// authored order). Empty when the NPC has no head at all.
+    /// The scene binds exactly these parts against the actor
+    /// skeleton's bone worlds (§134 defect 1) — head geometry is
+    /// authored in the head frame against the real skeleton,
+    /// whatever file it came from.
+    pub head_parts: Vec<String>,
+    /// The form ID of the appearance donor when the head was
+    /// C12-assembled from a template chain (the NPC whose `PNAM`
+    /// list the parts came from — the NPC itself when it carries
+    /// its own parts). `None` when the FaceGen file was used or
+    /// no head resolved. Diagnostics only (the load log line).
+    pub head_donor: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,12 +155,45 @@ impl BodyKind {
     }
 }
 
+/// HDPT `PNAM` type value for the head base itself (Face).
+/// Measured over every HDPT in Skyrim.esm (c12 probes): the
+/// types that occur are 0 (misc), 1 (face), 2 (eyes), 3 (hair),
+/// 4 (facial hair), 5 (scar), 6 (eyebrows). Type 1 NEVER appears
+/// in an NPC's `PNAM` list (0 of 12,073 entries) — the head base
+/// is selected by race/sex coverage, not authored per NPC.
+pub const HDPT_TYPE_FACE: u32 = 1;
+
+/// HDPT `DATA` flags byte, bit 0: playable — the part is a
+/// general default, not an NPC-specific variant. Measured:
+/// playable-race heads carry it (MaleHeadNord 0x03 = playable +
+/// male); the Astrid (0x04) and Afflicted (0x02/0x04) variants
+/// and the Dremora heads (0x02) do not.
+pub const HDPT_FLAG_PLAYABLE: u8 = 0x01;
+/// HDPT `DATA` flags byte, bit 1: the part is for male NPCs.
+pub const HDPT_FLAG_MALE: u8 = 0x02;
+/// HDPT `DATA` flags byte, bit 2: the part is for female NPCs.
+pub const HDPT_FLAG_FEMALE: u8 = 0x04;
+
 /// Index of the body-part ARMAs, built once per load:
 /// (race, kind) -> (male model, female model). Exact-EDID matches
 /// win over prefix matches (`NakedTorsoAfflicted` must not shadow
 /// `NakedTorso`).
 pub struct NpcIndex {
     naked: HashMap<(u32, BodyKind), (Option<String>, Option<String>)>,
+    /// C12 head bases: (race, female) -> head model, from the
+    /// type-1 HDPTs (see [`build`](NpcIndex::build)). A key whose
+    /// race/sex had TWO playable candidates is moved to
+    /// `head_base_ambiguous` and resolves to nothing — the
+    /// assembly never guesses between two authored defaults.
+    head_base: HashMap<(u32, bool), String>,
+    head_base_ambiguous: HashSet<(u32, bool)>,
+    /// C12 FaceGen-existence set: the form IDs that HAVE a
+    /// FaceGen file, from the asset index. `None` until the load
+    /// supplies it ([`NpcIndex::set_facegen_files`]) — and while
+    /// it is `None` every NPC is assumed to have its file, which
+    /// is exactly the pre-C12 behaviour (unit fixtures and the
+    /// doll path build the index from the plugin alone).
+    facegen_files: Option<HashSet<u32>>,
 }
 
 impl NpcIndex {
@@ -168,7 +234,112 @@ impl NpcIndex {
                 naked.insert(key, (arma_model(record, false), arma_model(record, true)));
             }
         }
-        NpcIndex { naked }
+        // C12 head bases: one pass over the HDPT records. A
+        // type-1 (Face) part contributes its MODL to every race
+        // in its valid-races FLST when it is playable and carries
+        // exactly one sex bit — the CK's default-head rule,
+        // measured over the real data (c12_probe3): each playable
+        // race/sex has exactly one such part (MaleHeadNord for
+        // Nord males; the Astrid/Afflicted variants are not
+        // playable-flagged, the Dremora heads likewise, and the
+        // child head carries neither sex bit).
+        let mut head_base: HashMap<(u32, bool), String> = HashMap::new();
+        let mut head_base_ambiguous: HashSet<(u32, bool)> = HashSet::new();
+        for record in plugin.all_records() {
+            if record.type_str() != "HDPT" {
+                continue;
+            }
+            if form_id_from_field(record, b"PNAM") != Some(HDPT_TYPE_FACE) {
+                continue;
+            }
+            let Some(flags) = record
+                .field(b"DATA")
+                .and_then(|f| f.data.first())
+                .copied()
+            else {
+                continue;
+            };
+            if flags & HDPT_FLAG_PLAYABLE == 0 {
+                continue;
+            }
+            let female = match (flags & HDPT_FLAG_MALE != 0, flags & HDPT_FLAG_FEMALE != 0) {
+                (true, false) => false,
+                (false, true) => true,
+                _ => continue,
+            };
+            let Some(model) = record.field(b"MODL").map(|f| f.as_str()) else {
+                continue;
+            };
+            if model.is_empty() {
+                continue;
+            }
+            let Some(flst_id) = form_id_from_field(record, b"RNAM") else {
+                continue;
+            };
+            let Some(flst) = plugin.find(flst_id) else {
+                continue;
+            };
+            if flst.type_str() != "FLST" {
+                continue;
+            }
+            for member in flst.fields(b"LNAM") {
+                let Some(race) = (if member.data.len() == 4 {
+                    Some(u32::from_le_bytes(member.data[0..4].try_into().unwrap()))
+                } else {
+                    None
+                }) else {
+                    continue;
+                };
+                let key = (race, female);
+                if head_base_ambiguous.contains(&key) {
+                    continue;
+                }
+                match head_base.get(&key) {
+                    Some(existing) if *existing != model => {
+                        head_base.remove(&key);
+                        head_base_ambiguous.insert(key);
+                    }
+                    Some(_) => {}
+                    None => {
+                        head_base.insert(key, model.to_string());
+                    }
+                }
+            }
+        }
+        NpcIndex {
+            naked,
+            head_base,
+            head_base_ambiguous,
+            facegen_files: None,
+        }
+    }
+
+    /// Supply the FaceGen-existence set (C12), built from the
+    /// asset index at load ([`AssetProvider::facegen_form_ids`]).
+    /// Until this is called, [`NpcIndex::facegen_file_exists`]
+    /// assumes every file exists — the pre-C12 behaviour.
+    pub fn set_facegen_files(&mut self, files: HashSet<u32>) {
+        self.facegen_files = Some(files);
+    }
+
+    /// Whether the NPC's FaceGen file exists. `true` when the
+    /// existence set was never supplied (the pre-C12 assumption)
+    /// or the set contains the form ID.
+    pub fn facegen_file_exists(&self, npc_form_id: u32) -> bool {
+        self.facegen_files
+            .as_ref()
+            .map(|files| files.contains(&npc_form_id))
+            .unwrap_or(true)
+    }
+
+    /// The C12 head-base model for a race and sex: the unique
+    /// playable type-1 HDPT covering the race. `None` when no
+    /// part covers it or the coverage was ambiguous.
+    fn head_base_model(&self, race: u32, female: bool) -> Option<&str> {
+        if self.head_base_ambiguous.contains(&(race, female)) {
+            return None;
+        }
+        self.head_base.get(&(race, female)).map(String::as_str)
     }
 
     /// The body-part model for a race and kind, falling back to
@@ -249,15 +420,179 @@ fn facegen_path(npc_form_id: u32) -> Option<String> {
     ))
 }
 
-/// Whether a resolved model path is a FaceGen head (the baked
-/// per-NPC head under `FaceGenData\FaceGeom`). §134 defect 1:
-/// only these loads bind against the actor skeleton's bone
-/// worlds — bodies and outfits are self-consistent and must not
-/// be touched.
-pub fn is_facegen_head_path(model_path: &str) -> bool {
-    model_path
-        .to_lowercase()
-        .contains("facegendata\\facegeom\\")
+/// An appearance donor (C12): the NPC_ whose authored head
+/// parts a file-less NPC's head is assembled from. The donor is
+/// the first NPC_ in the `TPLT` template chain that carries
+/// `PNAM` fields — the placed NPC itself when it has its own
+/// parts (most named NPCs), else a template, else one entry of
+/// a leveled list the chain ends in (the Riverwood guards'
+/// chains end in `LCharGuard*` LVLNs whose EncGuard entries
+/// carry the parts; the guards' own records carry none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadDonor {
+    /// The donor NPC_'s form ID.
+    pub form_id: u32,
+    /// The donor's race — the head base is selected for it.
+    pub race: u32,
+    /// The donor's sex (ACBS flags bit 0).
+    pub female: bool,
+    /// The donor's `PNAM` head-part form IDs, in authored order.
+    pub head_part_ids: Vec<u32>,
+}
+
+/// Pick one entry of a leveled NPC list (LVLN), mirroring the
+/// outfit LVLI pick-one rule: entries at or below player level
+/// 1, chosen by the deterministic hash seeded with the placed
+/// NPC's form ID (the same NPC always gets the same donor;
+/// different NPCs sharing a list vary). Nested lists recurse
+/// (depth cap 4, as in [`resolve_outfit_lvli`]).
+///
+/// Deliberate deviation from the outfit rule: `LVLD` Chance
+/// None is NOT honored. An outfit list may legitimately yield
+/// nothing; a placed actor exists, so its appearance must
+/// resolve — the game's leveled spawn likewise always produces
+/// a concrete actor from the list. (Both guard lists carry
+/// LVLD 0 and all-level-1 entries, so the deviation is moot
+/// for the C12 target set.)
+fn pick_leveled_npc(plugin: &Plugin, lvln_id: u32, seed: u32, depth: u32) -> Option<u32> {
+    if depth > 4 {
+        return None;
+    }
+    let lvln = plugin.find(lvln_id)?;
+    if lvln.type_str() != "LVLN" {
+        return None;
+    }
+    let eligible: Vec<u32> = lvli_entries(lvln)
+        .into_iter()
+        .filter(|(level, _)| *level <= 1)
+        .map(|(_, item)| item)
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    let hash = lvln_id
+        .wrapping_mul(2_654_435_761)
+        .wrapping_add(seed.wrapping_mul(40_503))
+        .wrapping_add(depth.wrapping_mul(97));
+    let picked = eligible[(hash as usize) % eligible.len()];
+    if plugin
+        .find(picked)
+        .map(|r| r.type_str() == "LVLN")
+        .unwrap_or(false)
+    {
+        pick_leveled_npc(plugin, picked, seed, depth + 1)
+    } else {
+        Some(picked)
+    }
+}
+
+/// Find an NPC's appearance donor: walk the `TPLT` chain from
+/// the NPC itself (depth cap 8, the outfit walk's cap — also
+/// the cycle guard) and return the first NPC_ carrying `PNAM`
+/// head parts. An `LVLN` step picks one entry (see
+/// [`pick_leveled_npc`]) and the walk continues from it. The
+/// donor is only valid when its race record exists and has the
+/// FaceGen-head flag — a creature-raced part carrier (a Draugr
+/// template, say) donates nothing, so the walk stops there
+/// rather than dressing an animal from a later link.
+fn appearance_donor(plugin: &Plugin, npc: &Record) -> Option<HeadDonor> {
+    let mut current = npc;
+    let mut depth = 0;
+    loop {
+        // Each PNAM is its own 4-byte field holding one HDPT
+        // form ID (Delphine carries four: eyes, hair, marks,
+        // brows).
+        let head_part_ids: Vec<u32> = current
+            .fields(b"PNAM")
+            .filter_map(|f| {
+                if f.data.len() == 4 {
+                    Some(u32::from_le_bytes(f.data[0..4].try_into().unwrap()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !head_part_ids.is_empty() {
+            let race = form_id_from_field(current, b"RNAM").unwrap_or(DEFAULT_RACE_FORM_ID);
+            let race_record = plugin.find(race)?;
+            if !race_has_facegen(race_record) {
+                return None;
+            }
+            let female = current
+                .field(b"ACBS")
+                .and_then(|f| f.data.first().map(|b| b & 1 == 1))
+                .unwrap_or(false);
+            return Some(HeadDonor {
+                form_id: current.form_id,
+                race,
+                female,
+                head_part_ids,
+            });
+        }
+        if depth >= 8 {
+            return None;
+        }
+        depth += 1;
+        let tplt = form_id_from_field(current, b"TPLT")?;
+        let target = plugin.find(tplt)?;
+        match target.type_str().as_str() {
+            "NPC_" => current = target,
+            "LVLN" => {
+                let picked = pick_leveled_npc(plugin, tplt, npc.form_id, 0)?;
+                let picked_record = plugin.find(picked)?;
+                if picked_record.type_str() != "NPC_" {
+                    return None;
+                }
+                current = picked_record;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Assemble a head from a donor (C12): the head base for the
+/// donor's race/sex, then the donor's `PNAM` parts in authored
+/// order, each with its `HNAM` extras. `None` when the donor's
+/// race/sex has no unique playable head base — a partial head
+/// is never assembled (a base-less pile of hair and eyes is
+/// worse than the documented headless case).
+fn assemble_head(plugin: &Plugin, index: &NpcIndex, donor: &HeadDonor) -> Option<Vec<String>> {
+    let base = index.head_base_model(donor.race, donor.female)?;
+    let mut parts = vec![base.to_string()];
+    for part_id in &donor.head_part_ids {
+        append_head_part(plugin, *part_id, &mut parts, 0);
+    }
+    Some(parts)
+}
+
+/// Append one HDPT part's model (and its `HNAM` extras,
+/// recursively, depth cap 2) to an assembled head. Missing
+/// records, non-HDPT records, model-less parts, and type-1
+/// parts (a head base is never a feature part) are skipped —
+/// the authored list is best-effort below the base.
+fn append_head_part(plugin: &Plugin, part_id: u32, parts: &mut Vec<String>, depth: u32) {
+    if depth > 2 {
+        return;
+    }
+    let Some(part) = plugin.find(part_id) else {
+        return;
+    };
+    if part.type_str() != "HDPT" {
+        return;
+    }
+    if form_id_from_field(part, b"PNAM") == Some(HDPT_TYPE_FACE) {
+        return;
+    }
+    if let Some(model) = part.field(b"MODL").map(|f| f.as_str()) {
+        if !model.is_empty() {
+            parts.push(model.to_string());
+        }
+    }
+    for extra_field in part.fields(b"HNAM") {
+        for extra_id in form_id_list(extra_field) {
+            append_head_part(plugin, extra_id, parts, depth + 1);
+        }
+    }
 }
 
 /// The NPC's torso body model among its resolved parts — the
@@ -279,7 +614,7 @@ fn torso_body_path(parts: &[String]) -> Option<&str> {
     })
 }
 
-/// Per-body-path cache of FaceGen bone-world overrides (§134
+/// Per-body-path cache of head bone-world overrides (§134
 /// defect 1). A FaceGen head's stub skeleton stores correct bone
 /// world translations but IDENTITY rotations, so Spine2-weighted
 /// neck verts — whose BoneSkin was authored against the body
@@ -288,7 +623,11 @@ fn torso_body_path(parts: &[String]) -> Option<&str> {
 /// real game: the head binds by bone NAME against the actor's
 /// own body NIF, whose nodes carry the true composed worlds.
 /// Built once per body path; every NPC sharing a body shares
-/// the map.
+/// the map. C12 assembled heads (HDPT parts) are head-frame
+/// geometry authored against the same skeleton, so the scene
+/// binds them through this same cache — it decides which parts
+/// are head parts via `PlacedObject::actor_head_parts`, not by
+/// path pattern.
 #[derive(Default)]
 pub struct BoneOverrideCache {
     by_body_path: HashMap<String, Arc<HashMap<String, dovah_nif::Transform>>>,
@@ -297,17 +636,14 @@ pub struct BoneOverrideCache {
 impl BoneOverrideCache {
     /// The bone-world overrides for the NPC whose resolved parts
     /// are `parts`, built from its torso body NIF's bone nodes.
-    /// `None` when the NPC has no FaceGen head part or no torso
-    /// part, or the body NIF cannot be read or parsed — the head
-    /// then loads exactly as before (stub bone worlds).
-    pub fn facegen_overrides(
+    /// `None` when the NPC has no torso part, or the body NIF
+    /// cannot be read or parsed — the head then loads exactly as
+    /// before (stub bone worlds).
+    pub fn bone_overrides(
         &mut self,
         assets: &mut AssetProvider,
         parts: &[String],
     ) -> Option<Arc<HashMap<String, dovah_nif::Transform>>> {
-        if !parts.iter().any(|p| is_facegen_head_path(p)) {
-            return None;
-        }
         let body_path = torso_body_path(parts)?.to_string();
         if let Some(cached) = self.by_body_path.get(&body_path) {
             return Some(Arc::clone(cached));
@@ -565,7 +901,7 @@ pub fn npc_is_creature(plugin: &Plugin, npc_form_id: u32) -> bool {
 }
 
 /// Resolve an NPC_ record to the model paths that draw the person:
-/// body parts, outfit armor, and the FaceGen head. `None` when the
+/// body parts, outfit armor, and the head. `None` when the
 /// form ID is not an NPC_ record in this plugin — and `None` for
 /// creatures (chicken, cow, horse, dragon...): their race has no
 /// FaceGen head, so the human body pipeline does not apply, and
@@ -573,6 +909,17 @@ pub fn npc_is_creature(plugin: &Plugin, npc_form_id: u32) -> bool {
 /// animal (the chicken dialogue bug — Dylan walked up to the
 /// chicken's human body and talked to "Chicken"). Creatures render
 /// as the red capsule until the creature-model milestone.
+///
+/// The creature gate has ONE exception, and it is the C12 gate:
+/// an NPC whose own race lacks the FaceGen flag is still a
+/// person when its template chain yields an appearance donor
+/// (see [`appearance_donor`]) — the record's own `RNAM` is junk
+/// on such records (the Sons of Skyrim guards carry FoxRace;
+/// their humanity is in the leveled template entries the game
+/// spawns them from). For those NPCs the DONOR supplies the
+/// body race and sex as well as the head parts. A creature with
+/// no donor in its chain (chicken, wolf, mudcrab, the test
+/// giant — none of them templates to a person) stays a creature.
 pub fn resolve_npc(
     plugin: &Plugin,
     index: &NpcIndex,
@@ -582,14 +929,25 @@ pub fn resolve_npc(
     if npc.type_str() != "NPC_" {
         return None;
     }
-    if npc_is_creature(plugin, npc_form_id) {
+    let donor = appearance_donor(plugin, npc);
+    let own_is_person = !npc_is_creature(plugin, npc_form_id);
+    if !own_is_person && donor.is_none() {
         return None;
     }
-    let female = npc
-        .field(b"ACBS")
-        .and_then(|f| f.data.first().map(|b| b & 1 == 1))
-        .unwrap_or(false);
-    let race = form_id_from_field(npc, b"RNAM").unwrap_or(DEFAULT_RACE_FORM_ID);
+    // Effective race and sex: the NPC's own when its race is a
+    // FaceGen race; the donor's when the own record's race is
+    // junk (the template-donor case above).
+    let (race, female) = if own_is_person {
+        (
+            form_id_from_field(npc, b"RNAM").unwrap_or(DEFAULT_RACE_FORM_ID),
+            npc.field(b"ACBS")
+                .and_then(|f| f.data.first().map(|b| b & 1 == 1))
+                .unwrap_or(false),
+        )
+    } else {
+        let donor = donor.as_ref().expect("donor checked above");
+        (donor.race, donor.female)
+    };
 
     // Body first: always rendered under armor.
     let mut parts = body_parts(index, race, female);
@@ -630,11 +988,32 @@ pub fn resolve_npc(
             }
         }
     }
-    // Head: the FaceGen NIF is the complete head.
+    // Head: the FaceGen NIF when its file exists (always, while
+    // the existence set is unsupplied — the pre-C12 behaviour);
+    // the C12 HDPT assembly when the file is known absent and a
+    // donor's chain resolved. A file-less NPC with no donor, or
+    // a donor whose race/sex has no unique head base, keeps no
+    // head — the documented remainder of the 1,187.
+    let mut head_parts: Vec<String> = Vec::new();
+    let mut head_donor: Option<u32> = None;
     if let Some(head) = facegen_path(npc_form_id) {
-        parts.push(head);
+        if index.facegen_file_exists(npc_form_id) {
+            parts.push(head.clone());
+            head_parts.push(head);
+        } else if let Some(donor) = &donor {
+            if let Some(assembled) = assemble_head(plugin, index, donor) {
+                head_parts = assembled.clone();
+                parts.extend(assembled);
+                head_donor = Some(donor.form_id);
+            }
+        }
     }
-    Some(NpcModels { parts, female })
+    Some(NpcModels {
+        parts,
+        female,
+        head_parts,
+        head_donor,
+    })
 }
 
 #[cfg(test)]
@@ -1286,7 +1665,7 @@ mod tests {
             let head_path = parts[3].clone();
             let mut cache = BoneOverrideCache::default();
             let overrides = cache
-                .facegen_overrides(&mut assets, &parts)
+                .bone_overrides(&mut assets, &parts)
                 .unwrap_or_else(|| panic!("no overrides built for NPC {npc}"));
             let head = load_nif(&mut assets, &head_path);
             let before = head.skin_bind_transforms(None);
@@ -1346,7 +1725,7 @@ mod tests {
         for (head_path, body_path) in cases {
             let parts = vec![body_path.to_string(), head_path.to_string()];
             let mut cache = BoneOverrideCache::default();
-            let overrides = cache.facegen_overrides(&mut assets, &parts).unwrap();
+            let overrides = cache.bone_overrides(&mut assets, &parts).unwrap();
             let head = load_nif(&mut assets, head_path);
             let torn = skin_max_y(&head.meshes());
             let fixed = skin_max_y(&head.meshes_with_bone_overrides(&overrides));
@@ -1391,5 +1770,463 @@ mod tests {
             assert_eq!(x.normals, y.normals, "normals differ in {}", x.name);
             assert_eq!(x.indices, y.indices, "indices differ in {}", x.name);
         }
+    }
+
+    // ---- C12: FaceGen fallback (HDPT head assembly) ----
+    // Fixtures mirror the probed real data (work-m12 c12_probe*):
+    // real form IDs, real race flag values, real HDPT DATA bytes.
+
+    const NORD_RACE: u32 = 0x0001_3746;
+    const FOX_RACE: u32 = 0x0010_9c7c;
+    const CHICKEN_RACE: u32 = 0x000a_919d;
+    const NORD_HEAD_FLST: u32 = 0x000a_8033;
+
+    const HDPT_MALE_HEAD_NORD: u32 = 0x0005_162f;
+    const HDPT_FEMALE_HEAD_NORD: u32 = 0x0005_1623;
+    const HDPT_FEMALE_HEAD_ASTRID: u32 = 0x0007_eaf2;
+    const HDPT_EYES: u32 = 0x0004_0228;
+    const HDPT_HAIR: u32 = 0x0005_10f9;
+    const HDPT_HAIRLINE: u32 = 0x0005_10b6;
+    const HDPT_BEARD: u32 = 0x0006_0001;
+    const HDPT_BROWS: u32 = 0x0006_0002;
+
+    const MALE_HEAD_MODEL: &str = "Actors\\Character\\Character Assets\\MaleHead.nif";
+    const FEMALE_HEAD_MODEL: &str = "Actors\\Character\\Character Assets\\FemaleHead.nif";
+    const EYES_MODEL: &str = "Actors\\Character\\Character Assets\\EyesMale.nif";
+    const HAIR_MODEL: &str = "Actors\\Character\\Character Assets\\HairMaleNord01.nif";
+    const HAIRLINE_MODEL: &str = "Actors\\Character\\Character Assets\\HairLineMaleNord01.nif";
+    const BEARD_MODEL: &str = "Actors\\Character\\Character Assets\\Beard01.nif";
+    const BROWS_MODEL: &str = "Actors\\Character\\Character Assets\\BrowsMale.nif";
+
+    const C12_SELF_DONOR: u32 = 0x0003_0001;
+    const C12_GUARD: u32 = 0x0002_74ab;
+    const C12_GUARD_TEMPLATE: u32 = 0x000e_a0a2;
+    const C12_GUARD_LIST: u32 = 0x000e_7b2c;
+    const C12_ENC_A: u32 = 0x000a_a8d8;
+    const C12_ENC_B: u32 = 0x000a_a8fc;
+    const C12_SONS: u32 = 0x0002_74ae;
+    const C12_SONS_TEMPLATE: u32 = 0x0001_fc63;
+    const C12_SONS_LIST: u32 = 0x000e_7b2d;
+    const C12_ENC_SONS_F: u32 = 0x000a_a922;
+    const C12_ENC_SONS_M: u32 = 0x000a_a936;
+    const C12_CHICKEN: u32 = 0x000a_91a0;
+    const C12_DRAUGR_NPC: u32 = 0x0003_0002;
+    const C12_DRAUGR_TEMPLATE: u32 = 0x0003_0003;
+
+    fn hdpt(
+        form_id: u32,
+        edid: &str,
+        part_type: u32,
+        data_flags: u8,
+        model: &str,
+        races_flst: Option<u32>,
+        extras: &[u32],
+    ) -> Record {
+        let mut fields = vec![
+            str_field(b"EDID", edid),
+            str_field(b"MODL", model),
+            field(b"DATA", vec![data_flags]),
+            id_field(b"PNAM", part_type),
+        ];
+        if let Some(flst) = races_flst {
+            fields.push(id_field(b"RNAM", flst));
+        }
+        for extra in extras {
+            fields.push(id_field(b"HNAM", *extra));
+        }
+        record(b"HDPT", form_id, fields)
+    }
+
+    fn flst(form_id: u32, members: &[u32]) -> Record {
+        record(
+            b"FLST",
+            form_id,
+            members.iter().map(|m| id_field(b"LNAM", *m)).collect(),
+        )
+    }
+
+    fn npc_rec(form_id: u32, edid: &str, race: u32, female: bool, extra: Vec<Field>) -> Record {
+        let mut fields = vec![
+            str_field(b"EDID", edid),
+            id_field(b"RNAM", race),
+            field(b"ACBS", vec![u8::from(female), 0, 0, 0]),
+        ];
+        fields.extend(extra);
+        record(b"NPC_", form_id, fields)
+    }
+
+    fn pnam(ids: &[u32]) -> Vec<Field> {
+        ids.iter().map(|id| id_field(b"PNAM", *id)).collect()
+    }
+
+    /// An LVLN record with the guard lists' real header values
+    /// (LVLD 0, LVLF 3) and 12-byte LVLO entries.
+    fn lvln(form_id: u32, entries: &[(i16, u32)]) -> Record {
+        let mut fields = vec![
+            field(b"LVLD", vec![0]),
+            field(b"LVLF", vec![3]),
+            field(b"LLCT", vec![entries.len() as u8]),
+        ];
+        for (level, item) in entries {
+            let mut data = vec![0u8; 12];
+            data[0..2].copy_from_slice(&level.to_le_bytes());
+            data[4..8].copy_from_slice(&item.to_le_bytes());
+            data[8..10].copy_from_slice(&1i16.to_le_bytes());
+            fields.push(field(b"LVLO", data));
+        }
+        record(b"LVLN", form_id, fields)
+    }
+
+    fn c12_records() -> Vec<Record> {
+        vec![
+            // Real race flag values (race_flag_sweep, c12 probes).
+            race_record(NORD_RACE, "NordRace", 0x50a0_8943),
+            race_record(FOX_RACE, "FoxRace", 0x0010_8948),
+            race_record(CHICKEN_RACE, "ChickenRace", 0x0010_0908),
+            race_record(DEFAULT_RACE_FORM_ID, "DefaultRace", 0x5000_8902),
+            flst(NORD_HEAD_FLST, &[0x0008_8794, NORD_RACE]),
+            hdpt(
+                HDPT_MALE_HEAD_NORD,
+                "MaleHeadNord",
+                HDPT_TYPE_FACE,
+                0x03,
+                MALE_HEAD_MODEL,
+                Some(NORD_HEAD_FLST),
+                &[],
+            ),
+            hdpt(
+                HDPT_FEMALE_HEAD_NORD,
+                "FemaleHeadNord",
+                HDPT_TYPE_FACE,
+                0x05,
+                FEMALE_HEAD_MODEL,
+                Some(NORD_HEAD_FLST),
+                &[],
+            ),
+            // Not playable (DATA 0x04): never the default base,
+            // even though it covers the same race and file.
+            hdpt(
+                HDPT_FEMALE_HEAD_ASTRID,
+                "FemaleHeadNordAstrid",
+                HDPT_TYPE_FACE,
+                0x04,
+                FEMALE_HEAD_MODEL,
+                Some(NORD_HEAD_FLST),
+                &[],
+            ),
+            hdpt(HDPT_EYES, "MaleEyesHumanBrown", 2, 0x03, EYES_MODEL, None, &[]),
+            hdpt(
+                HDPT_HAIR,
+                "HairMaleNord01",
+                3,
+                0x03,
+                HAIR_MODEL,
+                None,
+                &[HDPT_HAIRLINE],
+            ),
+            hdpt(HDPT_HAIRLINE, "HairLineMaleNord01", 3, 0x03, HAIRLINE_MODEL, None, &[]),
+            hdpt(HDPT_BEARD, "HumanBeard02", 4, 0x03, BEARD_MODEL, None, &[]),
+            hdpt(HDPT_BROWS, "BrowsMaleHumanoid01", 6, 0x03, BROWS_MODEL, None, &[]),
+            // Self-donor: carries its own parts.
+            npc_rec(
+                C12_SELF_DONOR,
+                "SelfDonor",
+                NORD_RACE,
+                false,
+                pnam(&[HDPT_EYES, HDPT_HAIR, HDPT_BEARD]),
+            ),
+            // Guard mirror: DefaultRace record, no parts; chain
+            // template -> LVLN -> EncGuard entries.
+            npc_rec(
+                C12_GUARD,
+                "GuardMirror",
+                DEFAULT_RACE_FORM_ID,
+                false,
+                vec![id_field(b"TPLT", C12_GUARD_TEMPLATE)],
+            ),
+            npc_rec(
+                C12_GUARD_TEMPLATE,
+                "GuardTemplate",
+                NORD_RACE,
+                false,
+                vec![id_field(b"TPLT", C12_GUARD_LIST)],
+            ),
+            lvln(C12_GUARD_LIST, &[(1, C12_ENC_A), (1, C12_ENC_B)]),
+            npc_rec(C12_ENC_A, "EncGuardA", NORD_RACE, false, pnam(&[HDPT_EYES, HDPT_HAIR])),
+            npc_rec(
+                C12_ENC_B,
+                "EncGuardB",
+                NORD_RACE,
+                false,
+                pnam(&[HDPT_EYES, HDPT_BROWS, HDPT_BEARD]),
+            ),
+            // Sons mirror: FoxRace record (junk race); the chain
+            // reaches a mixed-sex Nord donor list.
+            npc_rec(
+                C12_SONS,
+                "SonsMirror",
+                FOX_RACE,
+                false,
+                vec![id_field(b"TPLT", C12_SONS_TEMPLATE)],
+            ),
+            npc_rec(
+                C12_SONS_TEMPLATE,
+                "LvlGuardSonsMirror",
+                FOX_RACE,
+                false,
+                vec![id_field(b"TPLT", C12_SONS_LIST)],
+            ),
+            lvln(C12_SONS_LIST, &[(1, C12_ENC_SONS_F), (1, C12_ENC_SONS_M)]),
+            npc_rec(
+                C12_ENC_SONS_F,
+                "EncSonsF",
+                NORD_RACE,
+                true,
+                pnam(&[HDPT_EYES, HDPT_HAIR]),
+            ),
+            npc_rec(
+                C12_ENC_SONS_M,
+                "EncSonsM",
+                NORD_RACE,
+                false,
+                pnam(&[HDPT_EYES, HDPT_BEARD]),
+            ),
+            // Creatures: no chain; and a creature whose template
+            // carries parts on a creature race (donates nothing).
+            npc_rec(C12_CHICKEN, "EncChickenMirror", CHICKEN_RACE, false, vec![]),
+            npc_rec(
+                C12_DRAUGR_NPC,
+                "DraugrMirror",
+                CHICKEN_RACE,
+                false,
+                vec![id_field(b"TPLT", C12_DRAUGR_TEMPLATE)],
+            ),
+            npc_rec(
+                C12_DRAUGR_TEMPLATE,
+                "DraugrTemplate",
+                CHICKEN_RACE,
+                false,
+                pnam(&[HDPT_EYES]),
+            ),
+        ]
+    }
+
+    fn c12_plugin() -> (Plugin, NpcIndex) {
+        test_plugin(c12_records())
+    }
+
+    fn c12_plugin_with(extra: Vec<Record>) -> (Plugin, NpcIndex) {
+        let mut records = c12_records();
+        records.extend(extra);
+        test_plugin(records)
+    }
+
+    #[test]
+    fn c12_existence_set_gates_the_fallback() {
+        let (plugin, mut index) = c12_plugin();
+        // No set supplied: the pre-C12 behaviour, byte-identical —
+        // the FaceGen path is appended sight-unseen.
+        let legacy = resolve_npc(&plugin, &index, C12_SELF_DONOR).unwrap();
+        assert_eq!(
+            legacy.parts.last().map(String::as_str),
+            Some("Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\00030001.nif")
+        );
+        assert_eq!(legacy.head_parts.len(), 1);
+        assert_eq!(legacy.head_donor, None);
+        // Set supplied WITH the file: identical resolution.
+        index.set_facegen_files([C12_SELF_DONOR].into_iter().collect());
+        let with_file = resolve_npc(&plugin, &index, C12_SELF_DONOR).unwrap();
+        assert_eq!(with_file.parts, legacy.parts);
+        assert_eq!(with_file.head_parts, legacy.head_parts);
+        // Set supplied WITHOUT the file: the head is assembled —
+        // base first, then the authored parts in order, the hair
+        // carrying its HNAM hairline extra along.
+        index.set_facegen_files(HashSet::new());
+        let assembled = resolve_npc(&plugin, &index, C12_SELF_DONOR).unwrap();
+        assert_eq!(assembled.head_donor, Some(C12_SELF_DONOR));
+        assert_eq!(
+            assembled.head_parts,
+            vec![
+                MALE_HEAD_MODEL,
+                EYES_MODEL,
+                HAIR_MODEL,
+                HAIRLINE_MODEL,
+                BEARD_MODEL,
+            ]
+        );
+        // The head parts are the tail of the full part list
+        // (body x3 in front; this NPC wears no outfit).
+        assert_eq!(assembled.parts.len(), 3 + assembled.head_parts.len());
+        assert_eq!(
+            &assembled.parts[3..],
+            assembled.head_parts.as_slice()
+        );
+    }
+
+    #[test]
+    fn c12_guard_chain_reaches_lvln_donor() {
+        let (plugin, mut index) = c12_plugin();
+        index.set_facegen_files(HashSet::new());
+        let donor = appearance_donor(&plugin, plugin.find(C12_GUARD).unwrap())
+            .expect("guard chain resolves to a donor");
+        assert!(donor.form_id == C12_ENC_A || donor.form_id == C12_ENC_B);
+        let models = resolve_npc(&plugin, &index, C12_GUARD).unwrap();
+        assert_eq!(models.head_donor, Some(donor.form_id));
+        assert_eq!(models.head_parts[0], MALE_HEAD_MODEL);
+        // The assembled head is exactly the donor's authored set.
+        assert_eq!(
+            models.head_parts,
+            assemble_head(&plugin, &index, &donor).unwrap()
+        );
+        // The pick is deterministic: same NPC, same donor, always.
+        let again = resolve_npc(&plugin, &index, C12_GUARD).unwrap();
+        assert_eq!(models.parts, again.parts);
+    }
+
+    #[test]
+    fn c12_junk_race_guard_resolves_through_donor() {
+        let (plugin, mut index) = c12_plugin();
+        index.set_facegen_files(HashSet::new());
+        // By its own record the Sons mirror is a creature
+        // (FoxRace) — the pre-C12 engine gave it a capsule.
+        assert!(npc_is_creature(&plugin, C12_SONS));
+        let donor = appearance_donor(&plugin, plugin.find(C12_SONS).unwrap())
+            .expect("sons chain resolves to a donor");
+        let models = resolve_npc(&plugin, &index, C12_SONS)
+            .expect("template-donor NPC resolves as a person");
+        assert_eq!(models.head_donor, Some(donor.form_id));
+        // Body race/sex and head all come from the donor.
+        assert_eq!(models.female, donor.female);
+        assert_eq!(
+            models.head_parts,
+            assemble_head(&plugin, &index, &donor).unwrap()
+        );
+        assert_eq!(models.head_parts[0], if donor.female { FEMALE_HEAD_MODEL } else { MALE_HEAD_MODEL });
+        assert!(models.parts.len() > models.head_parts.len());
+    }
+
+    #[test]
+    fn c12_creatures_gain_no_heads() {
+        let (plugin, mut index) = c12_plugin();
+        index.set_facegen_files(HashSet::new());
+        // No chain at all.
+        assert!(resolve_npc(&plugin, &index, C12_CHICKEN).is_none());
+        // A chain whose part carrier is creature-raced donates
+        // nothing — the walk stops there.
+        assert!(appearance_donor(&plugin, plugin.find(C12_DRAUGR_NPC).unwrap()).is_none());
+        assert!(resolve_npc(&plugin, &index, C12_DRAUGR_NPC).is_none());
+    }
+
+    #[test]
+    fn c12_ambiguous_head_base_assembles_nothing() {
+        // A second playable male Nord head base makes the
+        // (Nord, male) coverage ambiguous: the donor resolves,
+        // but no head is assembled — never a guessed base.
+        let (plugin, mut index) = c12_plugin_with(vec![hdpt(
+            0x0005_1699,
+            "MaleHeadNordAlt",
+            HDPT_TYPE_FACE,
+            0x03,
+            "Actors\\Character\\Character Assets\\MaleHeadAlt.nif",
+            Some(NORD_HEAD_FLST),
+            &[],
+        )]);
+        index.set_facegen_files(HashSet::new());
+        assert!(appearance_donor(&plugin, plugin.find(C12_SELF_DONOR).unwrap()).is_some());
+        let models = resolve_npc(&plugin, &index, C12_SELF_DONOR).unwrap();
+        assert!(models.head_parts.is_empty());
+        assert_eq!(models.head_donor, None);
+        assert_eq!(models.parts.len(), 3); // body only
+    }
+
+    /// C12 acceptance on the REAL data: Riverwood's five
+    /// file-less guards assemble heads; with-file NPCs resolve
+    /// exactly as before; the village creatures stay creatures.
+    #[test]
+    fn c12_riverwood_guards_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        let files = assets.facegen_form_ids();
+        assert_eq!(files.len(), 2549);
+        index.set_facegen_files(files);
+        for guard in [0x0002_74abu32, 0x0002_74ad, 0x0002_74ae, 0x0002_74af, 0x0002_74b0] {
+            let models = resolve_npc(&plugin, &index, guard)
+                .unwrap_or_else(|| panic!("guard {guard:#010x} did not resolve"));
+            let donor = models
+                .head_donor
+                .unwrap_or_else(|| panic!("guard {guard:#010x}: no appearance donor"));
+            assert!(
+                !models.head_parts.is_empty(),
+                "guard {guard:#010x}: no head parts (donor {donor:#010x})"
+            );
+            assert!(
+                models.head_parts[0].ends_with("Head.nif"),
+                "guard {guard:#010x}: head base first, got {}",
+                models.head_parts[0]
+            );
+            // Head parts are the tail of the full part list.
+            let tail = &models.parts[models.parts.len() - models.head_parts.len()..];
+            assert_eq!(tail, models.head_parts.as_slice());
+        }
+        // With-file NPCs are untouched by the fallback.
+        for (npc, stem) in [(0x0001_3478u32, "00013478"), (0x0002_74ac, "000274ac")] {
+            let models = resolve_npc(&plugin, &index, npc).unwrap();
+            assert_eq!(models.head_donor, None);
+            assert_eq!(
+                models.head_parts,
+                vec![format!(
+                    "Actors\\Character\\FaceGenData\\FaceGeom\\Skyrim.esm\\{stem}.nif"
+                )]
+            );
+        }
+        // The village creatures (and the test giant) gain nothing.
+        for creature in [
+            0x000a_91a0u32, // EncChicken
+            0x0002_3a90,    // EncCow
+            0x0002_3ab2,    // EncHorseSaddledBrown
+            0x0002_3abe,    // EncWolf
+            0x0008_cacc,    // LvlMudcrab
+            0x0001_e62a,    // Stump (the dog)
+            0x0004_8d97,    // TestGiantActor
+        ] {
+            assert!(
+                resolve_npc(&plugin, &index, creature).is_none(),
+                "creature {creature:#010x} resolved as a person"
+            );
+        }
+    }
+
+    /// C12 assembled parts bind through the defect-1 machinery:
+    /// Imperial01's assembled head base, bound with the actor
+    /// bone-world overrides the scene builds from its torso,
+    /// satisfies the same bind-consistency bounds as the FaceGen
+    /// heads (§134 defect 1 test).
+    #[test]
+    fn c12_assembled_head_binds_with_actor_overrides() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let mut assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        let models = resolve_npc(&plugin, &index, 0x0002_74ab).expect("Imperial01 resolves");
+        assert!(models.head_donor.is_some());
+        let mut cache = BoneOverrideCache::default();
+        let overrides = cache
+            .bone_overrides(&mut assets, &models.parts)
+            .expect("guard parts include a torso body");
+        let head = load_nif(&mut assets, &models.head_parts[0]);
+        let after = head.skin_bind_transforms(Some(&overrides));
+        assert!(!after.is_empty(), "assembled head base has no skin binds");
+        let (at, ap) = max_bind_deviation(&after);
+        assert!(
+            at < 1.0,
+            "assembled head bind translation deviation {at:.3} u with overrides"
+        );
+        assert!(
+            ap < 0.5,
+            "assembled head bind pitch deviation {ap:.3} deg with overrides"
+        );
     }
 }
