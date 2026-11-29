@@ -12370,3 +12370,73 @@ queued behind EDI's integration slice and the K-sweep
 comparison (tree contention + review order); the renderer
 consumes the snapshot only under Ultron's later scoped slices.
 Nothing here touches the diagnostic or acceptance builds.
+
+## §149 — ORGNAR VISIBLY ANIMATES IN-ENGINE (desktop): EDI integration slice VERIFIED by Jarvis (2026-11-29)
+
+Commits: 37d1daa (dovah-nif retained skinning data) + 04590a5
+(dovah-app anim.rs + wiring). Handoff:
+docs/riverwood-anim-integration-edi-handoff-draft.md.
+JARVIS'S INDEPENDENT VERIFICATION: commit scope re-read (8
+files; no diskcache/render_diag/texdecode/falloff files);
+suite re-run by Jarvis: dovah-app --lib 561/0/1 (558 baseline
++ 3 new anim tests); the three proof screenshots opened and
+inspected by Jarvis personally.
+THE OWNER'S FOUR CRITERIA (§146 decision 2):
+(1) VISIBLY ANIMATES — MET on desktop. Closeup pair at
+--anim-time 0 vs 4.5667 from the established Orgnar camera:
+13,063 changed pixels (1.42%), bounding box exactly his
+silhouette; the diff overlay (screenshots/orgnar-closeup-
+diff.png, inspected) traces head/torso/arms/legs ONLY —
+nothing else in the scene changed. Mid-clip stance differs
+visibly (weight shift, head angle); head seated, no visible
+seam. Log line: "anim: Orgnar slice ON — 15 shapes skinned to
+mt_idle".
+(2) CONTINUITY — loop seam max bone-angle delta (t=duration vs
+t=0, all 99 bones) 0.6293° (NPC Head); loop-point vertex
+deviation 1.3633 u. No snap.
+(3) BIND-POSE RECONSTRUCTION — aligned reference pose vs the
+static bake across all 15 shapes: max Δv 0.000084 u; step-1
+re-bake from retained data reproduces the bake at exactly 0.0;
+weights sum to exactly 1.0 per vertex. (The t=0 frame itself
+deviates up to 66.96 u at the hands vs the bake — REPORTED,
+not hidden: the authored bind stance differs from the idle's
+arms-down first frame by design; the reconstruction figure is
+the correctness gate.)
+(4) CPU COST — 11.391 ms per frame for ONE NPC (15 shapes;
+sampler + skinning + full attribute rewrite), DEBUG=0 test
+profile on the shared throttled VM. A slice measurement, NOT
+a production budget: allocation-heavy and unoptimized. This
+number is the concrete form of the crowd-architecture
+question (Report #7 Q3) — at this cost, general NPC animation
+needs an optimization pass (or a different skinning path)
+before it can be a system; recorded plainly so it is never a
+surprise.
+TWO FINDINGS THAT RIDE WITH THE SLICE: (a) BIND ALIGNMENT —
+skeleton.hkx and the render skeletons are separate authored
+copies; raw sampled worlds left the head 0.30 u off its bind
+(body 0.0002 u). The slice applies a per-palette-bone
+alignment A_b = BindWorld_b ∘ RefWorld_b^-1 derived from
+exactly the bake's own bind-world source (bind data only;
+sampled motion is untouched). (b) ACTOR-OWNED EXEMPTION —
+the first live run claimed only 2/15 shapes: the Finish pass
+frees mergeable sub-mesh assets and drops their cache entries,
+and two of Orgnar's shapes are mergeable. spawn_nif now
+registers actor-placement handles and Finish exempts them
+(scene.rs, +79 lines in 04590a5) — bounded by the cell's NPC
+part meshes; FLAGGED FOR ULTRON's review when he next works
+the merge path, and any future NPC animation needs the same
+exemption. Fail-closed design held throughout (six probe times
+must evaluate before any claim; palette/alignment/write-path
+mismatches skip the shape and log; a fallen-back sample holds
+the last pose; claimed shapes use dedicated clones — cached
+meshes are shared with Embry and render-world-only).
+SCOPE, in Dylan's bounded wording: proven covers mt_idle's
+track families on the male skeleton, this one actor, DESKTOP
+only. No APK carries it; the phone has seen none of it; the
+§138.3 acceptance scope is untouched; NPC ANIMATION AS A
+SYSTEM (other actors, walk, behaviour) is NOT implemented.
+FOLLOW-ON ACTIONS TAKEN SAME HOUR: the scene.rs K comment now
+states the §147 provisional status (commit a11e514, verified
+comment-only, value unchanged at 24,750); the K-sweep
+controlled comparison is dispatched to Ultron under Church's
+pre-registered protocol.
