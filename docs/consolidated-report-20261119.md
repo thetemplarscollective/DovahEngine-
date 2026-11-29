@@ -13675,3 +13675,63 @@ own anim.rs change gated on §149-style identity checks at a
 design) is the following System 3 slice, separately briefed.
 With this record, ALL of Dylan's §163 D2/D3/D4 deliverables
 and the D7 parity deliverable are CLOSED.
+
+## §176 — CPU optimizations LANDED: block cache (bitwise-identical) + affine fold (3.58e-7 m); frame 8.651 → 3.489 ms (2026-11-29)
+
+EDI, three commits (JARVIS VERIFIED scopes): 9acd41e
+(dovah-hkx sampler.rs + new tests/block_cache.rs ONLY),
+a1699b9 (anim.rs ONLY), dd58833 (landing record in the design
+doc).
+(1) BLOCK CACHE: sampler refactored onto a single evaluation
+core (locate_block / evaluate_block / fallback_pose) so cached
+and uncached sampling are literally the same code over the
+same decoded data; caller-owned BlockCache memoizes
+decode_block per (clip, skeleton) pair, keyed by pair identity,
+reset on a different pair. Fail-closed preserved EXACTLY: a
+failed decode caches as Some(None) and is never re-walked.
+New tests prove BITWISE-IDENTICAL output cold vs warm on
+mt_idle + mt_walkforward across all blocks and the seam, and
+prove a corrupted block caches as a failure (bytes repaired in
+place: the uncached sampler evaluates, the cached one still
+serves the fallback — the test pins the decode decision +
+transforms; the fallback's floats are read per call in both
+paths, documented). Post-land timing (sample_bones scope,
+DEBUG=0, medians of 300): 1.556 → 0.057 ms (block 0), 0.338 →
+0.045 ms (block 1) — reproduces the §175 study. Suites:
+dovah-hkx green; app 578/0/1 (baseline unchanged).
+(2) AFFINE FOLD: shape_fold() precomputes F = C4∘MT per shape
+at setup; write_pose runs pose_attributes_folded (fold
+composed into palette matrices, single apply_pose, direct
+write — the conversion pass and its four intermediate arrays
+are gone). pose_attributes PRESERVED as the reference (setup
+bind self-check + the gate run against it). animate_orgnar
+adopts the cached sampler via AnimClipData.block_cache (rides
+in this commit by the staging split, flagged by him). GATE
+(fold_identity_gate, §149-style): folded vs reference on
+Orgnar's real 15 shapes at bind / t=0 / mid, every vertex —
+max deviation 3.58e-7 m positions, 1.9e-7 normals, 1.2e-7
+tangents incl. w, asserted at the 1e-5 bound. The one
+unrepresentable case (a weightless vertex) is documented on
+the function and would fail this gate on the real set. The ECS
+system test's exact-equality assertion moved to the 1e-5 bound
+(the writer is now the folded path). Post-land timing (frame
+scope, mid-clip, medians of 300): uncached+reference 8.651 ms
+→ cached+reference 7.093 ms → CACHED+FOLDED (landed) 3.489 ms
+— 2.48×, matching the study's 8.558 → 3.421. Full suite
+580/0/1 (578 + the gate + Cortana's G4 step-1 test).
+CAVEAT STANDS (his words, endorsed): 3.489 ms is ONE actor on
+the desktop profile; the ≈2–3 ms POPULATION objective still
+needs the GPU path; phone numbers unmeasured. Nothing in
+either protected build. JARVIS'S independent re-run executes
+with the post-G4 verification on the settled tree (the tree
+currently carries G4 step-2 work in flight in scene.rs et
+al.). PROCESS NOTE: EDI waited for Cortana's 94bfd1a rather
+than committing against a non-compiling tree — the ownership
+discipline working as intended.
+G4 STEP 1 (Cortana, 94bfd1a, npc.rs only — JARVIS VERIFIED
+scope): donor FTST + HCLF resolved at resolve_npc for
+C12-assembled heads. Her full G4 handoff (step 2: assembly/
+material application + screenshots) is still in flight; the
+§176 record for G4 completes when it lands. (Her first G4
+attempt ended without artifacts — re-dispatched; this run is
+landing in committed steps as briefed.)
