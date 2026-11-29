@@ -119,14 +119,40 @@ pub struct NpcModels {
     /// its own parts). `None` when the FaceGen file was used or
     /// no head resolved. Diagnostics only (the load log line).
     pub head_donor: Option<u32>,
+    /// G4 (§141 §2.2 step 1): the donor's FTST texture set,
+    /// resolved to its eight slot paths — populated ONLY when
+    /// the head was C12-assembled (the donor path). The scene
+    /// substitutes the slots the material path consumes
+    /// (diffuse/normal/glow) over the head base's own texture
+    /// set at spawn; the remaining slots (detail, subsurface,
+    /// specular) are carried for the record — no channel in
+    /// the material path consumes them yet. `None` for
+    /// with-file NPCs: their FaceGen NIF already bakes the
+    /// game's own set.
+    pub head_texture_set: Option<HeadTextureSet>,
+    /// G4 (§141 §2.2 step 2): the donor's hair colour — the
+    /// HCLF CLFM's CNAM rgb, converted to linear light —
+    /// populated ONLY when the head was C12-assembled. The
+    /// scene multiplies it over the diffuse of every part in
+    /// `hair_parts`. `None` for with-file NPCs (their colour
+    /// is baked into the FaceGen result).
+    pub hair_color: Option<[f32; 3]>,
+    /// G4: the subset of `head_parts` that takes `hair_color`:
+    /// the assembled hair, facial-hair, and brow parts (HDPT
+    /// types 3/4/6) plus their `HNAM` extras (hairlines, the
+    /// beard 1-bit variant), in assembly order. Empty unless
+    /// the head was C12-assembled.
+    pub hair_parts: Vec<String>,
     /// The appearance donor's authored appearance block (G1,
     /// §141): hair colour, head texture set, QNAM, morph
     /// weights/presets, and tint layers, parsed from the donor
     /// record whenever a donor resolved — the record this NPC's
     /// head parts came from, which for a self-donor NPC is the
-    /// NPC itself. `None` when no donor resolved. PARSE-ONLY:
-    /// the G4–G6 slices consume it; nothing renders from it yet
-    /// and it never alters `parts` or `head_parts`.
+    /// NPC itself. `None` when no donor resolved. G4 resolves
+    /// its HCLF/FTST fields into `hair_color`/`head_texture_set`
+    /// for C12-assembled heads; the tint layers and morph data
+    /// remain parse-only for G5/G6. It never alters `parts` or
+    /// `head_parts`.
     pub donor_appearance: Option<DonorAppearance>,
 }
 
@@ -171,6 +197,19 @@ impl BodyKind {
 /// in an NPC's `PNAM` list (0 of 12,073 entries) — the head base
 /// is selected by race/sex coverage, not authored per NPC.
 pub const HDPT_TYPE_FACE: u32 = 1;
+
+/// HDPT `PNAM` type values for the parts that take the NPC's
+/// hair colour (G4, §141 §2.2 step 2): hair (3), facial hair
+/// (4), and eyebrows (6) — Skyrim colours brows with the hair.
+/// A part's `HNAM` extras inherit its classification (a
+/// hairline under a hair part is hair; an eye single under an
+/// eyes part is not). Eyes (2) and scars/marks (5) never take
+/// the hair colour.
+pub const HDPT_TYPE_HAIR: u32 = 3;
+/// HDPT `PNAM` type value for facial hair (beards).
+pub const HDPT_TYPE_FACIAL_HAIR: u32 = 4;
+/// HDPT `PNAM` type value for eyebrows.
+pub const HDPT_TYPE_BROWS: u32 = 6;
 
 /// HDPT `DATA` flags byte, bit 0: playable — the part is a
 /// general default, not an NPC-specific variant. Measured:
@@ -471,8 +510,10 @@ pub struct TintLayer {
 /// the fields the placed Riverwood guards lack entirely and
 /// their C12 donors carry, parsed onto [`NpcModels`] for the
 /// G4–G6 slices (FTST substitution + hair colour, tint
-/// compositing, morphs). PARSE-ONLY: nothing renders from this
-/// data yet, and no field here changes any resolved model.
+/// compositing, morphs). The block itself is parse-only — G4
+/// resolves its HCLF/FTST form IDs into the render inputs on
+/// [`NpcModels`] (`hair_color`, `head_texture_set`); no field
+/// here changes any resolved model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DonorAppearance {
     /// `HCLF`: the hair-colour CLFM form ID. The colour itself
@@ -585,6 +626,91 @@ fn parse_donor_appearance(record: &Record) -> DonorAppearance {
     }
 }
 
+/// A TXST head texture set resolved to its slot paths (G4,
+/// §141 §2.2 step 1): the eight `TX00`–`TX07` fields of the
+/// donor's FTST record, in authored order, each normalized to
+/// the NIF texture-path form (`textures\…` — TXST paths are
+/// authored relative to `textures/` without the prefix).
+/// Measured on the five guard donors: TX00 diffuse, TX01
+/// normal (`_msn`), TX03 specular (`_sk`), TX04 detail, TX07
+/// subsurface (`_S`); TX02/05/06 unauthored. The donors differ
+/// ONLY in TX04 (Rough02 / Age40Rough / Age40 / BlankDetailmap
+/// / Rough01) — the complexion detail is the FTST's whole
+/// visible payload for these guards, and it lives in slots
+/// the material path does not consume (see
+/// [`NpcModels::head_texture_set`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadTextureSet {
+    /// The TXST record's form ID — the scene's cache identity
+    /// for a substituted head base.
+    pub form_id: u32,
+    /// Slot paths by TXST field index (0 = TX00 … 7 = TX07);
+    /// `None` where the record authors no path.
+    pub slots: [Option<String>; 8],
+}
+
+/// Resolve an FTST form ID to its texture-set slots. `None`
+/// when the record is missing or not a TXST — fail-closed,
+/// like the rest of this module.
+fn resolve_head_texture_set(plugin: &Plugin, txst_id: u32) -> Option<HeadTextureSet> {
+    let record = plugin.find(txst_id)?;
+    if record.type_str() != "TXST" {
+        return None;
+    }
+    let mut slots: [Option<String>; 8] = Default::default();
+    for (i, slot) in slots.iter_mut().enumerate() {
+        let mut name = *b"TX00";
+        name[3] = b'0' + i as u8;
+        *slot = record.field(&name).and_then(|f| {
+            let authored = f.as_str();
+            if authored.is_empty() {
+                None
+            } else if authored.len() >= 9 && authored[..9].eq_ignore_ascii_case("textures\\") {
+                Some(authored.to_string())
+            } else {
+                Some(format!("textures\\{authored}"))
+            }
+        });
+    }
+    Some(HeadTextureSet {
+        form_id: txst_id,
+        slots,
+    })
+}
+
+/// One 8-bit sRGB channel to linear light — the same piecewise
+/// EOTF as cell.rs's `srgb8_to_linear` (the codebase keeps a
+/// local copy per module; the values must agree, as an
+/// emittance colour and a hair colour live in the same space).
+fn srgb8_to_linear(rgb: [u8; 3]) -> [f32; 3] {
+    let one = |c: u8| {
+        let c = c as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    [one(rgb[0]), one(rgb[1]), one(rgb[2])]
+}
+
+/// Resolve an HCLF form ID to the hair colour it names: the
+/// CLFM record's CNAM rgb (4 B, rgb + unused 0), converted to
+/// linear light. All five guard donors' CLFMs carry FNAM 1
+/// ("colour applies", §141) and a CNAM; a missing record, a
+/// non-CLFM record, or a short CNAM resolves to `None`.
+fn resolve_hair_color(plugin: &Plugin, clfm_id: u32) -> Option<[f32; 3]> {
+    let record = plugin.find(clfm_id)?;
+    if record.type_str() != "CLFM" {
+        return None;
+    }
+    let cnam = record.field(b"CNAM")?;
+    if cnam.data.len() < 3 {
+        return None;
+    }
+    Some(srgb8_to_linear([cnam.data[0], cnam.data[1], cnam.data[2]]))
+}
+
 /// Pick one entry of a leveled NPC list (LVLN), mirroring the
 /// outfit LVLI pick-one rule: entries at or below player level
 /// 1, chosen by the deterministic hash seeded with the placed
@@ -695,19 +821,30 @@ fn appearance_donor(plugin: &Plugin, npc: &Record) -> Option<HeadDonor> {
     }
 }
 
+/// A C12-assembled head (see [`assemble_head`]): the model
+/// paths, plus the subset that takes the donor's hair colour
+/// (G4 classification, in assembly order).
+struct AssembledHead {
+    parts: Vec<String>,
+    hair_parts: Vec<String>,
+}
+
 /// Assemble a head from a donor (C12): the head base for the
 /// donor's race/sex, then the donor's `PNAM` parts in authored
 /// order, each with its `HNAM` extras. `None` when the donor's
 /// race/sex has no unique playable head base — a partial head
 /// is never assembled (a base-less pile of hair and eyes is
 /// worse than the documented headless case).
-fn assemble_head(plugin: &Plugin, index: &NpcIndex, donor: &HeadDonor) -> Option<Vec<String>> {
+fn assemble_head(plugin: &Plugin, index: &NpcIndex, donor: &HeadDonor) -> Option<AssembledHead> {
     let base = index.head_base_model(donor.race, donor.female)?;
-    let mut parts = vec![base.to_string()];
+    let mut assembled = AssembledHead {
+        parts: vec![base.to_string()],
+        hair_parts: Vec::new(),
+    };
     for part_id in &donor.head_part_ids {
-        append_head_part(plugin, *part_id, &mut parts, 0);
+        append_head_part(plugin, *part_id, &mut assembled, false, 0);
     }
-    Some(parts)
+    Some(assembled)
 }
 
 /// Append one HDPT part's model (and its `HNAM` extras,
@@ -715,7 +852,22 @@ fn assemble_head(plugin: &Plugin, index: &NpcIndex, donor: &HeadDonor) -> Option
 /// records, non-HDPT records, model-less parts, and type-1
 /// parts (a head base is never a feature part) are skipped —
 /// the authored list is best-effort below the base.
-fn append_head_part(plugin: &Plugin, part_id: u32, parts: &mut Vec<String>, depth: u32) {
+///
+/// G4 hair-colour classification: a part is hair-coloured
+/// when its own type is hair / facial hair / brows
+/// ([`HDPT_TYPE_HAIR`] / [`HDPT_TYPE_FACIAL_HAIR`] /
+/// [`HDPT_TYPE_BROWS`]) or when it hangs under a hair-coloured
+/// part as an `HNAM` extra (hairlines, the beard 1-bit
+/// variant) — `hair_coloured` carries the inherited half down
+/// the recursion. An extra under a non-coloured part (the
+/// single eye under an eyes part) stays uncoloured.
+fn append_head_part(
+    plugin: &Plugin,
+    part_id: u32,
+    assembled: &mut AssembledHead,
+    hair_coloured: bool,
+    depth: u32,
+) {
     if depth > 2 {
         return;
     }
@@ -725,17 +877,26 @@ fn append_head_part(plugin: &Plugin, part_id: u32, parts: &mut Vec<String>, dept
     if part.type_str() != "HDPT" {
         return;
     }
-    if form_id_from_field(part, b"PNAM") == Some(HDPT_TYPE_FACE) {
+    let part_type = form_id_from_field(part, b"PNAM");
+    if part_type == Some(HDPT_TYPE_FACE) {
         return;
     }
+    let hair_coloured = hair_coloured
+        || matches!(
+            part_type,
+            Some(HDPT_TYPE_HAIR) | Some(HDPT_TYPE_FACIAL_HAIR) | Some(HDPT_TYPE_BROWS)
+        );
     if let Some(model) = part.field(b"MODL").map(|f| f.as_str()) {
         if !model.is_empty() {
-            parts.push(model.to_string());
+            assembled.parts.push(model.to_string());
+            if hair_coloured {
+                assembled.hair_parts.push(model.to_string());
+            }
         }
     }
     for extra_field in part.fields(b"HNAM") {
         for extra_id in form_id_list(extra_field) {
-            append_head_part(plugin, extra_id, parts, depth + 1);
+            append_head_part(plugin, extra_id, assembled, hair_coloured, depth + 1);
         }
     }
 }
@@ -1211,15 +1372,35 @@ pub fn resolve_npc(
     // head — the documented remainder of the 1,187.
     let mut head_parts: Vec<String> = Vec::new();
     let mut head_donor: Option<u32> = None;
+    // G4 render inputs — populated ONLY in the C12-assembled
+    // branch below (the donor path). A with-file NPC's FaceGen
+    // result already bakes all of this; it keeps the defaults.
+    let mut head_texture_set: Option<HeadTextureSet> = None;
+    let mut hair_color: Option<[f32; 3]> = None;
+    let mut hair_parts: Vec<String> = Vec::new();
     if let Some(head) = facegen_path(npc_form_id) {
         if index.facegen_file_exists(npc_form_id) {
             parts.push(head.clone());
             head_parts.push(head);
         } else if let Some(donor) = &donor {
             if let Some(assembled) = assemble_head(plugin, index, donor) {
-                head_parts = assembled.clone();
-                parts.extend(assembled);
+                head_parts = assembled.parts.clone();
+                parts.extend(assembled.parts);
+                hair_parts = assembled.hair_parts;
                 head_donor = Some(donor.form_id);
+                // G4: resolve the donor's FTST + HCLF into the
+                // scene's render inputs. A set/colour that
+                // fails to resolve stays `None` — the head
+                // renders with the NIF's own textures and no
+                // tint rather than a guessed appearance.
+                if let Some(appearance) = &donor_appearance {
+                    head_texture_set = appearance
+                        .head_texture_set
+                        .and_then(|id| resolve_head_texture_set(plugin, id));
+                    hair_color = appearance
+                        .hair_color
+                        .and_then(|id| resolve_hair_color(plugin, id));
+                }
             }
         }
     }
@@ -1228,6 +1409,9 @@ pub fn resolve_npc(
         female,
         head_parts,
         head_donor,
+        head_texture_set,
+        hair_color,
+        hair_parts,
         donor_appearance,
     })
 }
@@ -2292,7 +2476,7 @@ mod tests {
         // The assembled head is exactly the donor's authored set.
         assert_eq!(
             models.head_parts,
-            assemble_head(&plugin, &index, &donor).unwrap()
+            assemble_head(&plugin, &index, &donor).unwrap().parts
         );
         // The pick is deterministic: same NPC, same donor, always.
         let again = resolve_npc(&plugin, &index, C12_GUARD).unwrap();
@@ -2315,7 +2499,7 @@ mod tests {
         assert_eq!(models.female, donor.female);
         assert_eq!(
             models.head_parts,
-            assemble_head(&plugin, &index, &donor).unwrap()
+            assemble_head(&plugin, &index, &donor).unwrap().parts
         );
         assert_eq!(models.head_parts[0], if donor.female { FEMALE_HEAD_MODEL } else { MALE_HEAD_MODEL });
         assert!(models.parts.len() > models.head_parts.len());
@@ -2531,6 +2715,122 @@ mod tests {
             }
             assert_eq!(app.morph_presets, Some(nama), "guard {guard:#010x} NAMA");
         }
+    }
+
+    /// G4 acceptance on the REAL data (§141 §2.2 steps 1–2):
+    /// each guard's assembled head resolves the donor's FTST
+    /// into its eight slot paths, the donor's HCLF into the
+    /// linear hair colour, and the hair-coloured part subset —
+    /// value for value against an independent extraction
+    /// (`work-m12/g4_ground_truth.py`, a Python field reader;
+    /// linear values from the same piecewise EOTF the resolver
+    /// applies, computed in Python). The with-file control
+    /// (Delphine) resolves NONE of it: the donor path only.
+    #[test]
+    fn g4_guard_head_appearance_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        let male = "textures\\Actors\\Character\\Male";
+        let female = "textures\\Actors\\Character\\Female";
+        let parts = "Actors\\Character\\Character Assets";
+        let male_slots = |detail: &str| {
+            [
+                Some(format!("{male}\\MaleHead.dds")),
+                Some(format!("{male}\\MaleHead_msn.dds")),
+                None,
+                Some(format!("{male}\\MaleHead_sk.dds")),
+                Some(format!("{male}\\{detail}")),
+                None,
+                None,
+                Some(format!("{male}\\MaleHead_S.dds")),
+            ]
+        };
+        // (guard, FTST, slots, linear hair colour, hair parts)
+        let table: [(u32, u32, [Option<String>; 8], [f32; 3], Vec<&str>); 5] = [
+            (
+                0x0002_74ab,
+                0x0007_325a,
+                male_slots("MaleHeadDetail_Rough02.dds"),
+                [0.020289, 0.019382, 0.016807],
+                vec!["Hair\\MaleHumanOldHair03.nif", "Beards\\HumanBeardShort29.nif", "FaceParts\\MaleBrows.nif"],
+            ),
+            (
+                0x0002_74ad,
+                0x000d_071e,
+                male_slots("MaleHeadDetail_Age40Rough.dds"),
+                [0.102242, 0.114435, 0.141263],
+                vec!["Beards\\HumanBeardShort01.nif", "Hair\\MaleHumanOldHair06.nif", "Hair\\MaleHumanOldHair06_hairline.nif", "FaceParts\\MaleBrows.nif"],
+            ),
+            (
+                0x0002_74ae,
+                0x000d_071d,
+                male_slots("MaleHeadDetail_Age40.dds"),
+                [0.029557, 0.016807, 0.015209],
+                vec!["FaceParts\\MaleBrows.nif", "Beards\\HumanBeardShort04.nif", "Hair\\MaleRedGuardHair01.nif"],
+            ),
+            (
+                0x0002_74af,
+                0x0003_b522,
+                [
+                    Some(format!("{female}\\FemaleHead.dds")),
+                    Some(format!("{female}\\FemaleHead_msn.dds")),
+                    None,
+                    Some(format!("{female}\\FemaleHead_sk.dds")),
+                    Some(format!("{male}\\BlankDetailmap.dds")),
+                    None,
+                    None,
+                    Some(format!("{female}\\FemaleHead_S.dds")),
+                ],
+                [0.029557, 0.016807, 0.015209],
+                vec!["Hair\\Female\\Hair06.nif", "Hair\\Female\\Hairline06.nif", "FaceParts\\FemaleBrows.nif"],
+            ),
+            (
+                0x0002_74b0,
+                0x0007_3259,
+                male_slots("MaleHeadDetail_Rough01.dds"),
+                [0.082283, 0.074214, 0.040915],
+                vec!["Hair\\Male\\Hair13.nif", "Hair\\Male\\Hairline13.nif", "Beards\\HumanBeardLong13.nif", "Beards\\HumanBeardLong13_1bit.nif", "FaceParts\\MaleBrows.nif"],
+            ),
+        ];
+        for (guard, ftst, slots, colour, hair) in table {
+            let models = resolve_npc(&plugin, &index, guard)
+                .unwrap_or_else(|| panic!("guard {guard:#010x} did not resolve"));
+            let set = models
+                .head_texture_set
+                .unwrap_or_else(|| panic!("guard {guard:#010x}: no head texture set"));
+            assert_eq!(set.form_id, ftst, "guard {guard:#010x} FTST");
+            assert_eq!(set.slots, slots, "guard {guard:#010x} TXST slots");
+            let got = models
+                .hair_color
+                .unwrap_or_else(|| panic!("guard {guard:#010x}: no hair colour"));
+            for (a, e) in got.iter().zip(colour.iter()) {
+                assert!((a - e).abs() < 1e-5, "guard {guard:#010x} hair colour {a} vs {e}");
+            }
+            let want: Vec<String> = hair
+                .iter()
+                .map(|h| format!("{parts}\\{h}"))
+                .collect();
+            assert_eq!(models.hair_parts, want, "guard {guard:#010x} hair parts");
+            // Every hair part is a head part; the base and the
+            // eyes are never among them.
+            for h in &models.hair_parts {
+                assert!(models.head_parts.contains(h), "guard {guard:#010x} hair part {h}");
+            }
+            assert!(!models.hair_parts.contains(&models.head_parts[0]));
+        }
+        // With-file control: Delphine's FaceGen file exists in
+        // the real set, so the donor path never runs — no FTST
+        // resolution, no hair colour, no hair parts, even
+        // though her own record carries an appearance block.
+        let delphine = resolve_npc(&plugin, &index, 0x0001_3478)
+            .expect("Delphine resolves");
+        assert!(delphine.head_donor.is_none());
+        assert!(delphine.head_texture_set.is_none());
+        assert!(delphine.hair_color.is_none());
+        assert!(delphine.hair_parts.is_empty());
     }
 
     /// G1 acceptance, morph weights (§141): the 18 NAM9 weights
