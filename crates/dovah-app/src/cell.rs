@@ -38,7 +38,7 @@
 //!   (and ~139 other Riverwood refs) goes missing.
 
 use crate::land::{decode_land, LandData, CELL_SPAN};
-use crate::npc::{npc_is_creature, resolve_npc, NpcIndex};
+use crate::npc::{npc_is_creature_resolved, resolve_npc, NpcIndex};
 use bevy::ecs::prelude::Resource;
 use dovah_esm::water::{
     parse_cell_water, parse_watr, parse_wrld_water, resolve_water_level, WaterSurface,
@@ -499,7 +499,10 @@ pub struct PlacedObject {
     pub is_actor: bool,
     /// True when the actor is a creature (its NPC_ base's race
     /// lacks the FaceGen-head flag — chicken, cow, horse,
-    /// dragon...). Skyrim has no CREA record type; creatures
+    /// dragon... — AND its template chain yields no appearance
+    /// donor; the classification is donor-aware, G3/§141, so the
+    /// Sons guards' junk FoxRace no longer misclassifies them).
+    /// Skyrim has no CREA record type; creatures
     /// ARE NPC_ records, so the record type cannot tell them
     /// apart. Creatures get no human body (`resolve_npc`
     /// returns None for them) and are not talkable unless they
@@ -1138,8 +1141,10 @@ fn append_objects(
         // Actors: resolve the NPC_ record to its model parts
         // (body, outfit, FaceGen head). An unresolvable NPC keeps
         // an empty list and renders as a capsule in the scene.
-        // Creatures resolve to nothing (see `npc_is_creature`) —
-        // they are animals, not people in animal suits.
+        // Creatures resolve to nothing — they are animals, not
+        // people in animal suits. The classification below is
+        // donor-aware (G3, §141) so it always agrees with this
+        // resolution.
         let (actor_models, actor_head_parts) = if is_actor {
             match resolve_npc(plugin, npc_index, base_id) {
                 Some(models) => {
@@ -1158,7 +1163,13 @@ fn append_objects(
         } else {
             (Vec::new(), Vec::new())
         };
-        let is_creature = is_actor && npc_is_creature(plugin, base_id);
+        // G3 (§141): donor-aware classification — the own-race
+        // primitive misclassified the Sons guards (FoxRace on
+        // their own records) while `resolve_npc` spawned them as
+        // people; the talk gate and the doll light key off this
+        // flag, so it must come from the same gate the resolver
+        // applies.
+        let is_creature = is_actor && npc_is_creature_resolved(plugin, base_id);
         data.objects.push(PlacedObject {
             ref_form_id: r.form_id,
             base_form_id: base_id,

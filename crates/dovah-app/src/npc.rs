@@ -119,6 +119,15 @@ pub struct NpcModels {
     /// its own parts). `None` when the FaceGen file was used or
     /// no head resolved. Diagnostics only (the load log line).
     pub head_donor: Option<u32>,
+    /// The appearance donor's authored appearance block (G1,
+    /// §141): hair colour, head texture set, QNAM, morph
+    /// weights/presets, and tint layers, parsed from the donor
+    /// record whenever a donor resolved — the record this NPC's
+    /// head parts came from, which for a self-donor NPC is the
+    /// NPC itself. `None` when no donor resolved. PARSE-ONLY:
+    /// the G4–G6 slices consume it; nothing renders from it yet
+    /// and it never alters `parts` or `head_parts`.
+    pub donor_appearance: Option<DonorAppearance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -438,6 +447,142 @@ pub struct HeadDonor {
     pub female: bool,
     /// The donor's `PNAM` head-part form IDs, in authored order.
     pub head_part_ids: Vec<u32>,
+}
+
+/// One authored tint layer from an NPC_'s tint block (G1,
+/// §141): one `(TINI, TINC, TINV, TIAS)` field group.
+/// `index` selects the layer definition in the RACE record's
+/// tint list (NordRace carries 67); `color` is the TINC rgb
+/// with its authored fourth byte (0 in all measured data);
+/// `opacity_percent` is TINV read as the u32 integer percent
+/// it is (0–100) — read as f32 it decodes to denormals, the
+/// §141 trap; `tias` is the layer's TIAS word, carried as
+/// authored (its preset semantics belong to the G5 race
+/// tint-block parse).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TintLayer {
+    pub index: u16,
+    pub color: [u8; 4],
+    pub opacity_percent: u32,
+    pub tias: u16,
+}
+
+/// An appearance donor's authored appearance block (G1, §141):
+/// the fields the placed Riverwood guards lack entirely and
+/// their C12 donors carry, parsed onto [`NpcModels`] for the
+/// G4–G6 slices (FTST substitution + hair colour, tint
+/// compositing, morphs). PARSE-ONLY: nothing renders from this
+/// data yet, and no field here changes any resolved model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DonorAppearance {
+    /// `HCLF`: the hair-colour CLFM form ID. The colour itself
+    /// is that record's CNAM rgb (asserted for the five guard
+    /// donors by the G1 test).
+    pub hair_color: Option<u32>,
+    /// `FTST`: the head texture-set TXST form ID.
+    pub head_texture_set: Option<u32>,
+    /// `QNAM`: the "texture lighting" tint, 3×f32 as authored.
+    /// The placed guards' own QNAM is 12 zero bytes — another
+    /// field the spawn must take from the donor, not the placed
+    /// record (§141).
+    pub texture_lighting: Option<[f32; 3]>,
+    /// `NAM9`: the 18 morph weights. The field is 19×f32; the
+    /// 19th value is a constant f32::MAX tail on every record
+    /// measured (the five donors and both controls) and is not
+    /// a weight.
+    pub morph_weights: Option<[f32; 18]>,
+    /// `NAMA`: the 4 morph preset indices (index 1 is −1,
+    /// unset, on every record measured).
+    pub morph_presets: Option<[i32; 4]>,
+    /// The tint layers, in authored order.
+    pub tint_layers: Vec<TintLayer>,
+}
+
+/// Parse an NPC_ record's appearance block (see
+/// [`DonorAppearance`]). Short or malformed fields read as
+/// absent rather than guessed — the fail-closed rule the rest
+/// of this module follows.
+fn parse_donor_appearance(record: &Record) -> DonorAppearance {
+    let texture_lighting = record.field(b"QNAM").and_then(|f| {
+        if f.data.len() < 12 {
+            return None;
+        }
+        Some([
+            f32::from_le_bytes(f.data[0..4].try_into().unwrap()),
+            f32::from_le_bytes(f.data[4..8].try_into().unwrap()),
+            f32::from_le_bytes(f.data[8..12].try_into().unwrap()),
+        ])
+    });
+    let morph_weights = record.field(b"NAM9").and_then(|f| {
+        if f.data.len() < 72 {
+            return None;
+        }
+        let mut weights = [0.0f32; 18];
+        for (i, w) in weights.iter_mut().enumerate() {
+            *w = f32::from_le_bytes(f.data[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        Some(weights)
+    });
+    let morph_presets = record.field(b"NAMA").and_then(|f| {
+        if f.data.len() < 16 {
+            return None;
+        }
+        let mut presets = [0i32; 4];
+        for (i, p) in presets.iter_mut().enumerate() {
+            *p = i32::from_le_bytes(f.data[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        Some(presets)
+    });
+    // Tint layers are ordered field groups: each TINI opens a
+    // layer and the following TINC/TINV/TIAS complete it. A
+    // group missing a member is dropped, never half-parsed.
+    let mut tint_layers: Vec<TintLayer> = Vec::new();
+    let mut open: Option<(u16, Option<[u8; 4]>, Option<u32>, Option<u16>)> = None;
+    fn close_layer(
+        open: &mut Option<(u16, Option<[u8; 4]>, Option<u32>, Option<u16>)>,
+        layers: &mut Vec<TintLayer>,
+    ) {
+        if let Some((index, Some(color), Some(opacity_percent), Some(tias))) = open.take() {
+            layers.push(TintLayer {
+                index,
+                color,
+                opacity_percent,
+                tias,
+            });
+        }
+    }
+    for f in &record.fields {
+        if f.field_type == *b"TINI" && f.data.len() >= 2 {
+            close_layer(&mut open, &mut tint_layers);
+            open = Some((
+                u16::from_le_bytes(f.data[0..2].try_into().unwrap()),
+                None,
+                None,
+                None,
+            ));
+        } else if f.field_type == *b"TINC" && f.data.len() >= 4 {
+            if let Some(layer) = &mut open {
+                layer.1 = Some([f.data[0], f.data[1], f.data[2], f.data[3]]);
+            }
+        } else if f.field_type == *b"TINV" && f.data.len() >= 4 {
+            if let Some(layer) = &mut open {
+                layer.2 = Some(u32::from_le_bytes(f.data[0..4].try_into().unwrap()));
+            }
+        } else if f.field_type == *b"TIAS" && f.data.len() >= 2 {
+            if let Some(layer) = &mut open {
+                layer.3 = Some(u16::from_le_bytes(f.data[0..2].try_into().unwrap()));
+            }
+        }
+    }
+    close_layer(&mut open, &mut tint_layers);
+    DonorAppearance {
+        hair_color: form_id_from_field(record, b"HCLF"),
+        head_texture_set: form_id_from_field(record, b"FTST"),
+        texture_lighting,
+        morph_weights,
+        morph_presets,
+        tint_layers,
+    }
 }
 
 /// Pick one entry of a leveled NPC list (LVLN), mirroring the
@@ -848,6 +993,32 @@ fn effective_outfit_id(plugin: &Plugin, npc: &Record) -> Option<u32> {
     None
 }
 
+/// The appearance donor's own DOFT (G2, §141): the outfit
+/// fallback for NPCs whose template chain ends in a leveled
+/// list. [`effective_outfit_id`] walks `TPLT` links between
+/// NPC_ records and stops at an LVLN — a list carries no DOFT —
+/// never consulting the entry the appearance walk picked. The
+/// Sons of Skyrim guards' chains carry no DOFT anywhere, but
+/// every LCharGuardSons entry carries DOFT → GuardSonsOutfit,
+/// so their authored outfit lives exactly here.
+///
+/// Consulted ONLY when the chain walk found no DOFT at all, so
+/// it cannot disturb the Imperial precedence question (§141,
+/// OPEN, Church's verification): the placed Imperials have a
+/// chain DOFT (0x000d33c6, Whiterun kit) and the entries carry
+/// a competing one (0x000267ef, Imperial kit); while a chain
+/// DOFT exists this fallback never fires and the chain value
+/// wins, exactly as before. The Sons have no competing DOFT,
+/// so the fallback is unambiguous for them under either
+/// reading of the template flags.
+fn donor_outfit_id(plugin: &Plugin, donor: &HeadDonor) -> Option<u32> {
+    let record = plugin.find(donor.form_id)?;
+    if record.type_str() != "NPC_" {
+        return None;
+    }
+    form_id_from_field(record, b"DOFT")
+}
+
 /// RACE `DATA` flags: a u32 at offset 32 of the 164-byte DATA
 /// field. Bit 1 (0x2) is the FaceGen-head flag — the race uses
 /// the humanoid face/body pipeline. Proven by the
@@ -900,6 +1071,34 @@ pub fn npc_is_creature(plugin: &Plugin, npc_form_id: u32) -> bool {
     !race_has_facegen(race)
 }
 
+/// Donor-aware creature classification (G3, §141): like
+/// [`npc_is_creature`], except an NPC whose own race lacks the
+/// FaceGen flag is still a PERSON when its template chain
+/// yields an appearance donor — the exact personhood gate
+/// [`resolve_npc`] applies, so classification and rendering
+/// can never disagree. The Sons of Skyrim guards carry FoxRace
+/// on their own records: the primitive calls them creatures
+/// while the resolver spawns them as people, which broke the
+/// talk gate (`dialogue.rs`) and the interior doll light
+/// (`scene.rs`) for Sons01/02. A true creature's chain yields
+/// no donor (chicken, cow, horse, wolf, mudcrab, the test
+/// giant), so it stays a creature under this rule too. The
+/// primitive above is unchanged — its own-race semantics are
+/// what its tests assert — the fix lives at the caller, per
+/// spec.
+pub fn npc_is_creature_resolved(plugin: &Plugin, npc_form_id: u32) -> bool {
+    if !npc_is_creature(plugin, npc_form_id) {
+        return false;
+    }
+    let Some(npc) = plugin.find(npc_form_id) else {
+        return true;
+    };
+    if npc.type_str() != "NPC_" {
+        return true;
+    }
+    appearance_donor(plugin, npc).is_none()
+}
+
 /// Resolve an NPC_ record to the model paths that draw the person:
 /// body parts, outfit armor, and the head. `None` when the
 /// form ID is not an NPC_ record in this plugin — and `None` for
@@ -930,6 +1129,15 @@ pub fn resolve_npc(
         return None;
     }
     let donor = appearance_donor(plugin, npc);
+    // G1 (§141): the donor's authored appearance block rides
+    // along on the result, parse-only. The donor record is the
+    // one the head parts came from — for a self-donor NPC, the
+    // NPC itself.
+    let donor_appearance = donor.as_ref().and_then(|d| {
+        plugin
+            .find(d.form_id)
+            .map(|record| parse_donor_appearance(record))
+    });
     let own_is_person = !npc_is_creature(plugin, npc_form_id);
     if !own_is_person && donor.is_none() {
         return None;
@@ -960,7 +1168,14 @@ pub fn resolve_npc(
     // returns None for a non-ARMO, so any outfit whose entries
     // are lists (the Riverwood guards: ONE LVLI entry) rendered
     // with no outfit at all — the v0.4.6 naked guard.
-    if let Some(outfit_id) = effective_outfit_id(plugin, npc) {
+    // G2 (§141): when the TPLT-chain walk finds no DOFT at all
+    // (the Sons — their chains end in a leveled list), fall back
+    // to the appearance donor's own DOFT. The fallback never
+    // fires when a chain DOFT exists, so the Imperial guards'
+    // resolution is unchanged (see `donor_outfit_id`).
+    let outfit_id = effective_outfit_id(plugin, npc)
+        .or_else(|| donor.as_ref().and_then(|d| donor_outfit_id(plugin, d)));
+    if let Some(outfit_id) = outfit_id {
         if let Some(outfit) = plugin.find(outfit_id) {
             for inam in outfit.fields(b"INAM") {
                 for entry_id in form_id_list(inam) {
@@ -1013,6 +1228,7 @@ pub fn resolve_npc(
         female,
         head_parts,
         head_donor,
+        donor_appearance,
     })
 }
 
@@ -2228,5 +2444,362 @@ mod tests {
             ap < 0.5,
             "assembled head bind pitch deviation {ap:.3} deg with overrides"
         );
+    }
+
+    /// G1 unit proof (§141): TINV is read as the u32 percent it
+    /// is (the authored bytes of 100 must not come back as the
+    /// f32 denormal 1.4e-43), and an incomplete tint group is
+    /// dropped rather than half-parsed.
+    #[test]
+    fn g1_parse_appearance_reads_tinv_as_percent() {
+        let rec = record(
+            b"NPC_",
+            0x0000_9999,
+            vec![
+                id_field(b"HCLF", 0x0000_1234),
+                id_field(b"FTST", 0x0000_5678),
+                // One complete tint group.
+                field(b"TINI", 1u16.to_le_bytes().to_vec()),
+                field(b"TINC", vec![10, 20, 30, 0]),
+                field(b"TINV", 100u32.to_le_bytes().to_vec()),
+                field(b"TIAS", 7u16.to_le_bytes().to_vec()),
+                // One incomplete group (no TINV): dropped.
+                field(b"TINI", 2u16.to_le_bytes().to_vec()),
+                field(b"TINC", vec![1, 2, 3, 0]),
+                field(b"TIAS", 9u16.to_le_bytes().to_vec()),
+            ],
+        );
+        let app = parse_donor_appearance(&rec);
+        assert_eq!(app.hair_color, Some(0x0000_1234));
+        assert_eq!(app.head_texture_set, Some(0x0000_5678));
+        assert_eq!(
+            app.tint_layers,
+            vec![TintLayer {
+                index: 1,
+                color: [10, 20, 30, 0],
+                opacity_percent: 100,
+                tias: 7,
+            }]
+        );
+        assert_eq!(app.texture_lighting, None);
+        assert_eq!(app.morph_weights, None);
+        assert_eq!(app.morph_presets, None);
+    }
+
+    /// G1 acceptance on the REAL data (§141): each Riverwood
+    /// guard's resolved donor carries its authored appearance
+    /// block onto `NpcModels`, value for value — HCLF (and the
+    /// CLFM's CNAM rgb), FTST, QNAM, NAMA. Ground truth was
+    /// extracted independently of this parser
+    /// (`work-m12/g1g3_ground_truth.py`, a Python field reader)
+    /// and matches the §141 spec table.
+    #[test]
+    fn g1_donor_appearance_blocks_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        // (guard, donor, HCLF, CLFM CNAM rgb, FTST, QNAM, NAMA)
+        let table: [(u32, u32, u32, [u8; 3], u32, [f32; 3], [i32; 4]); 5] = [
+            (0x0002_74ab, 0x000a_a913, 0x000a_0433, [39, 38, 35], 0x0007_325a,
+             [0.717647, 0.611765, 0.568627], [13, -1, 11, 5]),
+            (0x0002_74ad, 0x000a_a8fc, 0x000a_0438, [90, 95, 105], 0x000d_071e,
+             [0.509804, 0.427451, 0.356863], [18, -1, 11, 9]),
+            (0x0002_74ae, 0x000a_a936, 0x000a_0431, [48, 35, 33], 0x000d_071d,
+             [0.509804, 0.427451, 0.356863], [9, -1, 18, 5]),
+            (0x0002_74af, 0x000a_a922, 0x000a_0431, [48, 35, 33], 0x0003_b522,
+             [0.72549, 0.701961, 0.666667], [4, -1, 20, 5]),
+            (0x0002_74b0, 0x000a_a932, 0x000a_042f, [81, 77, 57], 0x0007_3259,
+             [0.776471, 0.690196, 0.658824], [14, -1, 17, 15]),
+        ];
+        for (guard, donor_id, hclf, cnam_rgb, ftst, qnam, nama) in table {
+            let models = resolve_npc(&plugin, &index, guard)
+                .unwrap_or_else(|| panic!("guard {guard:#010x} did not resolve"));
+            assert_eq!(models.head_donor, Some(donor_id), "guard {guard:#010x} donor");
+            let app = models
+                .donor_appearance
+                .unwrap_or_else(|| panic!("guard {guard:#010x}: no donor appearance block"));
+            assert_eq!(app.hair_color, Some(hclf), "guard {guard:#010x} HCLF");
+            let clfm = plugin.find(hclf).expect("CLFM record");
+            let cnam = clfm.field(b"CNAM").expect("CLFM CNAM");
+            assert_eq!(&cnam.data[0..3], &cnam_rgb, "guard {guard:#010x} hair rgb");
+            assert_eq!(app.head_texture_set, Some(ftst), "guard {guard:#010x} FTST");
+            let q = app.texture_lighting.expect("donor QNAM");
+            for (a, e) in q.iter().zip(qnam.iter()) {
+                assert!((a - e).abs() < 1e-6, "guard {guard:#010x} QNAM {a} vs {e}");
+            }
+            assert_eq!(app.morph_presets, Some(nama), "guard {guard:#010x} NAMA");
+        }
+    }
+
+    /// G1 acceptance, morph weights (§141): the 18 NAM9 weights
+    /// per donor, against the same independent extraction. (The
+    /// field's 19th value, the f32::MAX tail, is not a weight
+    /// and is not carried.)
+    #[test]
+    fn g1_donor_morph_weights_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        let table: [(u32, [f32; 18]); 5] = [
+            (0x0002_74ab, [0.4, 0.3, 0.5, -1.0, 0.4, 0.1, -0.2, 0.1, 0.3, -0.4, -0.2, -0.1, -0.04, 0.6, 0.4, 0.3, -0.5, 0.7]),
+            (0x0002_74ad, [-0.1, -0.3, -0.6, -1.0, -0.4, 0.8, -0.2, -0.1, 0.1, 0.1, -0.4, 0.1, 0.16, -0.1, -0.46, 0.1, -0.3, 0.3]),
+            (0x0002_74ae, [0.06, -0.22, 0.0, -0.2, 0.24, -0.2, 0.1, 0.12, -0.12, 0.2, 0.44, 0.62, -0.14, -0.3, 0.1, -0.2, 0.1, -1.0]),
+            (0x0002_74af, [-0.3, -0.8, 0.1, 0.8, -0.5, 0.5, -0.4, -0.1, -0.3, -1.0, 1.0, 0.6, -0.3, -0.1, 1.0, 0.7, 0.0, -0.5]),
+            (0x0002_74b0, [0.1, -0.24, 0.38, -0.18, -0.36, 0.32, 1.0, 0.2, 0.14, 0.0, 0.1, 0.2, -0.04, -0.1, -0.6, 0.2, 0.5, -0.3]),
+        ];
+        for (guard, expected) in table {
+            let models = resolve_npc(&plugin, &index, guard)
+                .unwrap_or_else(|| panic!("guard {guard:#010x} did not resolve"));
+            let weights = models
+                .donor_appearance
+                .expect("donor appearance block")
+                .morph_weights
+                .expect("donor NAM9");
+            for (i, (a, e)) in weights.iter().zip(expected.iter()).enumerate() {
+                assert!(
+                    (a - e).abs() < 1e-6,
+                    "guard {guard:#010x} NAM9[{i}] {a} vs {e}"
+                );
+            }
+        }
+    }
+
+    /// G1 acceptance, tint layers (§141): every donor's full
+    /// layer list — index, TINC rgb+0, TINV percent, TIAS — in
+    /// authored order, against the independent extraction.
+    #[test]
+    fn g1_donor_tint_layers_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        // (guard, [(TINI, TINC rgb+0, TINV percent, TIAS)])
+        let table: [(u32, &[(u16, [u8; 4], u32, u16)]); 5] = [
+            (0x0002_74ab, &[
+                (1, [183, 156, 145, 0], 100, 76), (7, [169, 84, 82, 0], 38, 116),
+                (8, [169, 84, 82, 0], 19, 120), (9, [67, 4, 1, 0], 42, 129),
+                (10, [169, 84, 82, 0], 38, 134), (12, [67, 4, 1, 0], 42, 143),
+                (21, [0, 0, 0, 0], 0, 151), (22, [0, 0, 0, 0], 0, 175),
+                (25, [0, 0, 0, 0], 42, 587),
+            ]),
+            (0x0002_74ad, &[
+                (1, [130, 109, 91, 0], 100, 78), (2, [80, 9, 1, 0], 50, 88),
+                (3, [67, 4, 1, 0], 42, 95), (9, [67, 4, 1, 0], 42, 129),
+                (10, [169, 84, 82, 0], 38, 134), (21, [0, 0, 0, 0], 0, 151),
+                (22, [0, 0, 0, 0], 0, 175), (25, [0, 0, 0, 0], 0, 587),
+            ]),
+            (0x0002_74ae, &[
+                (1, [130, 109, 91, 0], 100, 78), (5, [169, 84, 82, 0], 38, 102),
+                (7, [169, 84, 82, 0], 38, 116), (8, [169, 84, 82, 0], 19, 120),
+                (9, [67, 4, 1, 0], 42, 129), (10, [67, 4, 1, 0], 42, 135),
+                (21, [26, 73, 87, 0], 0, 164), (22, [26, 73, 87, 0], 0, 188),
+                (37, [26, 73, 87, 0], 0, 212), (38, [26, 73, 87, 0], 0, 236),
+                (39, [26, 73, 87, 0], 0, 260), (40, [26, 73, 87, 0], 0, 284),
+                (41, [26, 73, 87, 0], 0, 308), (42, [26, 73, 87, 0], 0, 332),
+                (23, [26, 73, 87, 0], 0, 356), (43, [26, 73, 87, 0], 0, 380),
+                (60, [26, 73, 87, 0], 0, 404), (61, [26, 73, 87, 0], 0, 428),
+                (62, [26, 73, 87, 0], 0, 452), (63, [26, 73, 87, 0], 0, 476),
+                (64, [255, 255, 255, 0], 0, 486), (19, [0, 0, 0, 0], 58, 583),
+                (25, [0, 0, 0, 0], 42, 587),
+            ]),
+            (0x0002_74af, &[
+                (24, [185, 179, 170, 0], 100, 603), (26, [67, 4, 1, 0], 69, 613),
+                (27, [0, 0, 0, 0], 100, 630), (28, [169, 84, 82, 0], 45, 632),
+                (30, [169, 84, 82, 0], 47, 654), (31, [15, 4, 64, 0], 35, 659),
+                (32, [169, 84, 82, 0], 72, 664), (33, [169, 84, 82, 0], 47, 671),
+                (44, [0, 0, 0, 0], 0, 685), (45, [0, 0, 0, 0], 0, 709),
+                (46, [0, 0, 0, 0], 0, 733), (47, [0, 0, 0, 0], 0, 757),
+                (48, [0, 0, 0, 0], 0, 781), (49, [0, 0, 0, 0], 0, 805),
+                (50, [0, 0, 0, 0], 0, 829), (51, [0, 0, 0, 0], 0, 853),
+                (52, [0, 0, 0, 0], 0, 877), (53, [0, 0, 0, 0], 0, 901),
+                (55, [255, 255, 255, 0], 0, 924), (56, [255, 255, 255, 0], 0, 948),
+                (57, [255, 255, 255, 0], 0, 972), (36, [0, 0, 0, 0], 100, 1124),
+                (54, [0, 0, 0, 0], 0, 1126), (65, [0, 0, 0, 0], 42, 1131),
+            ]),
+            (0x0002_74b0, &[
+                (1, [198, 176, 168, 0], 100, 75), (2, [169, 84, 82, 0], 38, 86),
+                (3, [80, 9, 1, 0], 50, 96), (7, [169, 84, 82, 0], 38, 116),
+                (8, [169, 84, 82, 0], 19, 120), (9, [169, 84, 82, 0], 38, 128),
+                (10, [169, 84, 82, 0], 38, 134), (21, [253, 253, 253, 0], 0, 153),
+                (22, [253, 253, 253, 0], 0, 177), (37, [253, 253, 253, 0], 0, 201),
+                (38, [253, 253, 253, 0], 0, 225), (39, [253, 253, 253, 0], 0, 249),
+                (40, [253, 253, 253, 0], 0, 273), (25, [0, 0, 0, 0], 42, 587),
+            ]),
+        ];
+        for (guard, expected) in table {
+            let models = resolve_npc(&plugin, &index, guard)
+                .unwrap_or_else(|| panic!("guard {guard:#010x} did not resolve"));
+            let app = models.donor_appearance.expect("donor appearance block");
+            let got: Vec<(u16, [u8; 4], u32, u16)> = app
+                .tint_layers
+                .iter()
+                .map(|l| (l.index, l.color, l.opacity_percent, l.tias))
+                .collect();
+            assert_eq!(
+                got.as_slice(),
+                expected,
+                "guard {guard:#010x} tint layers"
+            );
+        }
+    }
+
+    /// G2 acceptance on the REAL data (§141): the Sons' outfit
+    /// resolves through the donor fallback to the Stormcloak
+    /// set; the Imperial guards' outfit resolution is exactly
+    /// the pre-G2 chain behaviour (own DOFT → Whiterun kit).
+    #[test]
+    fn g2_sons_outfit_donor_fallback_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        let has = |parts: &[String], needle: &str| parts.iter().any(|p| p == needle);
+        // The chain walk still finds no DOFT for any Son — the
+        // donor fallback is what dresses them.
+        for son in [0x0002_74aeu32, 0x0002_74af, 0x0002_74b0] {
+            let record = plugin.find(son).unwrap();
+            assert_eq!(
+                effective_outfit_id(&plugin, record),
+                None,
+                "son {son:#010x} chain DOFT"
+            );
+        }
+        // Male donors (Sons01 → EncGuardSonsM04, Sons03 →
+        // EncGuardSonsM01): the full Stormcloak set, full-face
+        // helm included; no shield (that is the Whiterun kit).
+        for son in [0x0002_74aeu32, 0x0002_74b0] {
+            let models = resolve_npc(&plugin, &index, son)
+                .unwrap_or_else(|| panic!("son {son:#010x} did not resolve"));
+            for want in [
+                "Armor\\StormCloaks\\CuirassM_1.nif",
+                "Armor\\StormCloaks\\GlovesM_1.nif",
+                "Armor\\StormCloaks\\BootsM_1.nif",
+                "Armor\\StormCloaks\\HelmM_1.nif",
+            ] {
+                assert!(
+                    has(&models.parts, want),
+                    "son {son:#010x} missing {want}: {:?}",
+                    models.parts
+                );
+            }
+            assert!(
+                !models.parts.iter().any(|p| p.contains("shield")),
+                "son {son:#010x} wears a shield: {:?}",
+                models.parts
+            );
+        }
+        // Female donor (Sons02 → EncGuardSonsF01): the female
+        // set. The boots ARMA is male-only (no MOD3), so she
+        // wears no boots — the documented male-only behaviour,
+        // not a fallback gap.
+        let sons02 = resolve_npc(&plugin, &index, 0x0002_74af).unwrap();
+        for want in [
+            "Armor\\StormCloaks\\CuirassF_1.nif",
+            "Armor\\StormCloaks\\GlovesF_1.nif",
+            "Armor\\StormCloaks\\HelmetF_1.nif",
+        ] {
+            assert!(
+                has(&sons02.parts, want),
+                "Sons02 missing {want}: {:?}",
+                sons02.parts
+            );
+        }
+        assert!(!has(&sons02.parts, "Armor\\StormCloaks\\BootsM_1.nif"));
+        // Imperial control: own DOFT wins, exactly as pre-G2 —
+        // Whiterun cuirass + boots + shield + helm, and NO
+        // gauntlets (the Whiterun set has none; the Imperial-kit
+        // entries' DOFT is never consulted).
+        for imp in [0x0002_74abu32, 0x0002_74ac, 0x0002_74ad] {
+            let record = plugin.find(imp).unwrap();
+            assert_eq!(
+                effective_outfit_id(&plugin, record),
+                Some(0x000d_33c6),
+                "imperial {imp:#010x} chain DOFT"
+            );
+            let models = resolve_npc(&plugin, &index, imp)
+                .unwrap_or_else(|| panic!("imperial {imp:#010x} did not resolve"));
+            for want in [
+                "Armor\\StormCloaks\\CuirassM_1.nif",
+                "Armor\\StormCloaks\\BootsM_1.nif",
+                "Armor\\StormCloaks\\shield.nif",
+                "Armor\\StormCloaks\\HelmM_1.nif",
+            ] {
+                assert!(
+                    has(&models.parts, want),
+                    "imperial {imp:#010x} missing {want}: {:?}",
+                    models.parts
+                );
+            }
+            assert!(
+                !models.parts.iter().any(|p| p.contains("Gloves")),
+                "imperial {imp:#010x} gained gauntlets — precedence changed: {:?}",
+                models.parts
+            );
+        }
+    }
+
+    /// G3 on the synthetic C12 fixtures (§141): the Sons mirror
+    /// flips to person under the donor-aware rule; the chicken
+    /// and the creature-raced template chain do not.
+    #[test]
+    fn g3_creature_classification_fixtures() {
+        let (plugin, _index) = c12_plugin();
+        // The primitive still calls the mirror a creature...
+        assert!(npc_is_creature(&plugin, C12_SONS));
+        // ...the resolved rule agrees with the resolver: person.
+        assert!(!npc_is_creature_resolved(&plugin, C12_SONS));
+        assert!(npc_is_creature_resolved(&plugin, C12_CHICKEN));
+        assert!(npc_is_creature_resolved(&plugin, C12_DRAUGR_NPC));
+    }
+
+    /// G3 acceptance on the REAL data (§141): the donor-aware
+    /// classification agrees with the resolver for every placed
+    /// Riverwood guard; the own-race primitive is unchanged
+    /// (Sons01/02 still read as creatures through it — the fix
+    /// is at the caller, per spec); true creatures stay
+    /// creatures under both rules.
+    #[test]
+    fn g3_creature_classification_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        // Primitive unchanged: Sons01/02 creature, Sons03 (own
+        // race DefaultRace) already a person — the control.
+        assert!(npc_is_creature(&plugin, 0x0002_74ae));
+        assert!(npc_is_creature(&plugin, 0x0002_74af));
+        assert!(!npc_is_creature(&plugin, 0x0002_74b0));
+        // Resolved: all six placed guards are people (the five
+        // file-less plus Imperial02, who has a FaceGen file).
+        for guard in [
+            0x0002_74abu32, 0x0002_74ac, 0x0002_74ad, 0x0002_74ae, 0x0002_74af, 0x0002_74b0,
+        ] {
+            assert!(
+                !npc_is_creature_resolved(&plugin, guard),
+                "guard {guard:#010x} classified creature"
+            );
+        }
+        // With-file control: Delphine is a person under both.
+        assert!(!npc_is_creature(&plugin, 0x0001_3478));
+        assert!(!npc_is_creature_resolved(&plugin, 0x0001_3478));
+        // The village creatures stay creatures.
+        for creature in [
+            0x000a_91a0u32, // EncChicken
+            0x0002_3a90,    // EncCow
+            0x0002_3ab2,    // EncHorseSaddledBrown
+            0x0002_3abe,    // EncWolf
+            0x0008_cacc,    // LvlMudcrab
+            0x0001_e62a,    // Stump (the dog)
+            0x0004_8d97,    // TestGiantActor
+        ] {
+            assert!(
+                npc_is_creature_resolved(&plugin, creature),
+                "creature {creature:#010x} classified person"
+            );
+        }
     }
 }
