@@ -11355,3 +11355,83 @@ Step 1 hygiene (both touch scene.rs material sites — sequenced
 under one owner). Wave 3 unchanged: C12 guards slice;
 animation (dovah-hkx → Orgnar idle). Combat/forge halts stand;
 no APK until the v0.4.35 trials conclude.
+
+## §136 — Wave 2 complete (sconce detail review, water Step 0, XEMI, water Step 1); Wave 3 opened
+
+### §136.1 Wave 2a reviewed in detail (Jarvis)
+
+Defect 5 (988727a): before coding, Ultron re-probed the real
+files byte-exactly (color controller 34 B with trailing
+controlled-color u32 = 1; NiPoint3Interpolator 16 B;
+NiPosData 288 B, 7 quadratic keys, tangents zero; key 0 equals
+the shader's emissive colour to the last bit). dovah-nif
+parsers degrade-to-Unknown per the E1 rule; EmissiveColorAnim
+mirrors UvOffsetAnim (Hermite eval in authored sRGB, then
+sRGB→linear × multiple — eval(0) equals the static
+Mesh::emissive exactly). App side: new emissive_anim.rs
+(absolute-time, like the UV scroll); scene.rs contact confined
+to the material path (cache key + emissive_anim_bits, merge
+gate, component attach at both spawn sites, build log line for
+the phone acceptance check). Suites: dovah-nif 50+19/0,
+dovah-app 544/0/1 at the combined HEAD. Water Step 0 (eca6fb7)
+as recorded in the §135 plan: override branch absolute,
+fall-through verbatim; phone path unreachable by construction
+(the only non-test AnimTimeOverride insert is lib.rs's
+screenshot branch) and pinned by the regression test.
+
+### §136.2 Defect 4 XEMI — IMPLEMENTED, commit 54bc9c0 (Ultron)
+
+Field semantics verified EMPIRICALLY before coding (throwaway
+probe over the real Skyrim.esm, then deleted): REFR 0x0005d6a8
+XEMI → REGN 0x0002a72d WeatherPineForest → RDWT tie at chance
+35 → SkyrimClear → NAM0 Effect Lighting day RGB(160,167,169)
+= linear (0.351, 0.386, 0.397). New dovah-esm::weather module
+(RDWT/NAM0 parsers, 4 tests); the app's cell.rs parses XEMI and
+resolves it at load onto PlacedObject.emittance (deviation
+from the §134 sketch: REFR parsing has always lived in the
+app's cell.rs — dovah-esm has no cell module; the pure REGN/
+WTHR parsers went to dovah-esm as planned). scene.rs scales
+the authored emissive before the material key in both material
+paths; MaterialCacheKey gains emittance_bits; per-NIF spawn
+caches key on (path, emittance bucket). No-XEMI behaviour
+byte-identical (None = identity scale, zero bucket; asserted
+in tests). HONEST NUANCE: WeatherPineForest is an ordinary
+climate region, not an FX invert-window region — the fix dims
+the inn windows ~3× with a cool tint rather than making them
+near-black. The mechanism and value are measured, not assumed;
+whether the result matches Dylan's eye is a phone question.
+Suite after this commit: 548/0/1, dovah-esm green, 0 warnings.
+Also recorded: compile-forced TEST-FIXTURE insertions in
+dialogue.rs/ruffle.rs/lib.rs/scene.rs tests (new PlacedObject
+fields as None) — insertions only, no logic; the resolver's
+LIGH branch is implemented (documented semantics, unit-tested)
+though Riverwood exercises only REGN.
+
+### §136.3 Water Step 1 — IMPLEMENTED, commit 707b86a (Ultron)
+
+spawn_water takes reflectance from watr.reflectivity (0.8 for
+DefaultWater) and metallic 0.0 via a new water_material_optics()
+helper; nothing else in the water system touched. Suite
+549/0/1, 0 warnings. Expectation per Church, unchanged: cleaner
+sun glint only — the surface stays dark until Step 2a, which
+remains GATED on the v0.4.35 experiment resolving.
+
+### §136.4 State of the Riverwood register after Wave 2
+
+Defects 1+2 IMPLEMENTED (phone acceptance pending). Defect 3
+(Embry) awaits the two-angle phone probe — no fix exists or
+will be built before it. Defect 4 IMPLEMENTED (phone
+acceptance pending; expect dim cool-tinted panes, not black).
+Defect 5 IMPLEMENTED (phone acceptance: 5-second sconce
+close-up + the build log line). Defect 6 = Wave 3 C12 slice.
+Trader door IMPLEMENTED (phone PH1–PH5 pending). Water Steps
+0+1 IMPLEMENTED; Step 2a/2b GATED (experiment). Autosave
+freshness: still unremediated, own authorization. WAVE 3
+OPENED: Cortana — C12 guards slice (asset-index-aware NPC
+resolver + HDPT head assembly for the 5 file-less guards,
+per Ultron's Defect 6 design + Church's Foundation C12);
+EDI — dovah-hkx reader core + spline sampler proof (steps
+1–3 of the §134.4 plan; engine integration is a follow-on
+assignment once the sampler is proven offline). No APK until
+the v0.4.35 trials conclude — the tree now carries Waves 1–2
+complete, awaiting one post-experiment build.
