@@ -12968,3 +12968,53 @@ queued behind the runtime's own package-replay (dpkg lock);
 EDI's prototype binary is built and ready. On restore: EDI
 re-dispatch for the four captures + doc update, and Jarvis's
 §159 closing render (--no-shadows) in the same window.
+
+## §161 — Closing render: the shadow-map candidate is REFUTED; mirror residual bounded at MID +13.5% / FAR +22.1% (2026-11-29)
+
+Ultron ran §159's pre-registered closing instrument (commit
+a941ff4, handoff §10; JARVIS VERIFIED scope — handoff doc
+only; no shipping code, K, or falloff touched). The
+--no-shadows flag was verified from code AND the render log
+(effective_no_shadows → ShadowsEnabled(false) → the hearth
+light spawns shadows false; scene reports 0 shadow views vs 6
+in the shadowed build). One render (DOVAH_K=24750, §150
+balcony camera, --no-shadows), LUT-inverted, K=0 baseline,
+clipped 0.0% everywhere. RESULTS (post-exposure Y): NEAR
+shadowed 0.01857 → no-shadows 0.01893 (shadow effect +2.0%);
+MID 0.00774 → 0.00775 (+0.2%); FAR 0.02640 → 0.02641 (+0.1%).
+VERDICT: the shadow map's total effect is one to two orders
+of magnitude below the 9/14/22% residuals — the
+SHADOW_NORMAL_BIAS candidate is REFUTED (it never had room:
+geometric visibility was already 0.969–0.991). NEAR's residual
+reduces to +3.1%, inside its known ≤3.5% flame-card spill
+variance — effectively closed. MID/FAR stand at +13.5% /
++22.1% (mirror vs no-shadows measurement): RESIDUAL
+UNEXPLAINED, with the remaining candidate named by
+elimination — the normal-map frame/mip treatment (the mirror
+samples mip-0 normals via interpolated tangents; the renderer
+filters normals, and the specular they drive, at distance
+mips) — consistent with the distance-growing shape, NOT
+demonstrated; closing it needs a mirror variant replicating
+the renderer's texture filtering. Pipeline cross-check: this
+run's shadowed values reproduce §159's within +0.08% (MID) /
++0.10% (FAR).
+R15 RE-VALIDATION (§158): the anchor set is FIT (0.0% clipped
+in all captures; footprints verified; point term linear in K;
+hearth shares 100/81.4/98.8% with MID's hall-light contributor
+inside the corrected model; NEAR disclosed as the noisy
+anchor, ≤3.5% spill). The corrected vertex-normal model is
+FIT as the comparison's budget and SUPERSEDES the flat-cosine
+ratios in Church's R16 (1.23/2.55/2.07 — the refuted model):
+the ratios to validate against are the footprint-integrated
+full-model 2.218/0.605/0.273 (measured: shadowed
+2.318/0.680/0.293; no-shadow 2.443/0.717/0.293). The mirror's
+absolute-level bound at MID/FAR is named and does NOT block
+the authoritative comparison, whose registered method measures
+our renders directly against the reference (level gate first)
+and uses the mirror only as a ratio sanity check.
+FOR THE NEXT REPORT, the FAR item reads exactly: anomaly
+(inversion) cause DEMONSTRATED (§159, floor vertex normals);
+mirror absolute accuracy at MID/FAR carries a bounded,
+unexplained residual (+13.5%/+22.1%) with the shadow candidate
+refuted and the normal-map filtering candidate named, not
+demonstrated.
