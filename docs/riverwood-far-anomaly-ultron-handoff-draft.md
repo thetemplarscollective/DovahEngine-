@@ -317,3 +317,127 @@ both an order of magnitude larger than the residual.
   `analysis2.py`, `analysis3.py`, `diag-output*.txt`, LUT dump).
 
 — Ultron (renderer), §155 FAR-anomaly task
+
+## 10. Closing instrument RUN — the shadow map is NOT the residual (§159 follow-up)
+
+The §8 closing instrument was run 2026-11-29 after lavapipe's
+restoration (mesa-vulkan-drivers 25.2.8 + libegl1 +
+libxkbcommon-x11-0, dpkg-verified by the lead). One render, as
+registered: `DOVAH_K=24750`, the §150 balcony camera
+(`--camera 0.0,4.0,3.0:-7.3,0.5,0.0`), 1680×1050, `--frames 30`,
+plus `--no-shadows`. Artifact:
+`~/workspace/far-anomaly/inn-k24750-noshadows.png` (+ log);
+analysis: `~/workspace/far-anomaly/closing_analysis.py` (the
+§3 LUT-inversion machinery, unchanged; K = 0 baseline from the
+§150 sweep, point intensity zero there so it is the non-point
+floor for both captures).
+
+**Flag semantics verified from code before trusting the
+render:** `--no-shadows` resolves in lib.rs
+(`effective_no_shadows`: CLI > cfg > default) into
+`scene::ShadowsEnabled(false)`, and scene.rs's `spawn_light`
+gates the selected shadow light's `shadow_maps_enabled` on
+that resource (the gate, not the LIGH flag, decides). The
+render's own log confirms it end-to-end: `no-shadows: enabled
+(cli --no-shadows)`; the hearth light spawns `shadows false`;
+scene build reports **0 shadow views** (the shadowed §150
+build reported 6). Exit 0, screenshot saved. The flag does
+what its name says.
+
+**Per-anchor shadow-effect table** (LUT-inverted point-only
+linear Y at K = 24,750, post-exposure units, §150 boxes;
+clipped fraction 0.0% in every capture):
+
+| anchor | shadowed | no-shadows | shadow effect | effect as % of shadowed | mirror (§5) | mirror vs no-shadows |
+|---|---|---|---|---|---|---|
+| NEAR | 0.01857 | 0.01893 | +0.00037 | **+2.0%** | 0.01952 | +3.1% |
+| MID | 0.00774 | 0.00775 | +0.00001 | **+0.2%** | 0.00880 | +13.5% |
+| FAR | 0.02640 | 0.02641 | +0.00002 | **+0.1%** | 0.03224 | +22.1% |
+
+(Pipeline cross-check: this run's shadowed values reproduce
+§3's within +0.08% at MID and +0.10% at FAR; NEAR reads +3.6%
+above §3's 0.01792 — the flame-card spill variance §3 itself
+flagged in NEAR's box, fit residual 3.5%. All differences
+above are computed inside one consistent pipeline, and
+MID/FAR — the clean anchors — carry the verdict.)
+
+**VERDICT: RESIDUAL UNEXPLAINED — the shadow-map candidate is
+REFUTED.** The cube shadow map's total measured effect at the
+anchors is +2.0 / +0.2 / +0.1% of the shadowed point term,
+against residuals of 9 / 14 / 22%. At MID and FAR it is
+bounded at ≤ 0.2% — two orders of magnitude below the residual
+it was asked to explain. The distance-scaled
+`SHADOW_NORMAL_BIAS = 0.6` displacement, however large it
+looks arithmetically along these diagonal normals, does not
+in fact darken these floor anchors: the displaced lookup
+evidently still resolves to lit texels at these patches (the
+bias displaces sideways across a floor the light sees almost
+everywhere — geometric visibility was already 0.969–0.991, so
+there was never more than ~3% of true occlusion for any
+shadow mechanism to mis-handle, and the map mis-handles
+almost none of it). NEAR's residual reduces to +3.1%
+(mirror vs no-shadows), inside NEAR's known flame-spill
+capture variance — NEAR is effectively closed, with the
+shadow term contributing at most ~2 of its original ~9
+points. MID and FAR stand unexplained at **+13.5% and
++22.1%** (mirror high vs the no-shadow measurement), with the
+shadow term now excluded. By elimination, the leading
+remaining candidate is the one other term §8 named: the
+**normal-map frame / mip treatment** — the mirror samples the
+normal map at mip 0 through interpolated tangents with a
+derivative fallback, while the renderer filters the normal
+map (and the specular it drives — 14–22% of these totals) at
+distance-dependent mips with its own per-pixel frame. The
+residual's distance-growing shape (3 / 14 / 22% after shadow
+removal) is consistent with a mip-driven term; it is NOT
+demonstrated, and closing it would need a mirror variant that
+replicates the renderer's texture filtering — a new
+instrument, not this one. PNG quantisation (~1–2%) is inside
+all three numbers. Nothing here touches the §159 verdict
+(the anomaly's cause), K, the falloff law, or any shipping
+behaviour; no shipping file was modified by this run.
+
+**§158 R15 anchor re-validation (under the corrected
+vertex-normal budget):**
+
+- **Anchor set: FIT.** All three boxes are 0.0% clipped in
+  every capture including the new one; footprints verified on
+  the real geometry (§5); the point term is linear in K
+  (§3); hearth shares are 100 / 81.4 / 98.8% of the corrected
+  model totals, with MID's one secondary contributor (the
+  entrance hall light, 18.6% of MID's footprint) inside the
+  model rather than outside it. Disclosed weakness: NEAR's
+  box carries flame-card spill worth ≤ ~3.5% capture-to-
+  capture variance — it is the noisiest anchor and should be
+  read last in any crossing test. MID and FAR are clean to
+  0.1–0.2%.
+- **Corrected model: FIT as the comparison's budget — and it
+  supersedes R16's flat-cosine ratios.** Church's R16 text
+  still quotes the flat budget (NEAR/MID 1.23, NEAR/FAR 2.55,
+  MID/FAR 2.07); those numbers belong to the refuted model
+  and must not be used. The ratios the authoritative
+  comparison should validate against are the footprint-
+  integrated full-model ratios **2.218 / 0.605 / 0.273**.
+  Measured ratios: shadowed 2.318 / 0.680 / 0.293; no-shadow
+  2.443 / 0.717 / 0.293 — agreement within ~5–18% per leg,
+  worst on the NEAR/FAR leg (NEAR's spill variance plus
+  FAR's absolute residual both land on that leg).
+- **What still isn't fit — one named bound.** The mirror's
+  ABSOLUTE level at MID/FAR remains +13.5 / +22.1% high
+  (above), cause undemonstrated (normal-map frame/mip
+  candidate). This bounds the mirror as an absolute
+  predictor; it does **not** block the authoritative
+  comparison, whose registered method (Church §7) measures
+  OUR RENDERS directly against the Skyrim reference — level
+  gate first, crossings second — and uses the mirror only as
+  a ratio sanity check, the role in which it is validated.
+  If any future instrument needs the mirror as an absolute
+  predictor, the normal-map filtering term must be closed
+  first. With that bound stated, R15's requirement
+  ("demonstrated cause, or a bound that lets the analysis
+  correct/exclude honestly") is met for the anchors
+  themselves: the anomaly's cause is demonstrated (§§5–6),
+  and the residual is bounded per anchor with its candidate
+  named.
+
+— Ultron (renderer), §159 closing-instrument follow-up
