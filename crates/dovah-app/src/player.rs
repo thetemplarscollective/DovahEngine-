@@ -218,17 +218,41 @@ pub const SPRINT_SPEEDS: MoveSpeeds = MoveSpeeds {
 /// ellipse — diagonal-forward runs at 5.29, not 5.29·√2.
 /// `analog` scales the result for joystick deflection
 /// (keyboard passes 1.0). Pure — unit-tested.
+///
+/// Zero-cap rule (§171): a movement cap of ZERO removes that
+/// axis from the blend entirely — its ellipse term is dropped
+/// and the wish's component on that axis is discarded. This
+/// defines only the degenerate case the records force (the
+/// Sprinting record's lateral cap is 0): pure-forward sprint
+/// returns the forward cap exactly, a pure-lateral sprint
+/// wish returns zero, and a diagonal sprint proceeds on its
+/// forward component alone. The rule is general — it applies
+/// to any axis whose cap is 0, in any table — and the blend's
+/// projection weighting for positive caps is unchanged.
 pub fn wish_velocity(table: &MoveSpeeds, fwd: Vec3, rgt: Vec3, wish: Vec3, analog: f32) -> Vec3 {
     let wf = wish.dot(fwd);
     let wr = wish.dot(rgt);
+    let dir_speed = if wf >= 0.0 { table.forward } else { table.back };
+    // §171: discard the wish's component on any zero-cap axis
+    // before blending, so no ellipse term ever divides by a
+    // zero cap (the shipped formula's (0/0)² NaN on
+    // axis-aligned wishes, ∞ → zero velocity off-axis).
+    let wf = if dir_speed == 0.0 { 0.0 } else { wf };
+    let wr = if table.strafe == 0.0 { 0.0 } else { wr };
     let len = (wf * wf + wr * wr).sqrt();
     if len < 1e-6 {
         return Vec3::ZERO;
     }
     let (uf, ur) = (wf / len, wr / len);
-    let dir_speed = if uf >= 0.0 { table.forward } else { table.back };
-    let denom = ((ur / table.strafe).powi(2) + (uf / dir_speed).powi(2)).sqrt();
-    wish.normalize_or_zero() * (analog / denom)
+    let mut sum = 0.0;
+    if table.strafe != 0.0 {
+        sum += (ur / table.strafe).powi(2);
+    }
+    if dir_speed != 0.0 {
+        sum += (uf / dir_speed).powi(2);
+    }
+    let denom = sum.sqrt();
+    (fwd * uf + rgt * ur) * (analog / denom)
 }
 
 /// Swept, axis-separated horizontal movement of the player
@@ -841,6 +865,70 @@ mod tests {
         // Analog scaling and the zero wish.
         assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd, 0.5)) - 0.5 * 370.0 / 70.0).abs() < 0.01);
         assert_eq!(wish_velocity(&RUN_SPEEDS, fwd, rgt, Vec3::ZERO, 1.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn zero_cap_removes_the_axis_from_the_blend() {
+        let fwd = Vec3::new(0.0, 0.0, -1.0);
+        let rgt = Vec3::new(1.0, 0.0, 0.0);
+        // A table shaped like the Sprinting record (forward
+        // 500, back 270.84, lateral cap ZERO), built locally
+        // so the §171 rule is pinned for any table with a zero
+        // cap, not just the SPRINT_SPEEDS constant.
+        let table = MoveSpeeds {
+            forward: 500.0 / 70.0,
+            back: 270.84 / 70.0,
+            strafe: 0.0,
+        };
+        // Pure-forward returns the forward cap exactly (the
+        // shipped ellipse returned NaN here: the lateral term
+        // was (0/0)² on an axis-aligned wish).
+        let v = wish_velocity(&table, fwd, rgt, fwd, 1.0);
+        assert!(v.is_finite(), "forward sprint {v:?}");
+        assert!(
+            (v - fwd * (500.0 / 70.0)).length() < 1e-4,
+            "forward sprint {v:?}"
+        );
+        // Back-pedal returns the back cap exactly (NaN by the
+        // same mechanism before the rule; masked in the §171
+        // run by the earlier forward panic).
+        let v = wish_velocity(&table, fwd, rgt, -fwd, 1.0);
+        assert!(v.is_finite(), "back-pedal sprint {v:?}");
+        assert!(
+            (v - (-fwd) * (270.84 / 70.0)).length() < 1e-4,
+            "back-pedal sprint {v:?}"
+        );
+        // Pure-lateral returns exactly zero, both ways.
+        assert_eq!(wish_velocity(&table, fwd, rgt, rgt, 1.0), Vec3::ZERO);
+        assert_eq!(wish_velocity(&table, fwd, rgt, -rgt, 1.0), Vec3::ZERO);
+        // A diagonal proceeds on its forward component alone:
+        // finite, purely forward (lateral component exactly
+        // 0), at the forward cap.
+        let v = wish_velocity(&table, fwd, rgt, fwd + rgt, 1.0);
+        assert!(v.is_finite(), "diagonal sprint {v:?}");
+        assert_eq!(v.dot(rgt), 0.0, "diagonal sprint {v:?}");
+        assert!(
+            (v - fwd * (500.0 / 70.0)).length() < 1e-4,
+            "diagonal sprint {v:?}"
+        );
+        // The rule is general, not a sprint special case: a
+        // zero FORWARD cap discards the forward component the
+        // same way — a pure-forward wish is zero, a diagonal
+        // proceeds on its lateral component alone, and
+        // back-pedal (positive cap) is unaffected.
+        let no_fwd = MoveSpeeds {
+            forward: 0.0,
+            back: 205.25 / 70.0,
+            strafe: 370.0 / 70.0,
+        };
+        assert_eq!(wish_velocity(&no_fwd, fwd, rgt, fwd, 1.0), Vec3::ZERO);
+        let v = wish_velocity(&no_fwd, fwd, rgt, fwd + rgt, 1.0);
+        assert!(
+            (v - rgt * (370.0 / 70.0)).length() < 1e-4,
+            "no-fwd diagonal {v:?}"
+        );
+        let v = wish_velocity(&no_fwd, fwd, rgt, -fwd, 1.0);
+        assert!((v.length() - 205.25 / 70.0).abs() < 1e-4);
     }
 
     #[test]
