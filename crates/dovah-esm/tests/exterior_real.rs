@@ -51,6 +51,8 @@ const TAMRIEL: u32 = 0x0000003c;
 const SKYRIM_CLIMATE: u32 = 0x00000812;
 const SKYRIM_CLEAR: u32 = 0x0000081a;
 const SKYRIM_CLOUDY: u32 = 0x00012f89;
+const SKYRIM_CLOUDY_A: u32 = 0x0010e1f1;
+const SKYRIM_CLEAR_A: u32 = 0x0010e1f2;
 const PINE_FOREST: u32 = 0x0002a72d;
 const RIVERWOOD_CELL: u32 = 0x00009732;
 
@@ -421,4 +423,94 @@ fn t8_uniform_weather_shape() {
             "{a:08x} vs {base:08x} NAM0 must differ (measured; spec claim refuted)"
         );
     }
+}
+
+/// T9 (§155 preservation): the snapshot over the Riverwood
+/// cell preserves EVERY PineForest variant end-to-end — all
+/// 7 RDWT entries with distinct form IDs and exact chances
+/// summing to exactly 100, each variant's complete payload
+/// equal to a direct read of its own record, the `_A`
+/// variants carrying their own tables (never their bases'),
+/// and the climate fallback's SkyrimCloudy preserved under
+/// its own identity through the CNAM/WLST chain.
+#[test]
+fn t9_snapshot_preserves_every_variant() {
+    let Some(plugin) = plugin() else { return };
+    let tamriel = plugin.find(TAMRIEL).unwrap();
+    let cell = plugin.find(RIVERWOOD_CELL).unwrap();
+    let snap = resolve_exterior_lighting(plugin, tamriel, cell).expect("snapshot");
+
+    // The PineForest list, exactly as authored (T2's
+    // measured values), read back THROUGH the snapshot.
+    let pine = snap
+        .region_weather
+        .iter()
+        .find(|rw| rw.region == PINE_FOREST)
+        .expect("PineForest is a snapshot weather source");
+    let expected: Vec<(u32, u32, u32)> = vec![
+        (SKYRIM_CLEAR, 35, 0),
+        (SKYRIM_CLOUDY, 35, 0),
+        (0x000c821e, 10, 0), // SkyrimFog
+        (SKYRIM_CLOUDY_A, 5, 0),
+        (SKYRIM_CLEAR_A, 5, 0),
+        (0x000c8220, 5, 0), // SkyrimStormRain
+        (0x000c821f, 5, 0), // SkyrimOvercastRain
+    ];
+    assert_eq!(pine.weathers, expected);
+    let sum: u32 = pine.weathers.iter().map(|(_, chance, _)| chance).sum();
+    assert_eq!(sum, 100, "RDWT chances sum to exactly 100");
+
+    // The climate fallback chain keeps SkyrimCloudy's
+    // identity and chance.
+    assert_eq!(snap.climate_fallback, vec![(SKYRIM_CLOUDY, 100, 0)]);
+
+    // Payloads: exactly the 7 distinct variants the lists
+    // name, each exactly once (the fallback's Cloudy is the
+    // region list's Cloudy — one record, one payload), and
+    // each payload EQUAL to a direct read of its own record:
+    // the complete table (NAM0 + FNAM + DALC×4 + IMSP +
+    // DATA), not a spot check.
+    let mut payload_ids: Vec<u32> = snap.weather_payloads.iter().map(|w| w.form_id).collect();
+    payload_ids.sort_unstable();
+    let mut want_ids: Vec<u32> = expected.iter().map(|(id, _, _)| *id).collect();
+    want_ids.sort_unstable();
+    assert_eq!(
+        payload_ids, want_ids,
+        "snapshot payload set must be exactly the 7 listed variants"
+    );
+    for (id, _, _) in &expected {
+        let direct = parse_weather_lighting(plugin.find(*id).expect("weather record"))
+            .expect("weather parses");
+        assert_eq!(
+            snap.weather_payload(*id),
+            Some(&direct),
+            "variant {id:08x}: snapshot payload must equal the direct record read"
+        );
+    }
+
+    // The _A variants THROUGH the snapshot carry their own
+    // values at the slots where §152 measured them
+    // differing — the base's values must NOT leak in.
+    let clear = snap.weather_payload(SKYRIM_CLEAR).unwrap();
+    let clear_a = snap.weather_payload(SKYRIM_CLEAR_A).unwrap();
+    assert_eq!(clear.colours.ambient()[1], [180, 192, 197]);
+    assert_eq!(
+        clear_a.colours.ambient()[1][0], 170,
+        "Clear_A Ambient day red is 170; its base's is 180"
+    );
+    assert_ne!(clear_a.colours, clear.colours);
+    assert_eq!(clear_a.fog, clear.fog);
+    assert_eq!(
+        clear_a.colours.effect_lighting()[1],
+        clear.colours.effect_lighting()[1]
+    );
+    let cloudy = snap.weather_payload(SKYRIM_CLOUDY).unwrap();
+    let cloudy_a = snap.weather_payload(SKYRIM_CLOUDY_A).unwrap();
+    assert_ne!(cloudy_a.colours, cloudy.colours);
+    assert_eq!(cloudy_a.fog, cloudy.fog);
+    assert_eq!(cloudy_a.colours.effect_lighting()[1], [198, 193, 193]);
+    assert_eq!(
+        cloudy_a.colours.effect_lighting()[1],
+        cloudy.colours.effect_lighting()[1]
+    );
 }
