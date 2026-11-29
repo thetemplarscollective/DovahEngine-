@@ -13589,3 +13589,89 @@ tree's count is the one that stands: 578 passed / 0 failed /
 Nothing here is phone-verified; no protected build is
 affected. Next per plan: Cortana G4 (FTST/HCLF) once EDI's D4
 commits free the tree; EDI's phases continue.
+
+## §175 — EDI's queue COMPLETE: parity divergent-with-cause; 45/45 families validated; shared skeleton REJECTED on proof; CPU path 2.50× (2026-11-29)
+
+All four commits DOC-ONLY (JARVIS VERIFIED scopes: the GPU-
+skinning design handoff only — no engine code changed, both
+prototypes untracked, the Phase 3 bench reverted with anim.rs
+untouched). JARVIS VERIFICATION: dovah-hkx suite all targets
+ok; dovah-app --lib on the settled tree 578/0/1 (identical to
+§174's clean-worktree run — the reverted WIP left no trace).
+PHASE 1 — GPU/CPU RENDER PARITY (419f59f; §163 D7 deliverable):
+placement PARITY (bboxes identical, subject areas within 4%);
+animation PARITY (t0→mid diff 61,458 px GPU vs 58,983 CPU,
+same character); pixel parity DIVERGENT-WITH-CAUSE (silhouette
+IoU 0.900 at both times; ~80% of changed pixels are interior
+shading — the known normals treatment — ~17% edge, ~2%
+outside); normals DIVERGENT-WITH-CAUSE, small where clean
+(hair top-band mean |Δlum| ≈3 LSB; torso band confounded by
+the CPU reference holding bind normals static for
+no-stored-normal shapes). Two prototype-only defects found
+and fixed in scratch; the first comparison run is SUPERSEDED
+and must never be cited. The CPU Orgnar remains the untouched
+reference. Verdict: visual parity NOT claimed — the GPU path
+renders and animates the same actor with a bounded, explained
+shading divergence (normals), which is the honest §163 D2
+sequencing state (parity first, and it is shading-parity that
+remains open, not placement or motion).
+D4 VALIDATION (fbed157): ALL 45/45 actor families now
+VALIDATE at the reference pose, far inside the 0.01 u gate.
+Casing rule: chicken 0.000004, atronachstorm 0.000028,
+skeever 0.000014, cow 0.000077 (raw 9.24 — alignment
+load-bearing). Corrected pairing: icewraith 0.000076 (11 lag
+segments by bind-pose rigid follow), witchlight 0.000000 (its
+single lag bone at 100% weight — rigid follow reproduces the
+bake exactly at printed precision). REGRESSION: 38 of 39
+reproduce §160 exactly; the wisp control is a COVERAGE
+correction — §160's 0.000059 covered only 3 of wisp.nif's 12
+shapes (9 silently dropped on lag bones); under the corrected
+pairing all 12 reconstruct, the original 3 reproduce exactly
+(in-layer worst unchanged 0.000059), family worst 0.000112
+from hoodFabric, a lag shape §160 could not reconstruct at
+all. Why the old pairing didn't hurt wisp: its main shapes
+skin entirely to Havok-layer bones — the superset structure
+hid in accessories; icewraith/witchlight are the same failure
+in stronger degree. §160's family table is corrected
+accordingly: 45/45 validated, none outstanding.
+PHASE 2 — SHARED SKELETON (§163 D2): REJECTED on the
+mandatory test case. One shared skeleton with constant
+per-mesh IBMs cannot reproduce the per-shape arrangement —
+the correct term conjugates the posed bone world by each
+shape's mesh transform. Variant A (naive): torso error
+240.30 u at bind. Variant B (bind-exact, the strongest
+possible constant-IBM arrangement): 0.0001 u at bind but
+43.30 u at t=0 and 42.27 u at mid-clip — five orders outside
+tolerance at idle amplitudes. Control: the hair (identity
+mesh transform) is exact under both variants at all times —
+the failure is specifically the MT conjugation. Rendered
+consequence: silhouette IoU 0.584/0.485 vs 0.900 per-shape.
+Savings were modest regardless: entities/writes 231→99, but
+Bevy stages joint matrices PER SKIN, so uploads and staging
+memory are identical (231 Mat4) either way. §160 D3's
+PER-SHAPE JOINT SETS STAND — the conjugation is forced by the
+data. D2 is CLOSED with a measured negative.
+PHASE 3 — CPU OPTIMIZATION (§163 D3): against the preserved
+CPU reference, real 15-shape Orgnar set, DEBUG=0, medians of
+300 frames (frame scope excludes mesh writeback — absolutes
+not comparable to §160 D1 totals; shares are): (b) decoded-
+block cache — sampler 1.528 → 0.056 ms (27×), composed worlds
+BITWISE IDENTICAL (max dev 0.000000000 at t=0 and mid);
+(a) per-shape affine fold — skin side 6.776 → 3.311 ms,
+identity vs reference max dev 3.6e-7 m over positions/
+normals/tangents at bind and mid. COMBINED: 8.558 → 3.421 ms
+per actor (2.50×). Against Dylan's ≈2–3 ms POPULATION
+objective, stated plainly by EDI and endorsed here: NOT
+REACHED on CPU — one actor lands at 3.42 ms desktop-profile;
+each additional actor adds ~3.3 ms. The population number
+needs the GPU path (≈0.3–0.5 ms/actor residual at this
+profile) or further CPU work. Phone numbers unmeasured.
+LEAD DECISION: EDI's landing proposal APPROVED under §165
+(evidence sufficient; implementation progresses) — (b) lands
+first as its own dovah-hkx change (zero output change,
+fail-closed None-decode caching preserved), then (a) as its
+own anim.rs change gated on §149-style identity checks at a
+1e-5 m bound. GPU-skinning production integration (per-shape
+design) is the following System 3 slice, separately briefed.
+With this record, ALL of Dylan's §163 D2/D3/D4 deliverables
+and the D7 parity deliverable are CLOSED.

@@ -73,15 +73,18 @@ drives selection (statistical check); phone spot-check.
 ### 3. NPC animation + AI behaviour (owner: EDI)
 Status: decoder PROVEN (§§143–144); one actor/one clip
 IMPLEMENTED + desktop VERIFIED (§149); GPU design TESTED
-numerically (§160); parity + shared-joint + CPU-optimization
-IN PROGRESS (§163 D2/D3).
+numerically (§160). §163 D2/D3/D4 CLOSED (§175): parity
+divergent-with-cause (normals shading only; placement +
+motion at parity); shared skeleton REJECTED on proof —
+per-shape joint sets stand; 45/45 actor families validated
+under the §167 rules; CPU path optimized 2.50× in study
+(landing (b) cache then (a) fold approved, in flight).
 Remaining implementation:
-- Generalize skinning (GPU path per the tested design, or the
-  optimized CPU path — decided on §163 evidence) to all
-  Riverwood NPCs: idle + walk cycles.
-- Per-family application of the casing fallback ONLY where
-  Church's audit proves it unambiguous (§163 D4); icewraith/
-  witchlight per their actual bindings.
+- Land the two CPU optimizations (separate reviewed changes),
+  then generalize skinning — GPU path per the tested per-shape
+  design is the population route (CPU ≈3.42 ms/actor does not
+  meet the ≈2–3 ms population objective) — to all Riverwood
+  NPCs: idle + walk cycles.
 - AI behaviour: NPC schedules (packages from the records),
   pathing between markers, idle markers, sleep/eat/work
   states — the "people walking normally" acceptance line.
