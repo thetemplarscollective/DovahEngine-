@@ -13468,3 +13468,40 @@ rule in wish_velocity as its own identifiable change, land it
 WITH the held strafe patch, full battery + suite green
 (expected 577/0/1: 569 + G1–G3's 7 + the mip gate's 1, with
 sprint assertions at ruled values).
+
+## §172 — Strafe patch + zero-cap blend rule LANDED; suite 578/0/1 (2026-11-29)
+
+Two commits (JARVIS VERIFIED scopes: player.rs only; player.rs
++ movement handoff): 3a8fe49 (the §171 zero-cap rule) and
+2fb5d13 (the §168 strafe patch, exactly as held). The rule is
+GENERAL — no sprint special case: wish_velocity selects the
+longitudinal cap by the wish's sign, zeroes the wish's
+component on any axis whose cap is 0, sums ellipse terms only
+for positive-cap axes, and rebuilds direction from the
+surviving components (exactly equivalent to the old
+normalize_or_zero for positive caps — the caller builds the
+wish purely from the ground-plane axes). Positive-cap
+arithmetic and the blend's projection weighting are UNCHANGED.
+New test zero_cap_removes_the_axis_from_the_blend pins the rule
+on locally built tables (any table, not just SPRINT_SPEEDS),
+including zero-FORWARD-cap generality cases.
+MEASURED (asserted at 1e-4 tolerance): pure-forward sprint
+500/70 EXACTLY (was NaN); back-pedal sprint 270.84/70 EXACTLY
+(was NaN); pure-lateral sprint exactly 0; DIAGONAL SPRINT =
+500/70 ≈ 7.1429 m/s PURELY FORWARD, lateral component exactly
+0.0 — proceeds on its forward component alone: neither halts
+(the rejected ∞ behaviour) nor drifts.
+COUNTS: commit-1 standalone (rule on the old 370 constant)
+player tests 13/13 — the rule does not disturb positive-cap
+behaviour. Final landed tree: dovah-app --lib 578/0/1 (her
+run; = §171's projected 577 + the new zero-cap test). This run
+also corroborates G1–G3 (§169) and the mip gate (§170) on the
+landed tree; JARVIS'S OWN re-run still completes the
+INDEPENDENTLY VERIFIED label for those two — it executes when
+Ultron's consumption slice commits (his WIP currently occupies
+cell.rs/dialogue.rs/lib.rs/ruffle.rs/scene.rs). Movement
+System 4 slice 1 is now FULLY closed at desktop level: wall
+sliding, capsule sweep, exact MOVT speeds, ruled sprint-strafe,
+zero-cap-safe blend. Open remainders unchanged: slice 2
+(acceleration, slopes, water) + the blend projection weighting
+(native-trace item) + phone route walk.
