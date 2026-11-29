@@ -712,13 +712,107 @@ fn drop_merged_handles(
 /// the same wall without XEMI) must not share an entry — each
 /// variant builds its own. Placements without XEMI key exactly
 /// as the path alone did before.
-type NifCacheKey = (String, Option<(u32, u32, u32)>);
+///
+/// G4 (§141): the key also carries the part's donor-appearance
+/// identity (see [`PartAppearance`]) — the FTST form ID and the
+/// hair-tint bits. A head-base or hair NIF is shared by every
+/// NPC that wears it, but two donor-assembled NPCs resolve it
+/// through different texture sets / hair colours, so their
+/// cached sub-meshes (which carry material handles) must not
+/// share an entry either. Plain spawns key `None`/`None`, as
+/// before G4.
+type NifCacheKey = (
+    String,
+    Option<(u32, u32, u32)>,
+    Option<u32>,
+    Option<(u32, u32, u32)>,
+);
 
-fn nif_cache_key(nif_path: &str, emittance: Option<[f32; 3]>) -> NifCacheKey {
+fn nif_cache_key(
+    nif_path: &str,
+    emittance: Option<[f32; 3]>,
+    appearance: &PartAppearance,
+) -> NifCacheKey {
     (
         nif_path.to_string(),
         emittance.map(|e| (e[0].to_bits(), e[1].to_bits(), e[2].to_bits())),
+        appearance.tex_override.as_ref().map(|s| s.form_id),
+        appearance
+            .tint
+            .map(|t| (t[0].to_bits(), t[1].to_bits(), t[2].to_bits())),
     )
+}
+
+/// G4 (§141): one actor part's donor-appearance overrides —
+/// the two halves of the donor's appearance the C12 assembly
+/// resolved (npc.rs) and the loader carried (cell.rs). Only
+/// donor-assembled (file-less) heads ever carry either field;
+/// every other spawn takes `PartAppearance::default()`.
+#[derive(Clone, Default)]
+struct PartAppearance {
+    /// FTST: the head base part's textures resolve through
+    /// this TXST instead of the NIF's own texture set
+    /// (see [`substituted_textures`]).
+    tex_override: Option<crate::npc::HeadTextureSet>,
+    /// HCLF: the donor's hair colour (linear) as a multiply
+    /// on this part's material base colour — hair, facial
+    /// hair, and brow parts only.
+    tint: Option<[f32; 3]>,
+}
+
+/// G4 (§141): the texture triple a sub-mesh renders with,
+/// after FTST substitution. The material path consumes three
+/// slots of a texture set — diffuse (TX00), normal (TX01),
+/// and the parser's `glow` field (slot 2) — so those are the
+/// slots the donor's TXST replaces, positionally, exactly as
+/// dovah-nif fills them from a NIF's own set
+/// (`shader_textures`). A slot the TXST leaves empty keeps
+/// the NIF's own path. The set's remaining slots (detail
+/// TX04, subsurface TX07, …) are resolved and carried in
+/// [`crate::npc::HeadTextureSet`] but have NO consumer in
+/// the material path — StandardMaterial assembly binds no
+/// detail or subsurface map — so they substitute nothing
+/// yet; see the G4 handoff for the missing-mechanism report.
+fn substituted_textures(
+    textures: &dovah_nif::Textures,
+    tex_override: Option<&crate::npc::HeadTextureSet>,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let Some(set) = tex_override else {
+        return (
+            textures.diffuse.clone(),
+            textures.normal.clone(),
+            textures.glow.clone(),
+        );
+    };
+    (
+        set.slots[0].clone().or_else(|| textures.diffuse.clone()),
+        set.slots[1].clone().or_else(|| textures.normal.clone()),
+        set.slots[2].clone().or_else(|| textures.glow.clone()),
+    )
+}
+
+/// G4 (§141): the appearance overrides for one part of one
+/// actor placement. The texture set applies to the head base
+/// part only — by construction `actor_head_parts[0]`
+/// (npc.rs's `assemble_head` seeds the parts with the base
+/// and appends features after it; a with-file head's single
+/// part is the FaceGen file, and it carries no set). The
+/// hair tint applies to the parts npc.rs classified as
+/// hair-coloured (hair / facial hair / brows + their extras).
+fn actor_part_appearance(object: &PlacedObject, model_path: &str) -> PartAppearance {
+    let tex_override = if object.actor_head_parts.first().is_some_and(|h| h == model_path) {
+        object.actor_head_textures.clone()
+    } else {
+        None
+    };
+    let tint = if object.actor_hair_color.is_some()
+        && object.actor_hair_parts.iter().any(|h| h == model_path)
+    {
+        object.actor_hair_color
+    } else {
+        None
+    };
+    PartAppearance { tex_override, tint }
 }
 
 /// §135 defect 4: a shape's authored emissive (linear) scaled
@@ -785,6 +879,12 @@ struct MaterialCacheKey {
     // glow material even if a future emittance resolved to
     // exactly (1, 1, 1).
     emittance_bits: (u32, u32, u32),
+    // G4 (§141): the donor hair tint's bits (`None` = no
+    // tint). The tint multiplies the built material's base
+    // colour, so two hair parts sharing one NIF and textures
+    // but carrying different donors' colours must not share
+    // a material.
+    tint_bits: Option<(u32, u32, u32)>,
 }
 
 /// P2: is this a texture path worth resolving? Any path
@@ -896,6 +996,7 @@ fn material_cache_key(
     effect_shader: &Option<dovah_nif::EffectShaderMaterial>,
     uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
     emissive_color_anim: &Option<dovah_nif::EmissiveColorAnim>,
+    tint: Option<[f32; 3]>,
 ) -> (MaterialCacheKey, f32, f32, [f32; 3]) {
     // M1b: per-material roughness + reflectance + specular
     // tint from the NIF's gloss/specular (was a flat 0.9 /
@@ -964,6 +1065,8 @@ fn material_cache_key(
         emittance_bits: emittance.map_or((0, 0, 0), |e| {
             (e[0].to_bits(), e[1].to_bits(), e[2].to_bits())
         }),
+        // G4: the donor hair tint (None = untinted).
+        tint_bits: tint.map(|t| (t[0].to_bits(), t[1].to_bits(), t[2].to_bits())),
     };
     (key, roughness, reflectance, spec_tint)
 }
@@ -1500,7 +1603,7 @@ impl SpawnProgress {
         nif_path: &str,
     ) -> Vec<(Handle<Mesh>, std::sync::Arc<Vec<[f32; 3]>>)> {
         self.mesh_cache
-            .get(&nif_cache_key(nif_path, None))
+            .get(&nif_cache_key(nif_path, None, &PartAppearance::default()))
             .map(|entries| {
                 entries
                     .iter()
@@ -1820,6 +1923,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         emissive_color_anim: &Option<dovah_nif::EmissiveColorAnim>,
         uv_offset: [f32; 2],
         uv_scale: [f32; 2],
+        tint: Option<[f32; 3]>,
     ) -> Option<Handle<StandardMaterial>> {
         // P2: control-character paths are "no texture" (see
         // valid_texture_path) — filtered before the cache key
@@ -1865,6 +1969,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             effect_shader,
             uv_offset_anim,
             emissive_color_anim,
+            tint,
         );
         if let Some(entry) = self.progress.material_cache.get(&key) {
             return Some(entry.clone());
@@ -1888,6 +1993,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 emissive_color_anim,
                 uv_offset,
                 uv_scale,
+                tint,
             ));
         }
         let workers = self.workers.unwrap();
@@ -2039,6 +2145,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             uv_offset_anim,
             uv_offset,
             uv_scale,
+            tint,
         ))
     }
 
@@ -2067,6 +2174,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         uv_offset_anim: &Option<dovah_nif::UvOffsetAnim>,
         uv_offset: [f32; 2],
         uv_scale: [f32; 2],
+        tint: Option<[f32; 3]>,
     ) -> Handle<StandardMaterial> {
         let mut material = StandardMaterial::default();
         material.base_color_texture = base_color_texture;
@@ -2111,6 +2219,19 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         } else {
             Color::srgb(0.85, 0.85, 0.85)
         };
+        // G4 (§141): the donor's hair colour multiplies the
+        // base colour — Skyrim's hair shading is the hair
+        // texture × the NPC's HCLF colour, and the material's
+        // base_color is the multiply channel (it already
+        // multiplies the diffuse and the vertex colours in
+        // Bevy's shader). The tint arrives in linear light
+        // (converted at resolve time, npc.rs), so the multiply
+        // is done in linear space. Only hair-classified parts
+        // of donor-assembled heads ever carry one.
+        if let Some(t) = tint {
+            let lin = material.base_color.to_linear();
+            material.base_color = Color::linear_rgb(lin.red * t[0], lin.green * t[1], lin.blue * t[2]);
+        }
         // M1/M1b: matte roughness + per-material specular.
         // Bevy's StandardMaterial default is perceptual_roughness
         // 0.5 (semi-glossy), and nothing here ever set it — so
@@ -2263,6 +2384,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         emissive_color_anim: &Option<dovah_nif::EmissiveColorAnim>,
         uv_offset: [f32; 2],
         uv_scale: [f32; 2],
+        tint: Option<[f32; 3]>,
     ) -> Handle<StandardMaterial> {
         // P2: control-character paths are "no texture" (see
         // valid_texture_path) — same filter as try_material,
@@ -2303,6 +2425,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             effect_shader,
             uv_offset_anim,
             emissive_color_anim,
+            tint,
         );
         if let Some(entry) = self.progress.material_cache.get(&key) {
             return entry.clone();
@@ -2412,6 +2535,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             uv_offset_anim,
             uv_offset,
             uv_scale,
+            tint,
         )
     }
 
@@ -2545,11 +2669,15 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         &mut self,
         nif_path: &str,
         emittance: Option<[f32; 3]>,
+        appearance: &PartAppearance,
     ) -> bool {
         // §135 defect 4: the memo and the mesh cache are keyed
         // by (path, emittance bucket) — a pre-flight for one
         // emittance variant says nothing about another.
-        let cache_key = nif_cache_key(nif_path, emittance);
+        // G4: the appearance identity joins the same key — a
+        // pre-flight for one donor's head says nothing about
+        // another donor's build of the same NIF.
+        let cache_key = nif_cache_key(nif_path, emittance, appearance);
         // Already spawned once: its materials are cached.
         if self.progress.mesh_cache.contains_key(&cache_key) {
             return true;
@@ -2616,13 +2744,19 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             if sub.vertices.is_empty() || sub.indices.is_empty() {
                 continue;
             }
+            // G4: FTST substitution applies here exactly as in
+            // the spawn loop — the pre-flight must build the
+            // SAME materials the spawn will look up, or the
+            // spawn's lookup misses and falls back to sync.
+            let (diffuse, normal, glow) =
+                substituted_textures(&sub.textures, appearance.tex_override.as_ref());
             let t_material = Instant::now();
             let ready = self
                 .try_material(
-                    &sub.textures.diffuse,
+                    &diffuse,
                     &sub.textures.gradient,
-                    &sub.textures.normal,
-                    &sub.textures.glow,
+                    &normal,
+                    &glow,
                     sub.alpha_cutoff,
                     sub.alpha_test_function,
                     sub.alpha_blend,
@@ -2635,6 +2769,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     &sub.emissive_color_anim,
                     sub.uv_offset,
                     sub.uv_scale,
+                    appearance.tint,
                 )
                 .is_some();
             self.progress.material_ms += t_material.elapsed().as_secs_f64() * 1000.0;
@@ -2656,7 +2791,13 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             if sub.vertices.is_empty() || sub.indices.is_empty() {
                 continue;
             }
-            if let Some(d) = &sub.textures.diffuse {
+            // G4: the retry scan reads the SUBSTITUTED diffuse
+            // (the key try_material submitted under), not the
+            // NIF's own — same agreement rule as the E1 note
+            // below.
+            let (sub_diffuse, sub_normal, _) =
+                substituted_textures(&sub.textures, appearance.tex_override.as_ref());
+            if let Some(d) = &sub_diffuse {
                 // E1: the retry key must match try_material's
                 // exactly — same gate, same constructor — or
                 // the fast path checks a key that is never
@@ -2669,7 +2810,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 }
             }
             if self.progress.load_normals {
-                if let Some(n) = &sub.textures.normal {
+                if let Some(n) = &sub_normal {
                     let key = TextureKey::normal(n);
                     if matches!(cache.get(&key), Some(TextureState::InFlight)) {
                         keys.push(key);
@@ -2693,6 +2834,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         npc_ref: Option<u32>,
         bone_overrides: Option<&HashMap<String, dovah_nif::Transform>>,
         emittance: Option<[f32; 3]>,
+        appearance: &PartAppearance,
     ) -> (usize, Option<doors::NifSwing>) {
         // The door's start state: open when the player left it
         // open (or --door-open forced it). Panels spawn already
@@ -2702,8 +2844,9 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             .unwrap_or(false);
         // §135 defect 4: cached sub-meshes carry material
         // handles, so the cache is per (path, emittance
-        // bucket) — see nif_cache_key.
-        let cache_key = nif_cache_key(nif_path, emittance);
+        // bucket) — see nif_cache_key. G4: the appearance
+        // identity joins the same key.
+        let cache_key = nif_cache_key(nif_path, emittance, appearance);
         if self.progress.mesh_cache.contains_key(&cache_key) {
             let cached = self
                 .progress
@@ -3048,11 +3191,17 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         // inputs) — if it ever does, the log line
                         // says so, and the geometry is still
                         // correct (just slow).
+                        // G4: the FTST-substituted triple, exactly
+                        // as the pre-flight computed it.
+                        let (diffuse, normal, glow) = substituted_textures(
+                            &sub.textures,
+                            appearance.tex_override.as_ref(),
+                        );
                         let material = match self.try_material(
-                            &sub.textures.diffuse,
+                            &diffuse,
                             &sub.textures.gradient,
-                            &sub.textures.normal,
-                            &sub.textures.glow,
+                            &normal,
+                            &glow,
                             sub.alpha_cutoff,
                             sub.alpha_test_function,
                             sub.alpha_blend,
@@ -3065,6 +3214,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                             &sub.emissive_color_anim,
                             sub.uv_offset,
                             sub.uv_scale,
+                            appearance.tint,
                         ) {
                             Some(handle) => handle,
                             None => {
@@ -3073,10 +3223,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     "material: sync fallback fired for {nif_path} (pre-flight diverged)"
                                 ));
                                 self.real_material_sync(
-                                    &sub.textures.diffuse,
+                                    &diffuse,
                                     &sub.textures.gradient,
-                                    &sub.textures.normal,
-                                    &sub.textures.glow,
+                                    &normal,
+                                    &glow,
                                     sub.alpha_cutoff,
                                     sub.alpha_test_function,
                                     sub.alpha_blend,
@@ -3089,6 +3239,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                                     &sub.emissive_color_anim,
                                     sub.uv_offset,
                                     sub.uv_scale,
+                                    appearance.tint,
                                 )
                             }
                         };
@@ -3423,7 +3574,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 // their materials are shared with ground models
                 // (the mesh cache comment at the merge hook),
                 // and no actor placement's XEMI is a window.
-                if !self.prefetch_nif_materials(&nif_path, None) {
+                // G4: the part's donor appearance (FTST set for
+                // the head base, hair tint for hair parts) rides
+                // the same pre-flight.
+                let appearance = actor_part_appearance(object, model_path);
+                if !self.prefetch_nif_materials(&nif_path, None, &appearance) {
                     self.progress.actor_ms += t_actor.elapsed().as_secs_f64() * 1000.0;
                     return SpawnOutcome::Deferred;
                 }
@@ -3448,6 +3603,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 } else {
                     None
                 };
+                let appearance = actor_part_appearance(object, model_path);
                 if self
                     .spawn_nif(
                         &nif_path,
@@ -3458,6 +3614,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         Some(object.ref_form_id),
                         overrides.as_deref(),
                         None,
+                        &appearance,
                     )
                     .0
                     > 0
@@ -3551,7 +3708,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         // this NIF must be cached before ANY of it spawns, or
         // the object defers whole (a half-spawned object cannot
         // be retried without duplicating entities/rasterization).
-        if !self.prefetch_nif_materials(&nif_path, object.emittance) {
+        if !self.prefetch_nif_materials(
+            &nif_path,
+            object.emittance,
+            &PartAppearance::default(),
+        ) {
             return SpawnOutcome::Deferred;
         }
         let (spawned, swing) = self.spawn_nif(
@@ -3563,6 +3724,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             None,
             None,
             object.emittance,
+            &PartAppearance::default(),
         );
         if spawned > 0 {
             self.progress.summary.real_mesh_objects += 1;
@@ -6251,15 +6413,18 @@ mod tests {
         // entries stay (live entities hold those handles).
         let mut cache: HashMap<NifCacheKey, Vec<CachedSubmesh>> = HashMap::new();
         cache.insert(
-            ("a.nif".to_string(), None),
+            ("a.nif".to_string(), None, None, None),
             vec![cached_submesh(true), cached_submesh(false)],
         );
-        cache.insert(("b.nif".to_string(), None), vec![cached_submesh(true)]);
+        cache.insert(
+            ("b.nif".to_string(), None, None, None),
+            vec![cached_submesh(true)],
+        );
         drop_merged_handles(&mut cache, &HashSet::new());
-        assert_eq!(cache[&("a.nif".to_string(), None)].len(), 1);
-        assert!(!cache[&("a.nif".to_string(), None)][0].mergeable);
+        assert_eq!(cache[&("a.nif".to_string(), None, None, None)].len(), 1);
+        assert!(!cache[&("a.nif".to_string(), None, None, None)][0].mergeable);
         assert!(
-            cache[&("b.nif".to_string(), None)].is_empty(),
+            cache[&("b.nif".to_string(), None, None, None)].is_empty(),
             "an all-mergeable vec is emptied, not left behind"
         );
     }
@@ -6525,6 +6690,7 @@ mod tests {
                 effect,
                 anim,
                 &None,
+                None,
             )
             .0
         };
@@ -6585,6 +6751,7 @@ mod tests {
                 &None,
                 &None,
                 &None,
+                None,
             )
             .0
         };
@@ -6608,6 +6775,136 @@ mod tests {
             window.emittance_bits,
             (bucket[0].to_bits(), bucket[1].to_bits(), bucket[2].to_bits())
         );
+    }
+
+    /// G4 (§141): the hair tint joins the material key — the
+    /// same hair NIF + textures under two donors' colours (and
+    /// under no tint) must build three different materials,
+    /// or the second guard would wear the first guard's hair
+    /// colour through the shared cache.
+    #[test]
+    fn g4_tint_separates_material_keys() {
+        let key_for = |tint: Option<[f32; 3]>| {
+            material_cache_key(
+                &Some("textures\\actors\\character\\hair\\male\\hair03.dds".to_string()),
+                &None,
+                &Some("textures\\actors\\character\\hair\\male\\hair03_n.dds".to_string()),
+                &None,
+                None,
+                AlphaTestFunction::Greater,
+                AlphaBlend::Opaque,
+                false,
+                [0.0, 0.0, 0.0],
+                None,
+                &None,
+                &None,
+                &None,
+                &None,
+                tint,
+            )
+            .0
+        };
+        // Imperial01's dark brown vs Imperial03's bright grey
+        // (the §141 linear values).
+        let dark_brown = key_for(Some([0.020289, 0.019382, 0.016807]));
+        let bright_grey = key_for(Some([0.102242, 0.114435, 0.141263]));
+        let untinted = key_for(None);
+        assert_ne!(dark_brown, bright_grey);
+        assert_ne!(dark_brown, untinted);
+        assert_ne!(bright_grey, untinted);
+        // Identical tint: identical key (the cache still hits).
+        assert_eq!(dark_brown, key_for(Some([0.020289, 0.019382, 0.016807])));
+        assert_eq!(
+            dark_brown.tint_bits,
+            Some((
+                0.020289f32.to_bits(),
+                0.019382f32.to_bits(),
+                0.016807f32.to_bits()
+            ))
+        );
+        assert_eq!(untinted.tint_bits, None);
+    }
+
+    /// G4 (§141): FTST substitution is positional over the
+    /// consumed slots (diffuse / normal / glow), replaces only
+    /// slots the set actually names, and is the identity when
+    /// no set rides the part.
+    #[test]
+    fn g4_substituted_textures_replace_consumed_slots_only() {
+        let own = dovah_nif::Textures {
+            diffuse: Some("textures\\own\\head.dds".to_string()),
+            normal: Some("textures\\own\\head_msn.dds".to_string()),
+            glow: Some("textures\\own\\head_sk.dds".to_string()),
+            ..Default::default()
+        };
+        // No set: identity.
+        assert_eq!(
+            substituted_textures(&own, None),
+            (own.diffuse.clone(), own.normal.clone(), own.glow.clone())
+        );
+        // Imperial01's set (FTST 0x0007325a): TX00/TX01 named,
+        // TX02 empty — the NIF's own slot 2 survives.
+        let set = crate::npc::HeadTextureSet {
+            form_id: 0x0007_325a,
+            slots: [
+                Some("textures\\actors\\character\\male\\malehead.dds".to_string()),
+                Some("textures\\actors\\character\\male\\malehead_msn.dds".to_string()),
+                None,
+                Some("textures\\actors\\character\\male\\malehead_sk.dds".to_string()),
+                Some("textures\\actors\\character\\maleheaddetail_rough02.dds".to_string()),
+                None,
+                None,
+                Some("textures\\actors\\character\\male\\malehead_s.dds".to_string()),
+            ],
+        };
+        let (d, n, g) = substituted_textures(&own, Some(&set));
+        assert_eq!(d.as_deref(), Some("textures\\actors\\character\\male\\malehead.dds"));
+        assert_eq!(n.as_deref(), Some("textures\\actors\\character\\male\\malehead_msn.dds"));
+        assert_eq!(g.as_deref(), Some("textures\\own\\head_sk.dds"));
+    }
+
+    /// G4 (§141): the per-part appearance split — the texture
+    /// set rides the head base part only, the tint rides the
+    /// classified hair parts only, and a with-file actor
+    /// (no appearance on the object) gets neither.
+    #[test]
+    fn g4_actor_part_appearance_splits_set_and_tint() {
+        let base = "Actors\\Character\\Character Assets\\FaceParts\\MaleHead.nif";
+        let hair = "Actors\\Character\\Character Assets\\Hair\\MaleHumanOldHair03.nif";
+        let eyes = "Actors\\Character\\Character Assets\\FaceParts\\MaleEyes.nif";
+        let obj = PlacedObject {
+            ref_form_id: 0x0001_b743,
+            base_form_id: 0x0002_74ab,
+            base_type: "NPC_".to_string(),
+            base_edid: String::new(),
+            model_path: None,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            bounds: None,
+            light: None,
+            is_actor: true,
+            is_creature: false,
+            actor_models: Vec::new(),
+            actor_head_textures: Some(crate::npc::HeadTextureSet {
+                form_id: 0x0007_325a,
+                slots: std::array::from_fn(|_| None),
+            }),
+            actor_hair_color: Some([0.020289, 0.019382, 0.016807]),
+            actor_hair_parts: vec![hair.to_string()],
+            actor_head_parts: vec![base.to_string(), hair.to_string(), eyes.to_string()],
+            xtel: None,
+            xemi: None,
+            emittance: None,
+        };
+        let a = actor_part_appearance(&obj, base);
+        assert_eq!(a.tex_override.as_ref().map(|s| s.form_id), Some(0x0007_325a));
+        assert_eq!(a.tint, None, "the head base is not hair-tinted");
+        let a = actor_part_appearance(&obj, hair);
+        assert!(a.tex_override.is_none(), "the set rides the base only");
+        assert_eq!(a.tint, Some([0.020289, 0.019382, 0.016807]));
+        let a = actor_part_appearance(&obj, eyes);
+        assert!(a.tex_override.is_none() && a.tint.is_none());
     }
 
     /// Water Step 1 (§135): `spawn_water`'s material takes
@@ -7169,6 +7466,7 @@ mod tests {
             uv_anim_bits: 0,
             emissive_anim_bits: 0,
             emittance_bits: (0, 0, 0),
+            tint_bits: None,
         };
         let normal_in_diffuse: MaterialCacheKey = MaterialCacheKey {
             diffuse: Some("Stone\\StoneFloor01_n.dds".to_string()),
@@ -7189,6 +7487,7 @@ mod tests {
             uv_anim_bits: 0,
             emissive_anim_bits: 0,
             emittance_bits: (0, 0, 0),
+            tint_bits: None,
         };
         assert_ne!(normal_in_normal, normal_in_diffuse);
     }
