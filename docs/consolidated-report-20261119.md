@@ -12617,3 +12617,38 @@ app calls none of it yet; nothing renders differently; phone
 UNTESTED. Next on this line: the cell.rs resolver slice
 (app-side, separately scoped, after the acceptance line
 clears) and Ultron's renderer consumption slices.
+
+## §153 — Probe micro-fix landed: inn_light_audit now mirrors the engine's XRDS delta semantics (2026-11-29)
+
+Commit c93bd87 (Cortana; Jarvis verified scope: one file,
+crates/dovah-app/examples/inn_light_audit.rs, +18/−10; no
+engine or library code). Light::effective_radius_u now mirrors
+cell.rs::effective_light_radius exactly (non-finite XRDS →
+record radius; else (record + XRDS).clamp(1, 8192)) with the
+§151 evidence cited in the comment; the "override" wording and
+the Mudcrab §22 authority claim are removed. One deliberate,
+documented non-identity: the probe keeps an f32 return (the
+engine returns u32) so it can print the fractional sums it
+audits. Before/after from Cortana's own runs against the real
+ESM: inn fire 0x0009dcf1 printed 9.7 u / 0.14 m BEFORE →
+521.7 u / 7.45 m AFTER (512 + 9.6769, as §151 spec'd); all six
+inn sconces now print distinct tuned radii (2.63–7.17 m),
+matching Church's §3 table line for line; the Trader's fire
+resolves to 575.8 u / 8.23 m under the same semantics (vs
+0.91 m under the old reading). Example target builds clean
+and runs exit 0. Noted and left alone: Church's untracked
+investigation probe (xrds_cells_probe.rs) retains the old
+reading as its labelled comparison column — investigation
+tooling, not a consumer.
+WORK QUEUE STATE after §153: no agent work in flight. Open
+owner inputs: (1) the v0.4.35 phone trials (gate the §138.3
+acceptance build); (2) settings-recorded Skyrim captures, if
+Dylan has a platform, to settle K (else 29,375 stands as the
+labelled-provisional candidate). Queued team work, in order:
+the cell.rs exterior resolver slice (app-side consumption of
+§152's foundation — separately scoped, after the acceptance
+line clears), Ultron's renderer slices (exterior lighting,
+then fog), the FAR-anchor lighting-accounting investigation
+(§150), G1–G6 guard completion slices, the main-menu slice,
+and the NPC-animation generalization (optimization first —
+11.39 ms/NPC is the measured starting point).
