@@ -12723,3 +12723,27 @@ EDI — cost profiling + SkinnedMesh investigation + isolated
 design prototype + per-family bind validation; Cortana —
 snapshot variant-preservation audit (FormID/probability/full
 tables, _A kept separate).
+
+## §156 — Acceptance-build source manifest PRESERVED (Jarvis) (2026-11-29)
+
+Dylan's §155 integration-control deliverable:
+docs/acceptance-v0436-manifest.md. The frozen v0.4.36 tree is
+EXACTLY commit dc97622 (the C12 commit, last of the Waves 1–3
+span) + the version bump (0.4.36 / 16778276) — no cherry-picks.
+The span from the experiment's parent to dc97622 contains only
+the experiment (a6e0453, 32ffd91), four record-only commits,
+and the seven wave commits (2993764 door, e98cb75 defect 1,
+988727a sconce, eca6fb7 water S0, 54bc9c0 XEMI, 707b86a water
+S1, dc97622 C12) — every excluded system was committed after
+dc97622 and is excluded BY CONSTRUCTION. Jarvis verified the
+base tree by git grep/ls-tree at dc97622: cap present (scene.rs
+8 + item_model.rs 1 NoIndirectDrawing hits); anim.rs ABSENT;
+dovah-hkx ABSENT; DOVAH_K ABSENT; (1−x²) shader ABSENT;
+SKYRIM_LIGHT_LUX_SCALE = 30,000 with the linear CPU mirror —
+the v0.4.35-diag lighting state, unchanged, as the frozen
+scope requires. The manifest carries the five-step pre-build
+verification procedure (diff scope, marker checks, suite,
+badging/sha/lockfile, stop-on-failure) and the gate: build
+only after the trials are evaluated; if the cap evaluation
+argues against the cap, the manifest is amended BEFORE
+building, never silently.
