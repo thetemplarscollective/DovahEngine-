@@ -180,9 +180,17 @@ Status: head assembly for file-less NPCs IMPLEMENTED (C12,
 in acceptance scope); G1–G3 IMPLEMENTED + INDEPENDENTLY
 VERIFIED (§§169/174 — donor appearance plumbing parse-only,
 Sons outfit fallback via donor DOFT 0x000274b1, donor-aware
-is_creature caller); G4–G6 RESEARCHED + specified (§141).
-Remaining: G4 FTST/HCLF → G5 skin-tint compositing (CPU
-bake, disk-cached) → G6 .tri morphs (largest; own slice).
+is_creature caller); G4 IMPLEMENTED + INDEPENDENTLY VERIFIED
+(§178 — HCLF tint verified end-to-end; FTST plumbing verified
+but its visible payload is gated on a detail/subsurface
+material channel that does not exist yet, a separately
+scheduled renderer feature, since the five sets differ only
+in the unconsumed TX04/TX07; the three Sons are enable-gated
+by the game's own initial state and correctly do not spawn
+until the engine models the enable flip — world-state line);
+G5–G6 RESEARCHED + specified (§141).
+Remaining: G5 skin-tint compositing (CPU bake, disk-cached)
+→ G6 .tri morphs (largest; own slice).
 Acceptance: the five Riverwood guards on desktop match their
 donors' authored appearance data field-by-field; phone
 close-ups in the acceptance batch (post-experiment builds).

@@ -13760,3 +13760,77 @@ route, retiring the FAR residual, phone-cost prediction, the
 diagonal weighting discriminator, weather phase semantics,
 G5 bake traps, sequencing, consistency). "Not claimed" list
 updated in full. In flight at cutoff: G4 step 2 only.
+
+## §178 — G4 complete + INDEPENDENTLY VERIFIED; FTST's payload gated on a missing material channel; the Sons are enable-gated by the game itself (2026-11-29)
+
+Cortana, four commits (JARVIS VERIFIED scopes): 94bfd1a
+(npc.rs: HeadTextureSet + resolve_head_texture_set,
+fail-closed, 8 slots; resolve_hair_color CLFM CNAM → linear;
+hair classification in assemble_head — types 3/4/6 +
+transitive HNAM extras, eyes/scars excluded; NpcModels fields
+populated only in the C12 branch), f34aa37 (cell.rs: the three
+fields ride PlacedObject + fixture updates), 0c45454 (scene.rs:
+PartAppearance threads prefetch + spawn_nif; substituted_
+textures in prefetch, spawn loop, and retry-key scan; the tint
+multiplies base_color in assemble_material and joins BOTH
+cache keys — MaterialCacheKey.tint_bits and the NifCacheKey
+appearance identity), 9b18edc (handoff). JARVIS VERIFICATION:
+full app suite re-run on the settled tree — 584 passed / 0
+failed / 1 ignored (her count, reproduced exactly); Jarvis's
+own pixel diff of the Imperial01 pair: 36 changed pixels, ALL
+36 darker (her claim, reproduced; her max-delta 9 is a
+per-channel figure, Jarvis's summed-channel metric reads 22 —
+count and direction, the load-bearing claims, agree exactly).
+HCLF HALF — WORKS: both Imperials show the tint's signature
+(33–36 changed pixels, symmetric brow-line clusters visible
+through the closed helm's visor slit — the only tinted surface
+the Whiterun helm does not occlude; nape covered by the mail
+aventail, rear shot taken). Value-for-value tests cover all
+five guards (FTST id + 8 slots + linear colour at 1e-5 + exact
+hair-part lists; Delphine control) + a cell load-path test +
+three scene tests (tint key separation, substitution, per-part
+split).
+FTST HALF — WIRED, VISUALLY INERT FOR THESE GUARDS (her stop-
+rule report, endorsed): substitution is wired positionally
+for the three consumed slots (diffuse/normal/glow), but the
+five donors' texture sets differ from each other ONLY in TX04
+(detail) and TX07 (subsurface); TX00/TX01 are the identical
+files the head-base NIFs already name. TX04/TX07 have NO
+CONSUMER — the material path binds diffuse/gradient/normal/
+glow only, and StandardMaterial assembly has no detail or
+subsurface channel. Slots 3–7 are resolved, carried, and
+test-asserted, and substitute nothing. G4's FTST status is
+therefore: plumbing IMPLEMENTED + VERIFIED; the visible
+payload is GATED on a detail/subsurface material channel that
+does not exist yet (a renderer feature, Ultron's line when
+scheduled — NOT a G5/G6 dependency; the tint/morph slices
+proceed independently).
+WORLD-STATE FINDING: the three Sons do NOT spawn in the
+initial state — measured: their XESP enable parent (REFR
+0x0001b753) is initially disabled (flags 0x0c00); the
+Imperials' parent is not. The loader is CORRECT; Riverwood
+starts Imperial-held, exactly as the game's civil-war state
+authors it. No truthful in-world Sons screenshot exists until
+the engine models the enable flip; the Sons are proven at
+resolve level (the all-five test) and the load-path test
+asserts their absence. Enable-state (XESP) modelling is
+hereby a named item for the world/interactions line.
+DISCLOSURES (hers, recorded): one sed -i on npc.rs TEST call
+sites + a Python script for the ten fixture literals (both
+count/compiler-verified) — second disclosed sed exception on
+record (§159 was the first); a VM replacement wiped mesa
+mid-session, restored via apt before rendering. G4 status:
+IMPLEMENTED + INDEPENDENTLY VERIFIED (desktop/source). Not
+phone-tested; nothing in either protected build.
+CLARIFICATION (menus, from Church's register, correcting the
+older framing): F-UI-01's 35,234 ms dialogue open cost was
+shown in the M5 work to be mostly a lavapipe artifact (player
+build ~2.3 s harness-measured; phone estimate ~2–3 s; dialogue
+phone-verified working). F-UI-01 is a caching-strategy gate
+(rebuild-per-open vs prebuilt players) whose decisive
+measurement is the main-menu slice's phone open cost
+(acceptance §3.6) — not a desktop blocker. The main-menu slice
+(Church §3, fully designed) is Muse's next build; defaults
+per Church's recommendations (QUIT shown → AppExit; version
+string = the engine's real version), each flagged for Dylan's
+overrule at delivery.
