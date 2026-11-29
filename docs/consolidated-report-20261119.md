@@ -12827,3 +12827,74 @@ Status: both documents are DESIGNED/SPECIFIED-class evidence —
 the table is measured fact; the requirements await Dylan's
 capture session, which itself waits on R15 (Ultron's FAR
 investigation, in flight).
+
+## §159 — FAR-anchor anomaly: CAUSE DEMONSTRATED — the inn floor's own vertex normals (2026-11-29)
+
+Ultron's §155 investigation (commit fd46946: desktop-only
+example light_anchor_audit.rs + handoff docs/riverwood-far-
+anomaly-ultron-handoff-draft.md; JARVIS VERIFIED scope — no
+shipping path touched; K and falloff unchanged). VERDICT: not
+a renderer defect and not an unexplained light source. The
+three floor kit shapes under the anchors (FarmIntInnWall01:16,
+FarmIntInnWallEntrance01:16, FarmIntInnEnd03:16) are
+geometrically flat (face normal (0,1,0); hit height 0.000
+across 546/667/656 footprint samples) but carry CONSTANT
+DIAGONAL VERTEX NORMALS (0.71, −0.01, −0.71) =
+normalize(1,0,−1) — the game's own stored data (positions
+traverse the same conversion path and land correctly; the only
+other normal op in the pipeline is a winding sign-flip; no
+conversion step can rotate a normal 45°). The renderer shades
+with those normals, so the hearth light's true N·L at the
+anchors is 0.298 / 0.046 / 0.877 (NEAR/MID/FAR) instead of the
+flat cosines 0.707 / 0.622 / 0.454 that §150's budget assumed.
+Swapping ONLY the cosine swings the budget N/F ratio 2.27 →
+0.54 (4.2×) and reproduces the measured inversion. The §150
+PREDICTION was the wrong model; the renderer is faithful here.
+FULL-MODEL CHECK: a complete BRDF mirror with ZERO free
+parameters predicts the measured post-exposure luminance at
+K=24,750 within 9% / 14% / 22% (NEAR/MID/FAR). Ratio ladder
+(N/M, N/F, M/F): flat budget 1.165/2.268/1.947 → vertex-normal
+budget 2.984/0.537/0.180 → full model 2.218/0.605/0.273 →
+measured 2.318/0.680/0.293.
+CANDIDATES: (a) second light at FAR — REFUTED (fire = 98.8% of
+FAR's total; largest other 1.2%; the cell has exactly 8 placed
+lights, the hearth the only one with nonzero attenuation at
+any anchor centre; one real minor: the entrance hall light
+0x0005ed8c = 18.6% of MID's FOOTPRINT total — §150's centre
+budget missed it because its attenuation is exactly 0 at the
+centre but nonzero over ~29% of the footprint). (b) pit-slab
+shadowing — REFUTED as MID's cause (geometric visibility
+0.969/0.991/0.974; MID's depression is its 0.046 N·L). (c)
+specular — REFUTED (14–22% of totals; removing it moves N/F
+the wrong way). (d) wrong light origin — REFUTED (distances
+reproduce §150's exactly from the engine's own load path).
+(e) extraction artifact — REFUTED (per-pixel Newton inversion
+of the actual tonemapper LUT moves ratios ≤3%; the point term
+is linear in K, residuals ≤0.2%). (f) anchor-box composition —
+ACCOUNTED (the model integrates the identical footprints).
+RECORDED FACT for the lighting line: the shader-visible
+intensity is K×fade/(4π) — the /4π is applied at extraction
+(bevy_pbr 0.20.1 render/light.rs:574).
+RESIDUAL (bounded, not closed): the model runs 9/14/22% high
+(mip-3 albedo explains ≤5 points at FAR, ~0 at MID). Leading
+candidate: the cube shadow map's distance-scaled
+SHADOW_NORMAL_BIAS = 0.6 displaces the lookup point along the
+SHADING normal — large and sideways with these diagonal
+normals. CLOSING INSTRUMENT (named, queued for Jarvis's
+pre-session verification, §158 R15): one K=24,750 render with
+the existing --no-shadows flag, LUT-inverted and differenced
+at the anchor boxes. Not run by Ultron: render-path run
+outside the diagnostic scope, AND lavapipe is wiped again on
+this VM (Jarvis confirmed via dpkg — a replacement took it;
+reinstall before any desktop render work). Process note:
+Ultron self-flagged one sed -i on his OWN example file (type
+swap, grep-verified) — against the never-sed convention for
+engine sources; recorded, no action (example file, disclosed,
+verified).
+CONSEQUENCE FOR K: §150's anchor predictions must use the
+vertex-normal budget (and footprint integration, not centre
+points) in any future comparison — Church's analysis contract
+(§158) already runs the level gate first; the anchor model
+correction rides with the R15 re-validation. Nothing here
+speaks to the absolute level; K remains 24,750 implemented /
+29,375 candidate / both provisional.
