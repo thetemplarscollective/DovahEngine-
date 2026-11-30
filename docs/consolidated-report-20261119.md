@@ -15884,3 +15884,91 @@ save-list feed, emblem after B2 unless he
 reorders; (3) nothing else needs a decision.
 Next queued: EDI's BarkeepBody normals isolation,
 then menu milestone 2.
+
+## §214 — EDI isolation: the §209 normals failure had TWO causes — a feed defect (double-applied bind rotation), proven digit-exact and FIXED; the posed residual is Bevy's inverse-transpose rule vs the CPU rotation-blend, attributed and bounded (2026-11-30)
+
+Jarvis verified against the branch (commit
+`c023242`) and the isolation logs.
+
+CAUSE 1 — FEED DEFECT, PROVEN AND FIXED. The
+feed's input normals already equalled the CPU
+reference's bind normals (max 0.0396° across all
+15 shapes). The error was introduced by the GPU
+evaluation: `build_gpu_feed` stored the CPU
+writer's BIND OUTPUT (bind blend already applied)
+as the mesh attribute, and Bevy's skinning applies
+JW∘IBM on top — the bind rotation applied twice.
+Proof is digit-exact: the FaceGen eyes are
+single-bone (w = 1.000, NPC Head); every worst
+vertex errs 0.6136°, and angle(BindWorld∘BoneSkin)
+for the head bone is 0.6136°. BarkeepBody: 27 of
+30 palette bones compose to ≤0.04°; the exceptions
+are the UpperarmTwist bones (3.5864°/3.5940°) —
+and all five worst vertices (2.75–3.09°) are
+dominated (w 0.73–0.95) by exactly those bones;
+173/2149 verts >0.5°, clustered in the twist-bone
+regions, zero elsewhere. The head part's ~0.61°
+class is the same mechanism (single-bone shapes),
+not a second one. FIX: the feed's direction
+attributes are now the PRE-SKINNING field —
+(corrected) raw normals/tangents through
+GeomSkin's rotation only, the same input space
+the feed's positions already used; the dead
+bind_mats parameter was removed. After the fix:
+**bind normals worst 0.0343° across all shapes**
+(was 3.0871°); positions unchanged at 0.000001 m;
+differential test still PASS; anim:: still 15/0/2.
+
+CAUSE 2 — RULE DIFFERENCE, ATTRIBUTED. With the
+corrected input, a DIRECT blend of the same
+per-bone matrices (Σ w·L_b·n, same top-4 weights)
+tracks the CPU reference to ≤0.0396° on every
+measured shape/time, while Bevy's stock
+inverse-transpose-of-blend rule diverges up to
+**1.6060°** (worst vertices carry 2–4 weights,
+full-weight sum exactly 1.0000 — the top-4 cut is
+cleared as a cause). The CPU writer blends
+rotations; Bevy's skin_normals uses the inverse
+transpose of the blended matrix. They agree on
+single-bone vertices and at bind, and separate on
+multi-bone vertices whose bones rotate far apart.
+Neither rule is an error; they are two standard
+conventions. The gate therefore still FAILS —
+posed-only (worst 1.6060°, S− hand; S+ worst
+1.4860°) — against a bound that encodes identity
+with the CPU writer. EDI notes the difference is
+consistent with §206's one residual rendered cell
+(all15-minus, wide framing) — recorded as
+consistent-with, not proven.
+
+JARVIS'S REVIEW / DISPOSITION. The production
+parity claim now reads, exactly: **positions
+exact; normals exact at bind and for single-bone
+vertices; posed multi-bone normals bounded by the
+inverse-transpose vs rotation-blend rule
+difference (≤1.61° worst-vertex on this clip and
+shape set).** Two follow-ons, neither taken
+inside this branch: (a) re-scope the gate to
+assert what is now proven — positions at 1e-3 m,
+bind normals at 0.5° (passes at 0.0343°), posed
+normals against the attributed rule-difference
+bound with the rule named in the test — so the
+suite carries the attribution instead of a bare
+failure; this is a test-semantics change and
+waits for Dylan's nod or the next animation
+slice, it is NOT done silently; (b) whether the
+production GPU path should ever depart from
+Bevy's stock normal rule (custom shader) to mimic
+the CPU writer exactly — framed for Dylan: the
+choice is internal consistency with our own CPU
+renderer of record, NOT fidelity to Skyrim (the
+original engine's own normal convention is a
+third thing, unmeasured); Jarvis's recommendation
+is to leave Bevy's rule in place unless a rendered
+difference is demonstrated on the phone, since
+the inverse-transpose is the standard transform
+and the measured divergence is ≤1.61° at worst
+vertices. The branch stays isolated behind
+DOVAH_GPU_SKINNING=1; NO merge. The §208–§214
+round is complete; next workstream is the main
+menu's milestone 2 (B2 + save-list feed).
