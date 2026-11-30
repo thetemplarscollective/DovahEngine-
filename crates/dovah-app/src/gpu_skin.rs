@@ -137,11 +137,9 @@ pub struct GpuShapeFeed {
 
 /// Build the feed for one shape from its CORRECTED retained
 /// skin (the caller applies the §183 S− correction first,
-/// exactly as the CPU setup does) and the shape's bind
-/// matrices (the self-check's own set, palette order).
+/// exactly as the CPU setup does).
 pub fn build_gpu_feed(
     skin: &RetainedSkin,
-    bind_mats: &[NifTransform],
     mesh_transform: &NifTransform,
     normal_flip: f32,
 ) -> GpuShapeFeed {
@@ -159,12 +157,23 @@ pub fn build_gpu_feed(
             coords::to_bevy_position(va).to_array()
         })
         .collect();
-    // Bind normals + tangents from the corrected reference's
-    // own bind evaluation — the values the CPU writer would
-    // write at bind. (Its positions are the skinned bind
-    // result, NOT the feed's pre-skinned vertices; only the
-    // direction attributes are taken.)
-    let (_, normals, tangents) = pose_attributes(skin, bind_mats, mesh_transform, normal_flip);
+    // Direction attributes in the arrangement's INPUT space:
+    // the pre-skinning field — the (corrected) raw normals /
+    // tangents pushed through GeomSkin's rotation only, then
+    // the usual conversion. The feed's positions are already
+    // pre-skinning (MT ∘ GeomSkin ∘ v), and Bevy's skinning
+    // applies JW ∘ IBM on top of whatever the mesh carries,
+    // so the direction field must live in the same space.
+    // This previously took the CPU writer's bind OUTPUT (the
+    // bind blend already applied), which double-applied the
+    // bind rotation at bind — measured in the §209 follow-up
+    // isolation: BarkeepBody worst 3.0871° at bind, exactly
+    // the angle of BindWorld ∘ BoneSkin for its dominant
+    // UpperarmTwist bones (3.5864°); the head shapes' 0.6136°,
+    // exactly their head bone's. With the pre-skinning field
+    // the bind delta drops to ≤0.0343° on all 15 shapes.
+    let geom_mats = vec![skin.geom_skin; skin.bone_names.len()];
+    let (_, normals, tangents) = pose_attributes(skin, &geom_mats, mesh_transform, normal_flip);
     // Top-4 influences, renormalized (Bevy carries exactly
     // four per vertex; the retained data's first-partition
     // resolution can carry more).
@@ -401,7 +410,7 @@ pub fn setup_orgnar_gpu(
         // exactly once — Bevy's skin matrices are
         // joint-global × IBM, with no mesh factor), and
         // the SkinnedMesh binding.
-        let feed = build_gpu_feed(&c.skin, &c.bind_mats, &c.mesh_transform, c.normal_flip);
+        let feed = build_gpu_feed(&c.skin, &c.mesh_transform, c.normal_flip);
         if feed.dropped_weight > 0.01 {
             startup_log::log(&format!(
                 "gpu-skin: {} {}: top-4 influence cut dropped {:.4} total weight",
@@ -963,9 +972,8 @@ mod tests {
                 }
                 let skin = corrected_skin(part, mesh);
                 let alignment = &part.alignments[mesh.name.as_str()];
-                let mats = &part.bind_mats[mesh.name.as_str()];
                 let flip = convert::normal_flip_for(mesh);
-                let feed = build_gpu_feed(&skin, mats, &mesh.transform, flip);
+                let feed = build_gpu_feed(&skin, &mesh.transform, flip);
                 assert!(
                     feed.dropped_weight < 0.01,
                     "{} {}: top-4 cut dropped {}",

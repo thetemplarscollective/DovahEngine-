@@ -552,3 +552,77 @@ DOVAH_GPU_SKINNING=1; nothing merged. Open item for
 Jarvis's review: the gpu_feed normals failure above —
 it bounds any "production feed == corrected
 reference" claim to POSITIONS until resolved.
+
+## §209 follow-up — bind-pose normal isolation: TWO causes found; the feed defect is FIXED, the posed residual is a normal-RULE difference (EDI, 2026-11-30)
+
+Method: two temporary diagnostic tests (run, logged to
+`normal-isolation-run1.log` / `normal-isolation-run2.log`
+in the worktree, then removed — the gate below is the
+durable record). Freshness per §210: each run's binary
+md5/mtime recorded; run1's binary carried the diagnostic
+marker string, run3's (post-fix) provably does not.
+
+CAUSE 1 — THE BIND DIVERGENCE IS A FEED DEFECT (fixed).
+The feed's input normals were already equal to the CPU
+reference's bind normals (max 0.0396° over all 15
+shapes) — the divergence was introduced by the GPU
+evaluation at bind: the feed stored the CPU writer's
+bind OUTPUT (bind blend already applied) as the mesh
+attribute, and Bevy's skinning applies JW ∘ IBM on
+top, re-applying the bind rotation a second time.
+Proof, exact: the eye shape is single-bone (w = 1.000,
+NPC Head) and every worst vertex errs 0.6136° — the
+angle of BindWorld ∘ BoneSkin for the head bone is
+0.6136°. BarkeepBody's palette is ≤0.04° on 27 of 30
+bones; the exceptions are the UpperarmTwist bones
+(3.5864° / 3.5940°, one at 1.79°), and all five worst
+vertices are dominated (w 0.73–0.95) by those bones,
+errors 2.75–3.09°. The error lives exactly and only
+where BindWorld ∘ BoneSkin ≠ identity.
+FIX (`build_gpu_feed`): the direction attributes are
+now the pre-skinning field — the (corrected) raw
+normals / tangents through GeomSkin's rotation only,
+the same input space the feed's positions already
+used (MT ∘ GeomSkin ∘ v). The now-dead `bind_mats`
+parameter was removed (setup + gate call sites
+updated). Bind result after the fix: **every shape
+≤ 0.0343°** (BarkeepBody 3.0871° → 0.0343°; head
+shapes 0.61° → ≤0.0343°).
+
+CAUSE 2 — THE POSED RESIDUAL IS A NORMAL-RULE
+DIFFERENCE (not fixed; not mine to fix). With the
+corrected input, a direct blend of the SAME per-bone
+matrices (Σ w · L_b · n, same top-4 weights) tracks
+the CPU reference to ≤0.0396° on every measured
+shape/time, while Bevy's inverse-transpose-of-blend
+rule — what the stock shader computes and
+`evaluate_gpu_pose` mirrors — diverges up to
+1.6060° (HandMaleBig3rd, 3-weight vertices,
+full-weight sum exactly 1.0000, so the top-4 cut is
+cleared too). The CPU writer's `rotate_weighted`
+(blend of rotations, renormalized) and Bevy's
+`skin_normals` (inverse-transpose of the blend) are
+two standard rules that agree on single-bone
+vertices and at bind, and separate on multi-bone
+vertices whose bones rotate far apart. Neither the
+reference, the correction method, nor the gate's
+bound was touched.
+
+AFTER-FIX GATE (`gpu-skin-after-fix.log`):
+positions worst Δv 0.000001 m (unchanged, exact);
+normals at bind ≤0.0343° everywhere; worst posed
+1.6060° (S− hand), S+ worst 1.4860° (BarkeepBody) —
+`gpu_feed_matches_corrected_reference` still FAILS
+its 0.5° normal bound, now posed-only and fully
+attributed to Cause 2. Differential test PASS;
+`anim::` 15 passed / 0 failed / 2 ignored (unchanged).
+
+OPEN FOR JARVIS: whether the parity claim should be
+stated as "positions exact; normals exact at bind
+and for single-bone vertices; posed multi-bone
+normals bounded by the IT-vs-rotation-blend rule
+difference (≤1.61° on this clip/set)", or whether
+the production GPU path should leave Bevy's stock
+normal rule — a bound/convention decision, not a
+feed defect. Branch stays isolated behind
+DOVAH_GPU_SKINNING=1; nothing merged.
