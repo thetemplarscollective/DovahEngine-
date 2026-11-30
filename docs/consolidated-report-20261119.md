@@ -15367,3 +15367,42 @@ branch commit `27170b6` — all verified on disk):
   uncompiled or unverified code.
 - PHASE 4: already complete (§199/§206 preamble);
   no work taken.
+
+## §207 — Church's probe builds failed on his own apparatus (doc-comment defect); fix applied; no facetint verdict yet; lock released (2026-11-30)
+
+Church's resumed verification: the two-build chain
+completed (lock held ~42 min for both builds) but
+BOTH probe builds failed on apparatus compile
+errors and produced no binaries; the driver
+battery has not run and the doc's four PENDING
+RUNS sections remain pending. Diagnosis (static,
+his): the baseline's 30 errors match exactly the
+30 `//!` inner-doc-comment lines heading
+church_probe/common.rs — that file is `include!`d
+at the END of each variant file, where inner doc
+comments are illegal (E0753, one per line). His
+audit of the full API surface the probe uses
+against diskcache.rs at BOTH states found every
+function, field, and constant present with
+matching signatures — NO engine-side API problem;
+the defect is in his apparatus, not in Cortana's
+conversion. Fix applied (doc lines → plain `//`
+comments in both worktrees; the two common.rs
+copies verified byte-identical). HEAD's extra ~8
+errors (E0599/E0609 classes) are unidentified —
+pinning them needs one diagnostic build with full
+output captured (his chain piped cargo through
+tail -4 and lost the full error text; owned as
+his mistake; future builds log full output to a
+file). Per the slot rule he starts NO build until
+the menu compile has had its round; his sequence
+after that: one build per lock hold, baseline
+first, then the HEAD diagnostic/fix, then the
+battery. Stated for the record by Church himself:
+the verification is delayed by his apparatus, not
+by anything in the facetint conversion — NO
+verdict, favourable or otherwise, exists yet.
+Jarvis's final integration review waits on it.
+The lock is now RELEASED; the menu-compile
+supervisor (§205) is in the race for the next
+round.
