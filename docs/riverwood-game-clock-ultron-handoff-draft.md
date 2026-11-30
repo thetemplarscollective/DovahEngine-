@@ -200,3 +200,130 @@ phone-tested; no build carries it. Step 2 (wiring into the
 §173 path behind the clock) is briefed separately after G5
 lands, per §179 sequencing. The FAR residual stays CLOSED
 (§179 ruling 2) — no mirror work was done or is proposed.
+---
+
+## Step 2 — the wiring, IMPLEMENTED (Ultron, 2026-11-29/30, §183 D3)
+
+Status: **IMPLEMENTED** on main; awaiting Jarvis's independent
+verification. Commits: `6461679` (step 1 — app clock module),
+`01fcc90` (step 2 — evaluated colours through the load path),
+`0e9d5b3` (step 3 — the apply system), `8aa3df5` (step-2 fixture
+fix, below). Nothing enters v0.4.35-diag or the frozen v0.4.36
+source (§183 D5).
+
+### What changed
+
+- **New app module `crates/dovah-app/src/game_clock.rs`.**
+  `GameClockRes` (a Resource newtype wrapping
+  `dovah_esm::game_clock::GameClock` — the orphan rule bars a
+  direct Resource impl on the ESM type), `ExteriorTimeOverride`
+  (minutes into the day; the screenshot pin), `ExteriorSun`
+  (marker on the exterior directional light), and the pure
+  helper `exterior_colours_at(lighting, timing, tod)` →
+  evaluated sun/ambient colours for a retained weather source.
+  `advance_game_clock` advances the clock by real elapsed time
+  × timescale (the foundation's `DEFAULT_TIMESCALE` = 20,
+  engine knowledge, not ESM-sourced).
+- **Deterministic start:** every run starts at
+  `RUN_START_TIME_OF_DAY_MIN = 720.0` — **run-start midday,
+  12:00, labelled as such in code**. Screenshot mode pins a
+  time with the new `--exterior-time HH:MM` flag (validated
+  HH:MM, stored as minutes), following the `--anim-time`
+  pattern. Windowed first load, the door-transition worker and
+  save restore all seed the load with the run-start constant;
+  the apply system corrects the colours on the first InGame
+  frame from the live clock, so the seed is never the steady
+  state.
+- **Load path (cell.rs / scene.rs / lib.rs).**
+  `resolve_cell_exterior_lighting` now evaluates through
+  `dovah_esm::game_clock::evaluate_weather` at the supplied
+  game time instead of reading the hardcoded DAY slot;
+  `ExteriorCellLighting` carries the evaluated f32 colours +
+  phase weights + the time, and `CellData` retains the
+  evaluation source (`ExteriorClockSource`: weather form id,
+  the `WeatherLighting`, the `ClimateTiming`) so the apply
+  system can re-evaluate as the clock advances. The §173
+  `EXTERIOR_PHASE_DAY` constant is gone. The load log line now
+  reads "evaluated at HH:MM".
+- **Apply system (`apply_exterior_clock`, game_clock.rs).**
+  Registered on BOTH app paths (PlayerPlugin + ScreenshotPlugin,
+  the established dual-registration pattern), chained after
+  `advance_game_clock`, `run_if(InGame)`. It re-evaluates the
+  retained source at the current time (or the pinned override)
+  and writes the sun colour to `DirectionalLight`s carrying
+  `ExteriorSun` and the ambient colour to `GlobalAmbientLight`
+  — **writes only on change**, and logs one line per
+  (weather, dominant-phase) change in the M1 idiom, e.g.
+  `light: exterior clock 12:00 — weather 0x… weights sr/day/ss/night … sun rgb(…) ambient rgb(…)`.
+- **PROVISIONAL night, labelled in code and log.** Intensity
+  constants are UNCHANGED (`SUN_ILLUMINANCE` 12,000,
+  `EXTERIOR_AMBIENT_BRIGHTNESS` 2400) — colours only, per §183
+  D3. The night slot's authored moonlight colour flows through
+  the same directional light. When night dominates, the log
+  line carries the suffix " — nighttime illuminance
+  PROVISIONAL (intensity constants unchanged; directional
+  intensity, moon behaviour, exposure unestablished)". No
+  authentic-night claim is made anywhere.
+- **Untouched:** the interior path (LGTM), K and its const,
+  the sky dome / clear colour (NOT clock-driven — out of this
+  slice's scope; only sun + ambient colours are), fog
+  evaluation (the foundation evaluates FNAM; the renderer does
+  not consume it yet).
+
+### The step-2 fixture defect (disclosed)
+
+Step 2's fixture update triple-inserted `exterior_clock_source`
+into the first lib.rs `CellData` test fixture and missed the
+other two — the lib **test** target failed to compile (2
+duplicate-field + 2 missing-field errors). The production code
+compiled throughout; the defect was in test fixtures only, and
+it was caught by the full-suite verification run, not by the
+step's targeted tests. Fixed in `8aa3df5` (lib.rs only, one
+field per fixture). Lesson recorded: fixture edits that repeat
+an identical line across near-identical literals need a
+compile of the full test target in the same step.
+
+### Verification
+
+- **Wired-path real-ESM test** (cell.rs,
+  `exterior_lighting_resolves_riverwood_day_colours` rewritten):
+  through the actual resolver at 720.0 the evaluated colours
+  equal the §173 DAY bytes exactly (compared as bytes/255),
+  weights [0,1,0,0]; at 0.0 weights [0,0,0,1] with the authored
+  moonlight bytes; retained source asserted (weather
+  0x0000081a SkyrimClear, region Some(0x0002a72d), TNAM raw
+  [33,60,96,123,50,195]).
+- **game_clock.rs unit tests (5):** midday colours == DAY slot
+  exactly (sun (163,150,135), ambient (180,192,197)); midnight
+  == authored moonlight slot (5,94,165)/(70,104,134); override
+  and formatting behaviour.
+- **Full app suite** at `8aa3df5` in a clean detached worktree
+  (the main tree carried teammates' uncommitted WIP):
+  **600 passed / 0 failed / 3 ignored** (307 s). The
+  intermittently flaky `orgnar_idle_proofs` passed this run;
+  its §183 D5 root-cause investigation remains EDI's.
+- **Desktop renders** (Riverwood exterior, grid (5,−11),
+  `--frames 30`, pinned `--exterior-time` at 07:30 / 12:00 /
+  18:30 / 00:00): **PENDING at this commit** — the first
+  midday run was OOM-killed at the cell memory cap during
+  spawning (RSS 4,255 MB with only ~1.1 GB system-available:
+  two teammates' suite runs were sharing the machine, against
+  the serialize-renders rule). The run's load log line (below)
+  was captured before the kill. The four PNGs + per-time apply
+  lines land in a follow-up commit when the machine is quiet;
+  the render script is `run-clock-renders.sh` (kept with the
+  evidence in ~/workspace/clock-renders/).
+- **Startup log evidence** (midday run): `light: exterior
+  weather 0x0000081a region 0x0002a72d evaluated at 12:00 —
+  sun rgb(163,150,135) ambient rgb(180,192,197)` — the §173
+  DAY bytes arriving through the new evaluation path.
+
+### Ladder status
+
+Foundation: RESEARCHED → IMPLEMENTED → INDEPENDENTLY VERIFIED
+(§180). Wiring: IMPLEMENTED → awaiting Jarvis's independent
+verification. Not phone-tested; no build carries it. The
+renders demonstrate the wiring — sun + ambient colours follow
+the pinned game time — **not** authentic night lighting:
+directional intensity, moon behaviour and exposure remain
+unestablished, and the sky dome is not yet clock-driven.
