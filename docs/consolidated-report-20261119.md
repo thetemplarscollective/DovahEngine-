@@ -15688,3 +15688,70 @@ branch-specific errors and behaviour flips under
 A/B). Cortana's G6 dispatch carries this rule;
 Ultron's will too. Next: Cortana's g6_dump_head
 build + the morph fit.
+
+## §211 — G6 morph fit: PROVEN NEGATIVE at the tolerance stated in advance — the NAM9/NAMA → .tri model as hypothesized is refuted; nothing blended, no implementation follows (2026-11-30)
+
+Cortana's missing input landed and the fit ran.
+Jarvis verified against the artifacts: handoff
+commit `9660596` on main, 191 dump files in
+work-m12/g6/, `g6_fit_out.txt` matching the
+reported numbers.
+
+BUILD + RUN. `g6_dump_head` built under the lock
+in 17m 10s — the cost is the link (disk-bound
+~6 MB/s write, linker peak RSS ~2.5 GB); the prior
+SIGTERM at ~10.6 min was this same link under
+contention, not a hang or OOM. Freshness verified
+per the §210 rule (mtime seconds old, md5
+`809fb8c6…`, hardlink identity across paths). The
+run took ~2 s and emitted 191 .bin files (raw /
+rawnorm / bind / idx per shape) covering all 9
+NIFs: malehead (MaleHeadIMF, 898 v), femalehead
+(996 v), and the seven controls (Orgnar, Delphine,
+five donors) with head + mouth + eyes + brows +
+hair/hairline (+ beards/marks where authored). One
+probe-script fix first: the male base shape is
+named "MaleHeadIMF", not "MaleHead" as the fit's
+diagnostic path assumed — path only; fit math and
+tolerance untouched.
+
+INPUT SANITY. Female chargen .tri base ≡ female
+base-head raw geometry (max diff 0.000003 u). Male
+chargen .tri base differs from MaleHeadIMF raw by
+up to 0.0552 u — a real discrepancy, recorded, but
+an order too small to explain the residuals. The
+data path is trustworthy; the failure is in the
+model.
+
+THE VERDICT. PASS required every control RMS
+≤ 0.02 u, max ≤ 0.15 u, winner ≥ 5× runner-up RMS.
+Best variant (S2 |w|·D[dir], NAMA base 0, race
+morph on): global RMS **0.16690**, runner-up
+0.21093 → margin **1.3×**. Per-control residual
+RMS: Orgnar 0.255, donor_aa913 0.199, donor_aa936
+0.193, donor_aa8fc 0.161, donor_aa932 0.128,
+donor_aa922 0.090, Delphine 0.085; residual maxima
+0.361–1.133 u. ALL THREE criteria fail, by wide
+margins, on EVERY control. Female controls fit
+~2–3× better than male and are still 4×+ over
+tolerance. The winning assignment is degenerate —
+NAM9[1] and [2] both land on the LipMove axis;
+[15]/[16]/[17] collapse onto Overbite/BrowForward —
+the signature of a model absorbing structure it
+lacks, not of a mislabelled permutation.
+
+DISPOSITION. The NAM9/NAMA → .tri morph model, as
+hypothesized, is REFUTED. The tolerance was not
+loosened after the numbers were seen; nothing was
+blended; the dovah-nif morph implementation was
+NOT started. G6 stays open with the model
+replaced by three recorded, unproven candidates
+for a future slice: per-part .tri sources beyond
+the head file, additional baked preset morphs in
+the FaceGen pipeline, or a different NAM9 weight
+transform. The male .tri-base mismatch (0.0552 u)
+is noted as its own small open item. This is the
+acceptance ladder working as designed: a
+proven-negative outranks an unproven blend. Next
+in the dispatch order: Ultron's staged queue
+(audio app verification, then the fire pair).
