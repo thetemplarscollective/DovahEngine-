@@ -475,6 +475,16 @@ impl Plugin for RuffleHudPlugin {
             // (see that system's docs). No state gate: a device loss
             // can happen in any state, including Loading.
             .add_systems(Update, exit_on_device_error);
+        // System 13, slice 1: the HUD PlaySound mailbox — the
+        // render system below drains the provider log into
+        // it; the main-world consumer (ui_sound) plays the
+        // names. Created here, not in UiSoundPlugin, so the
+        // SAME Arc lands in both worlds regardless of plugin
+        // order (UiSoundPlugin only `init_resource`s it).
+        // Read BEFORE the sub-app borrow, like the phase
+        // mailbox below.
+        let sound_mailbox = crate::ui_sound::HudSoundCalls::default();
+        app.insert_resource(sound_mailbox.clone());
         // Phase timing: the mailbox Arc is cloned into the
         // render world (same Arc — both sides share one
         // accumulator). Read BEFORE the sub-app borrow:
@@ -487,6 +497,7 @@ impl Plugin for RuffleHudPlugin {
             render_app
                 .insert_resource(ExitRequested::default())
                 .insert_resource(RuffleHudTextureView::default())
+                .insert_resource(sound_mailbox)
                 .insert_resource(mailbox)
                 .insert_resource(crate::perf::RenderPhaseStart::default())
                 .insert_resource(crate::perf::RenderScheduleStart::default())
@@ -1390,6 +1401,7 @@ fn ruffle_hud_render_system(
     mut player: NonSendMut<RuffleHudPlayer>,
     assets: Option<Res<RuffleHudAssets>>,
     state: Option<Res<HudState>>,
+    sound_calls: Option<Res<crate::ui_sound::HudSoundCalls>>,
     mut texture_view: ResMut<RuffleHudTextureView>,
     render_device: Option<Res<RenderDevice>>,
     render_queue: Option<Res<RenderQueue>>,
@@ -1602,6 +1614,31 @@ fn ruffle_hud_render_system(
     // v0.4.11 perf work: flush the Ruffle cost window when due
     // (runs every render frame that reaches here, stepped or not,
     // so the line still fires on frames with no movie step).
+    // System 13, slice 1: drain the SWF→game call log and
+    // forward PlaySound names to the main world (the
+    // ui_sound consumer plays them). Until now the HUD's
+    // calls accumulated in the provider log unread — the
+    // audit's "no consumer exists" (§1). The other calls
+    // keep their effective behaviour (the provider already
+    // answered the synchronous ones itself); the drain just
+    // stops the log growing forever.
+    if let Some(sound_calls) = sound_calls.as_deref() {
+        let records = {
+            let provider = harness.provider_state();
+            let mut guard = provider.lock().expect("provider state lock");
+            std::mem::take(&mut guard.calls)
+        };
+        if !records.is_empty() {
+            let mut out = sound_calls.0.lock().expect("HUD sound mailbox lock");
+            for record in records {
+                if record.name == "PlaySound" {
+                    if let Some(Value::String(name)) = record.args.get(1) {
+                        out.push(name.clone());
+                    }
+                }
+            }
+        }
+    }
     if let Some(line) = ruffle_stats.flush(Instant::now()) {
         crate::startup_log::log(&line);
     }
