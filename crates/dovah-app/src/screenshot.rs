@@ -113,6 +113,17 @@ impl Plugin for ScreenshotPlugin {
                 )
                     .chain()
                     .run_if(in_state(crate::AppState::InGame)),
+            )
+            // Fire step 2 (particles.rs): the particle sim.
+            // PlayerPlugin registration is PENDING — player.rs
+            // is Cortana's movement slice-2 file this round
+            // (flagged in the fire handoff, not resolved into
+            // her work); the screenshot path carries the
+            // slice's demonstration.
+            .add_systems(
+                Update,
+                crate::particles::simulate_particles
+                    .run_if(in_state(crate::AppState::InGame)),
             );
     }
 }

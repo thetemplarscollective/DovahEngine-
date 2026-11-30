@@ -98,6 +98,7 @@ pub mod doors;
 mod exit_info;
 mod facetint;
 mod game_clock;
+mod particles;
 mod interact;
 mod inventory;
 mod item_model;
