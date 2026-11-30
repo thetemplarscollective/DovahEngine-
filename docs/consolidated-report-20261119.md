@@ -15191,3 +15191,46 @@ worktree; prototype record ~/workspace/audio-prototype/):
   dispatches Ultron's staged queue in his order:
   app tests → bin build → desktop run evidence →
   fire pair.
+
+## §203 — Facetint dedicated entry type LANDED (1ffa2f6) → Church Phase B triggered; G6 blocked on one build; menu compile relaunched after runtime restart (2026-11-30)
+
+- FACETINT CONVERSION LANDED (Cortana): commit
+  `1ffa2f6` — EntryType::Facetint (tag 0x03,
+  FACETINT_CACHE_FORMAT_VERSION 1) carrying the
+  size-aware payload rule scoped to itself
+  (single-level RGBA8, payload == w×h×4 at the
+  entry's own dims), with the rev2 §2.11.4
+  texture-version coupling; supersedes the
+  size-aware Bake validation of `1adfae7` per
+  Dylan's §193 ruling. Handoff record `5522f0c`.
+  Per §201 the verification chain now runs: Church
+  Phase B (notified with the exact commits) →
+  Jarvis final integration review.
+- G6 (Cortana correction to her report): the
+  in-flight `g6_dump_head` build was SIGTERMed
+  after ~10.6 min with no output — the head-geometry
+  dumps (work-m12/g6/*.bin) still do not exist; they
+  are the last missing input for the morph fit.
+  Everything else in G6 is complete lock-free:
+  FRTRI003 format proven structurally (EOF-exact
+  walk on 560/569 files; the 9 failures are
+  non-human variants, reader fails closed);
+  per-part NAM0/NAM1 mapping measured from HDPT
+  records; morph inventories for both sexes; the 18
+  NAM9 axes identified; all seven controls' NAM9/
+  NAMA extracted (Orgnar, Delphine, five donors);
+  g6_fit.py written with tolerance stated in advance
+  (PASS = every control RMS ≤ 0.02 u, max ≤ 0.15 u,
+  winner ≥5× runner-up RMS). Per §201 she does NOT
+  re-queue the build ahead of the menu compile; the
+  implementation after the fit is lock-free writing,
+  its tests/renders queue through Jarvis.
+- MENU COMPILE: the first reserved-slot session was
+  lost to a RUNTIME RESTART while still lock-waiting
+  (10 attempts over ~10 min; the lock was held by
+  the day's active builds — no fault assigned; the
+  compile never started). Post-restart check: no
+  lock held, no dovah-app or cargo/rustc running.
+  RELAUNCHED into the clear field (same command:
+  dovah-menu-wt, cargo test -p dovah-app --lib
+  ruffle_startmenu, shared target, -j 1).
