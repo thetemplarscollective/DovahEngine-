@@ -1218,9 +1218,11 @@ impl CollisionShape {
     }
 }
 
-/// One parsed block of a NIF file. Unknown block types (animation,
-/// collision, particles, ...) are kept as [`Block::Unknown`]
-/// with their type name; their bytes were skipped by size.
+/// One parsed block of a NIF file. Block types without a parse
+/// arm are kept as [`Block::Unknown`] with their type name;
+/// their bytes were skipped by size. Blocks WITH an arm that
+/// fail to parse degrade to `Unknown` the same way (see the
+/// arm comments in `parse_block`).
 #[derive(Debug, Clone)]
 pub enum Block {
     Node(NodeBlock),
@@ -1272,6 +1274,25 @@ pub enum Block {
     Point3Interpolator(Point3InterpolatorBlock),
     /// Parsed `NiPosData` (§135): a keyframed point3 curve.
     PosData(PosDataBlock),
+    /// Parsed `NiParticleSystem` (fire slice): the system body
+    /// + modifier ref list.
+    ParticleSystem(Box<ParticleSystemBlock>),
+    /// Parsed `NiPSysData` (fire slice): pool header only.
+    ParticleData(ParticleDataBlock),
+    /// Parsed `NiPSysEmitterCtlr` (fire slice): birth-rate +
+    /// emitter-active controller.
+    EmitterController(EmitterControllerBlock),
+    /// Parsed `NiPSysUpdateCtlr` (fire slice): bare time
+    /// controller.
+    UpdateController(UpdateControllerBlock),
+    /// Parsed `NiPSysModifierActiveCtlr` (fire slice):
+    /// per-modifier active-state controller.
+    ModifierActiveController(ModifierActiveControllerBlock),
+    /// Parsed `NiBoolInterpolator` /
+    /// `NiBoolTimelineInterpolator` (fire slice).
+    BoolInterpolator(BoolInterpolatorBlock),
+    /// Parsed `NiBoolData` (fire slice): bool key group.
+    BoolData(BoolDataBlock),
     /// Parsed `bhkCollisionObject`: node -> rigid body link.
     CollisionObject(CollisionObjectBlock),
     /// Parsed `bhkRigidBody` / `bhkRigidBodyT`.
@@ -1352,6 +1373,19 @@ impl Block {
             Block::ShaderColorController(_) => "BSLightingShaderPropertyColorController",
             Block::Point3Interpolator(_) => "NiPoint3Interpolator",
             Block::PosData(_) => "NiPosData",
+            Block::ParticleSystem(_) => "NiParticleSystem",
+            Block::ParticleData(_) => "NiPSysData",
+            Block::EmitterController(_) => "NiPSysEmitterCtlr",
+            Block::UpdateController(_) => "NiPSysUpdateCtlr",
+            Block::ModifierActiveController(_) => "NiPSysModifierActiveCtlr",
+            Block::BoolInterpolator(b) => {
+                if b.timeline {
+                    "NiBoolTimelineInterpolator"
+                } else {
+                    "NiBoolInterpolator"
+                }
+            }
+            Block::BoolData(_) => "NiBoolData",
             Block::CollisionObject(_) => "bhkCollisionObject",
             // A T body always carries its transform (a bad quat
             // degrades the whole block to Unknown at parse time),
@@ -1906,6 +1940,244 @@ pub struct PosDataBlock {
     pub keys: Vec<VectorKey>,
     /// Interpolation type of the key group.
     pub key_type: KeyInterpolation,
+}
+
+// ---------------------------------------------------------------------------
+// Particle systems (fire slice, parse layer).
+//
+// Skyrim's fire, smoke and magic are `NiParticleSystem` blocks
+// with a modifier chain (emitter, gravity, colour/scale curves)
+// driven by time controllers. Layouts follow the public nif.xml
+// schema where it agrees with the bytes; where the two disagree
+// the BYTES win and the disagreement is documented on the struct.
+// Every layout below was verified byte-exact against the real
+// Riverwood fire files (`FireplaceWood01Burning.nif`,
+// `Campfire01LandBurning.nif`, `FXSmokeRiverwoodSmith01.nif`)
+// and cross-checked over the full Meshes BSA corpus (785 files
+// carrying 1,522 systems) by the fire probes in `work-m12/`
+// (`fire_nif.py`, `fire_solve.py`; see
+// `docs/riverwood-fire-ultron-handoff-draft.md`).
+//
+// A particle block that fails to parse degrades to
+// `Block::Unknown` — particles are never load-bearing for the
+// geometry in the same file (the same rule as the animation and
+// collision blocks).
+// ---------------------------------------------------------------------------
+
+/// The shared head of every `NiPSysModifier` (and the emitter,
+/// which is a modifier subclass): the `NiObjectNET`-less base
+/// nif.xml defines for the family — a name (a string-table
+/// index, resolved here), the execution-order ladder value,
+/// the target system's block index, and the active flag.
+/// 13 bytes: name i32, order i32, target i32, active u8.
+/// Corpus check: the order values form the Gamebryo ladder
+/// (AgeDeath 0, LOD 1, Emitter/Spawn 1000, colour/rotation/
+/// scale 3000, gravity/drag 4000, position 6000, bound 7000)
+/// in every sampled system.
+#[derive(Debug, Clone)]
+pub struct ParticleModifierHead {
+    /// Modifier name from the string table (Gamebryo authors
+    /// them as `"<TypeName>:<n>"`, e.g. `NiPSysGravityModifier:9`).
+    pub name: String,
+    /// Execution order in the modifier chain (see above).
+    pub order: i32,
+    /// Block index of the `NiParticleSystem` this modifier
+    /// belongs to.
+    pub target: i32,
+    /// Whether the modifier is active (1 in every sample).
+    pub active: bool,
+}
+
+/// A parsed `NiParticleSystem` block: a BSGeometry-style body
+/// (the SSE inheritance shift nif.xml notes — the members live
+/// on the system itself) plus its modifier ref list.
+///
+/// Layout (fixed part 125 bytes + 4 per modifier, proven on
+/// 1,520 of 1,522 corpus systems — the two outliers carry
+/// extra-data lists, which this parser reads properly):
+/// `NiAVObject`, bounding sphere (centre + radius, as on
+/// `BSTriShape`), skin-instance ref (-1), shader-property ref,
+/// alpha-property ref, vertex descriptor u64, a second u64
+/// slot, data ref, world-space bool, modifier count + refs.
+///
+/// The second u64 slot is stored RAW: it is zero in 7 of the 8
+/// hand-checked systems (FXSmoke's `smoke03` carries
+/// 0x0040_00c8_0000_0000). nif.xml lists Far/Near u16s in this
+/// region for `#BS_GTE_SKY#` (which would read 0, 0, 200, 64
+/// on FXSmoke) and a second vertex descriptor is the other
+/// candidate reading; the samples do not decide between them,
+/// and nothing in the parse layer consumes the value.
+#[derive(Debug, Clone)]
+pub struct ParticleSystemBlock {
+    pub av: AvObject,
+    /// Bounding sphere centre (local space).
+    pub bounding_sphere_center: Vec3,
+    /// Bounding sphere radius (0.0 on the fire systems).
+    pub bounding_sphere_radius: f32,
+    /// Index of the skin instance block, or -1 (always -1 on
+    /// the fire systems).
+    pub skin_instance: i32,
+    /// Index of the `BSEffectShaderProperty` block carrying the
+    /// particle texture / gradient / emissive, or -1.
+    pub shader_property: i32,
+    /// Index of the `NiAlphaProperty` block, or -1.
+    pub alpha_property: i32,
+    /// The BSVertexDesc bitfield (0x0840_2000_0400_0051 on
+    /// every sampled system).
+    pub vertex_desc: u64,
+    /// The second descriptor slot, raw (see the struct doc).
+    pub vertex_desc_2_raw: u64,
+    /// Index of the `NiPSysData` block (pool sizing), or -1.
+    pub data: i32,
+    /// Particles are birthed into world space when true
+    /// (true on every sampled system).
+    pub world_space: bool,
+    /// Block indices of the system's modifiers, in file order
+    /// (which is also execution-ladder order in the samples).
+    pub modifiers: Vec<i32>,
+}
+
+/// A parsed `NiPSysData` block: the pool header only. The baked
+/// per-particle records are editor state the runtime
+/// regenerates, so they are skipped, not stored.
+///
+/// The header's semantic decomposition is only partly pinned;
+/// the two values the simulation needs are proven: the pool
+/// cap is the i32 at byte 4 (7 / 100 / 9 / 17 / 102 / 130 on
+/// the six hand-decoded systems) and the baked record count
+/// is the byte at offset 47, with the block size satisfying
+/// `size = 70 + 16 × count` — an invariant with ZERO
+/// violations across every `NiPSysData` block in the Meshes
+/// BSAs. The parser enforces the invariant (a mismatch
+/// degrades the block to Unknown like any other layout
+/// drift). Pool sizing at spawn uses
+/// `max(cap, baked count)` (the campfire embers carry cap 17
+/// against 64 baked records).
+#[derive(Debug, Clone)]
+pub struct ParticleDataBlock {
+    /// Authored pool cap (i32 at byte 4).
+    pub max_particles: i32,
+    /// Number of baked per-particle records (byte at offset
+    /// 47); the records themselves are not retained.
+    pub baked_records: usize,
+}
+
+/// The `NiTimeController` base as the particle controllers
+/// serialize it (26 bytes): next-controller ref, flags,
+/// frequency, phase, start, stop, target. Unlike the older
+/// controller structs in this crate, `next` is RETAINED: a
+/// particle system's controllers form a chain through it
+/// (FXSmoke: three modifier-active controllers, then the
+/// emitter controller, then the update controller), and the
+/// chain is how the emitter controller is found.
+#[derive(Debug, Clone)]
+pub struct ParticleTimeController {
+    /// Block index of the next controller in the chain, or -1.
+    pub next: i32,
+    /// Controller flags (0x48 on the emitter/active
+    /// controllers, 0x4c on the update controller).
+    pub flags: u16,
+    /// Playback speed multiplier (1.0 in every sample).
+    pub frequency: f32,
+    /// Phase offset. On the emitter controller this is the
+    /// per-system desynchronisation offset (35.03 / 89.59 on
+    /// the two fireplace systems) — systems sharing one NIF
+    /// must not pulse in sync.
+    pub phase: f32,
+    /// First key time in seconds (0.0 in every sample).
+    pub start_time: f32,
+    /// Last key time in seconds (3.3333 on the emitter/active
+    /// controllers — the emission cycle length; 0.0 on the
+    /// update controller).
+    pub stop_time: f32,
+    /// Block index of the driven object (the particle system
+    /// on every sampled particle controller).
+    pub target: i32,
+}
+
+/// A parsed `NiPSysEmitterCtlr` block (38 bytes): the time
+/// controller base, the birth-rate interpolator ref
+/// (`NiSingleInterpController`), the driven modifier's name
+/// (`NiPSysModifierCtlr`), and the visibility (emitter-active)
+/// interpolator ref. The birth-rate interpolator is a
+/// `NiFloatInterpolator` whose constant value is the emission
+/// rate in particles per second (15.0 fireplace, 7.5 campfire
+/// embers, 8.4 FXSmoke — the per-system variance is what
+/// identifies the channel).
+#[derive(Debug, Clone)]
+pub struct EmitterControllerBlock {
+    pub base: ParticleTimeController,
+    /// Block index of the `NiFloatInterpolator` holding the
+    /// birth rate.
+    pub birth_rate_interpolator: i32,
+    /// Name of the driven modifier (the emitter), resolved
+    /// from the string table — the same string-table entry
+    /// the emitter's own head name resolves to.
+    pub modifier_name: String,
+    /// Block index of the `NiBoolInterpolator` gating
+    /// emission over the cycle.
+    pub visibility_interpolator: i32,
+}
+
+/// A parsed `NiPSysUpdateCtlr` block (26 bytes): a bare time
+/// controller targeting the system — the per-frame simulation
+/// tick in the original engine. No payload beyond the base.
+#[derive(Debug, Clone)]
+pub struct UpdateControllerBlock {
+    pub base: ParticleTimeController,
+}
+
+/// A parsed `NiPSysModifierActiveCtlr` block (34 bytes): the
+/// time controller base, an interpolator ref, and the driven
+/// modifier's name. FXSmoke carries three, one per drag
+/// modifier, each driven by a `NiBoolTimelineInterpolator`
+/// whose keys hold the modifier active for the whole cycle.
+#[derive(Debug, Clone)]
+pub struct ModifierActiveControllerBlock {
+    pub base: ParticleTimeController,
+    /// Block index of the bool interpolator holding the
+    /// active-state keys.
+    pub interpolator: i32,
+    /// Name of the driven modifier, resolved from the string
+    /// table (e.g. `NiPSysDragModifier(Z-Axis):14`).
+    pub modifier_name: String,
+}
+
+/// One `NiBoolData` key: a time and a boolean value.
+#[derive(Debug, Clone, Copy)]
+pub struct BoolKey {
+    pub time: f32,
+    pub value: bool,
+}
+
+/// A parsed `NiBoolInterpolator` / `NiBoolTimelineInterpolator`
+/// block (5 bytes): the current value byte (2 = the "unset"
+/// sentinel when the data drives it, exactly as nif.xml's
+/// default says) + the `NiBoolData` ref. The timeline variant
+/// is the same layout; `timeline` records which type name the
+/// block carried.
+#[derive(Debug, Clone)]
+pub struct BoolInterpolatorBlock {
+    /// True for `NiBoolTimelineInterpolator`.
+    pub timeline: bool,
+    /// Current value byte (2 = unset sentinel in every
+    /// sampled block).
+    pub value: u8,
+    /// Block index of the `NiBoolData` holding the keys.
+    pub data: i32,
+}
+
+/// A parsed `NiBoolData` block: a key group of (time, bool)
+/// keys — u32 count, u32 key type (5 on every sampled block;
+/// stored raw, the crate's `KeyInterpolation` enum does not
+/// name it), then 5 bytes per key. The emitter-active tracks
+/// read [(0.0, true), (3.3333, false)] — active for the whole
+/// emission cycle.
+#[derive(Debug, Clone)]
+pub struct BoolDataBlock {
+    /// Raw key-group interpolation type word.
+    pub key_type: u32,
+    pub keys: Vec<BoolKey>,
 }
 
 /// A shape's transform (translation, rotation, uniform scale).
@@ -5428,6 +5700,50 @@ fn parse_block(
             .unwrap_or(Block::Unknown {
                 type_name: type_name.to_string(),
             }),
+        // Particle systems (fire slice): the system body, its
+        // pool data, its controllers and the bool-interpolator
+        // chain. Same degrade-to-Unknown rule — particles are
+        // never load-bearing for the file's geometry.
+        "NiParticleSystem" => parse_particle_system(&mut reader, strings)
+            .map(|s| Block::ParticleSystem(Box::new(s)))
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysData" => parse_particle_data(&mut reader)
+            .map(Block::ParticleData)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysEmitterCtlr" => parse_emitter_controller(&mut reader, strings)
+            .map(Block::EmitterController)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysUpdateCtlr" => parse_update_controller(&mut reader)
+            .map(Block::UpdateController)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysModifierActiveCtlr" => parse_modifier_active_controller(&mut reader, strings)
+            .map(Block::ModifierActiveController)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiBoolInterpolator" => parse_bool_interpolator(&mut reader, false)
+            .map(Block::BoolInterpolator)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiBoolTimelineInterpolator" => parse_bool_interpolator(&mut reader, true)
+            .map(Block::BoolInterpolator)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiBoolData" => parse_bool_data(&mut reader)
+            .map(Block::BoolData)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
         // Havok collision (per-object collision milestone): every
         // arm degrades to Unknown on a parse failure — collision
         // is never load-bearing for rendering, and a layout this
@@ -5922,6 +6238,195 @@ fn parse_pos_data(reader: &mut Reader) -> Result<PosDataBlock> {
         return Err(NifError::InvalidData("NiPosData has trailing bytes"));
     }
     Ok(PosDataBlock { keys, key_type })
+}
+
+// ---------------------------------------------------------------------------
+// Particle block parsers (fire slice). Layouts are documented
+// on the structs; every parser ends with the crate's usual
+// exact-consumption check, and `parse_block` degrades any
+// failure to `Block::Unknown`.
+// ---------------------------------------------------------------------------
+
+/// The `NiTimeController` base (26 bytes) as the particle
+/// controllers serialize it, `next` retained (see
+/// [`ParticleTimeController`]).
+fn parse_particle_time_controller(reader: &mut Reader) -> Result<ParticleTimeController> {
+    let next = reader.i32("controller next")?;
+    let flags = reader.u16("controller flags")?;
+    let frequency = reader.f32("controller frequency")?;
+    let phase = reader.f32("controller phase")?;
+    let start_time = reader.f32("controller start")?;
+    let stop_time = reader.f32("controller stop")?;
+    let target = reader.i32("controller target")?;
+    Ok(ParticleTimeController {
+        next,
+        flags,
+        frequency,
+        phase,
+        start_time,
+        stop_time,
+        target,
+    })
+}
+
+/// Parse a `NiParticleSystem` block: `NiAVObject`, bounding
+/// sphere, the geometry-base refs, the two descriptor words,
+/// the data ref, the world-space flag, and the modifier ref
+/// list. Proven byte-exact on every system in the three
+/// Riverwood fire files and the forge cross-check file (the
+/// modifier refs land exactly on the file's modifier blocks,
+/// in order, with zero bytes left over).
+fn parse_particle_system(reader: &mut Reader, strings: &[String]) -> Result<ParticleSystemBlock> {
+    let av = parse_av_object(reader, strings)?;
+    let bounding_sphere_center = reader.vec3("bounding sphere center")?;
+    let bounding_sphere_radius = reader.f32("bounding sphere radius")?;
+    let skin_instance = reader.i32("skin instance ref")?;
+    let shader_property = reader.i32("shader property ref")?;
+    let alpha_property = reader.i32("alpha property ref")?;
+    let vertex_desc = reader.u64("vertex desc")?;
+    let vertex_desc_2_raw = reader.u64("vertex desc 2")?;
+    let data = reader.i32("particle data ref")?;
+    let world_space = reader.bool("world space")?;
+    let num_modifiers = reader.u32("num modifiers")? as usize;
+    if num_modifiers > 4096 {
+        return Err(NifError::InvalidData("particle modifier count too large"));
+    }
+    let mut modifiers = Vec::with_capacity(num_modifiers);
+    for _ in 0..num_modifiers {
+        modifiers.push(reader.i32("modifier ref")?);
+    }
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiParticleSystem has trailing bytes",
+        ));
+    }
+    Ok(ParticleSystemBlock {
+        av,
+        bounding_sphere_center,
+        bounding_sphere_radius,
+        skin_instance,
+        shader_property,
+        alpha_property,
+        vertex_desc,
+        vertex_desc_2_raw,
+        data,
+        world_space,
+        modifiers,
+    })
+}
+
+/// Parse a `NiPSysData` block: the pool cap (i32 at byte 4)
+/// and the baked record count (byte at offset 47) out of the
+/// 70-byte header; the baked records (16 bytes each) are
+/// skipped. The size invariant is enforced — see
+/// [`ParticleDataBlock`].
+fn parse_particle_data(reader: &mut Reader) -> Result<ParticleDataBlock> {
+    let header = reader.take(70, "particle data header")?;
+    let max_particles = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let baked_records = header[47] as usize;
+    reader.take(baked_records * 16, "baked particle records")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData("NiPSysData has trailing bytes"));
+    }
+    Ok(ParticleDataBlock {
+        max_particles,
+        baked_records,
+    })
+}
+
+/// Parse a `NiPSysEmitterCtlr` block (38 bytes): time
+/// controller base + birth-rate interpolator ref + modifier
+/// name + visibility interpolator ref.
+fn parse_emitter_controller(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<EmitterControllerBlock> {
+    let base = parse_particle_time_controller(reader)?;
+    let birth_rate_interpolator = reader.i32("birth rate interpolator ref")?;
+    let modifier_name = reader.string(strings, "modifier name")?;
+    let visibility_interpolator = reader.i32("visibility interpolator ref")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiPSysEmitterCtlr has trailing bytes",
+        ));
+    }
+    Ok(EmitterControllerBlock {
+        base,
+        birth_rate_interpolator,
+        modifier_name,
+        visibility_interpolator,
+    })
+}
+
+/// Parse a `NiPSysUpdateCtlr` block (26 bytes): the bare time
+/// controller base, exactly consumed.
+fn parse_update_controller(reader: &mut Reader) -> Result<UpdateControllerBlock> {
+    let base = parse_particle_time_controller(reader)?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiPSysUpdateCtlr has trailing bytes",
+        ));
+    }
+    Ok(UpdateControllerBlock { base })
+}
+
+/// Parse a `NiPSysModifierActiveCtlr` block (34 bytes): time
+/// controller base + interpolator ref + modifier name.
+fn parse_modifier_active_controller(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<ModifierActiveControllerBlock> {
+    let base = parse_particle_time_controller(reader)?;
+    let interpolator = reader.i32("interpolator ref")?;
+    let modifier_name = reader.string(strings, "modifier name")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiPSysModifierActiveCtlr has trailing bytes",
+        ));
+    }
+    Ok(ModifierActiveControllerBlock {
+        base,
+        interpolator,
+        modifier_name,
+    })
+}
+
+/// Parse a `NiBoolInterpolator` / `NiBoolTimelineInterpolator`
+/// block (5 bytes): the value byte (2 = unset sentinel) + the
+/// `NiBoolData` ref.
+fn parse_bool_interpolator(reader: &mut Reader, timeline: bool) -> Result<BoolInterpolatorBlock> {
+    let value = reader.u8("interpolator value")?;
+    let data = reader.i32("interpolator data ref")?;
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(
+            "NiBoolInterpolator has trailing bytes",
+        ));
+    }
+    Ok(BoolInterpolatorBlock {
+        timeline,
+        value,
+        data,
+    })
+}
+
+/// Parse a `NiBoolData` block: u32 key count, u32 key type,
+/// then (time f32, value bool) keys at 5 bytes each.
+fn parse_bool_data(reader: &mut Reader) -> Result<BoolDataBlock> {
+    let num_keys = reader.u32("num bool keys")? as usize;
+    let key_type = reader.u32("bool key type")?;
+    if num_keys > 4096 {
+        return Err(NifError::InvalidData("bool key count too large"));
+    }
+    let mut keys = Vec::with_capacity(num_keys);
+    for _ in 0..num_keys {
+        let time = reader.f32("bool key time")?;
+        let value = reader.bool("bool key value")?;
+        keys.push(BoolKey { time, value });
+    }
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData("NiBoolData has trailing bytes"));
+    }
+    Ok(BoolDataBlock { key_type, keys })
 }
 
 /// Parse a `NiSkinInstance` / `BSDismemberSkinInstance` (Skyrim SE
