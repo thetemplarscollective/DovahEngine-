@@ -695,3 +695,89 @@ Reading, stated plainly:
   Dylan's instruction stands: report as measured —
   Phase 2 is COMPLETE with this cell named, not rounded
   up to parity.
+
+## §201 Phase 5 — branch wired + differential test written; compile queued behind the menu slot (EDI, 2026-11-30)
+
+Dylan's §201 ruling implemented as far as the build
+slot allows. The branch (`gpu-skinning`, worktree
+~/workspace/dovah-edi-wt) now carries, on top of the
+9891610 draft:
+
+- **Wiring (the draft's missing list, done):**
+  `mod gpu_skin;` in lib.rs; the stand-down at the top
+  of `setup_orgnar_anim` (returns before the
+  once-per-cell latch when `gpu_skin::enabled()`);
+  `OrgnarGpuRig` init + the chained
+  (setup_orgnar_gpu, drive_orgnar_gpu) pair registered
+  beside the CPU pair in player.rs and screenshot.rs,
+  same InGame gate.
+- **Claim-plan extraction (both paths):** each setup's
+  claiming walk is now a pure selection function —
+  `anim::plan_orgnar_claims` and
+  `gpu_skin::plan_orgnar_claims` — taking (assets, clip,
+  actor models/head parts, cached entries per part,
+  entity map) and returning a shared
+  `anim::ClaimPlan { claimed: Vec<ClaimedShape>, skipped }`.
+  The setups are thin executors over their own plan
+  (CPU: dedicated mesh + OrgnarAnimShape; GPU: feed +
+  joints + SkinnedMesh). Gate sequence, skip strings,
+  and log lines are byte-preserved from the pre-refactor
+  walks; the extraction also gives the CPU walk its
+  first direct test coverage (it previously had none).
+- **The §201 differential test (written, in
+  gpu_skin::tests):** `claiming_paths_select_identical_inputs`
+  fabricates the scene's claiming inputs from the real
+  Orgnar data (converted entries + captured bind
+  positions + one entity per entry) and runs BOTH plan
+  functions over three scenarios: (1) clean — claimed
+  sequences, skip lists, and per-shape corrected skins /
+  alignments / bind matrices / flips / entities must be
+  identical, and the claimed count must be the
+  production 15; (2) one part's first cached entry
+  shifted +0.05 in x — both walks must reject that whole
+  part with "pairing verification failed" and claim
+  exactly 15 − (that part's count); (3) one claimed
+  shape's entity removed — both walks claim 14 and skip
+  exactly that shape with "entity not found".
+  Alongside it, the draft's numeric gate
+  `gpu_feed_matches_corrected_reference` (worst Δv <
+  1e-3 m, worst normal Δ < 0.5°, per-class worsts)
+  stands as written.
+- **COMPILE STATUS: NOT YET COMPILED.** Per Dylan's
+  §201 build-slot reservation + Jarvis's coordination
+  (the menu compile timed out twice at the 30-min lock
+  cap and was actively requeueing behind Church's
+  facetint probe build), the branch build was NOT
+  started — it queues behind the menu slot. Exact
+  commands for the slot, from ~/workspace/dovah-edi-wt
+  with the standard env (PATH incl. cargo + jdk17,
+  CARGO_TARGET_DIR=~/workspace/dovahengine/target,
+  CARGO_PROFILE_TEST_DEBUG=0, CARGO_INCREMENTAL=0):
+    ~/workspace/with_lock.sh cargo test -p dovah-app --lib -j 1 gpu_skin
+    ~/workspace/with_lock.sh cargo test -p dovah-app --lib -j 1 anim::
+  (the second re-proves the CPU path's suite against
+  the extraction). The branch commit carrying this
+  work is labelled UNCOMPILED, same as the 9891610
+  draft was. Nothing is merged; Jarvis reviews first.
+- **Remaining for a merge decision (unchanged from
+  the draft, minus wiring):** the two test runs above
+  green; the §149-camera app comparison (CPU vs GPU ×
+  t0/mid behind the flag, scored changed-px + motion);
+  the tangent-`w` divergence candidate check in that
+  comparison; Jarvis's review.
+- **Dedup plan (Dylan: duplication removed before
+  broad NPC generalization):** the two plan functions
+  are the duplication — identical gate sequences over
+  identical inputs returning the shared ClaimPlan.
+  Removal = keep ONE plan function (in anim.rs, where
+  the shared types now live) parameterized only by the
+  caller's log prefix, delete gpu_skin's copy, and let
+  both executors consume the single plan; the
+  differential test then converts into a regression
+  test of the single walk against the recorded
+  scenario outcomes (15 / pairing-reject / entity-skip)
+  plus a feed-vs-writer comparison. It rides with the
+  first generalization slice (second actor or second
+  clip), NOT with this branch's merge — merging first
+  with the duplication tested-identical is the §201
+  sequence.
