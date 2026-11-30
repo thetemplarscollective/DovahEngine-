@@ -15006,3 +15006,30 @@ commit `08cca4d`; probes retained at
   conversion remains in-tree uncommitted
   (diskcache.rs + facetint.rs modified); G6 in
   flight; independent verification still owed.
+
+## §200 — Report #14 delivered (2026-11-30)
+
+Report #14 written at Dylan's request ("Gove me a
+report", 08:40 EST):
+~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261130-v14.md
+— cutoff `3c77c39` (§199). Contents: System 13 audio
+audit + slice 1 in progress + the xWMA decision put
+to Dylan with four routes and no recommendation;
+EDI Phase 4 COMPLETE (equivalence extends to all
+creature families at bind; clutter/FX caveat scoped),
+Phase 2 core proof (Δv ≤1e-6 m ×51; first cell IoU
+0.9994 vs §175's 0.900; remaining cells re-running
+from a private binary after the mid-pass deletion),
+Phase 5 branch draft uncompiled/unmerged with its
+merge-readiness list; fire pair still uncaptured
+(environment, now unblocked); the environment root
+cause (119 GB target, I/O collapse) + remediation
+reframing Report #13's lock question; the main-menu
+miss owned for the third report with the blocker
+removed; facetint conversion in-tree, verifier
+question carried. Five questions for GPT: xWMA route
+weighting; fire gate (carried); build scheduling
+after the disk finding; facetint verifier (carried);
+GPU-skinning merge debt. Dylan's outstanding items
+unchanged: v0.4.35 trials (zero run), K captures,
+xWMA decision, menu-default overrules.
