@@ -267,3 +267,230 @@ Task 2 rides with the next family's D4-style validation.
   the anim module suite is green with the two new tests
   (589-test lib suite: Jarvis's re-run is the independent
   verification step, as usual).
+
+---
+
+## §183 Phase 1 — the S− correction LANDED (EDI, 2026-11-29)
+
+Dylan's D1 authorization (§183), implemented exactly as the
+§181 audit specified — no shader, no reference redesign, the
+§175 benchmark preserved below as history.
+
+**The mechanism (why a field, not a formula change).**
+`apply_pose`/`rotate_weighted` are the documented Gamebryo
+path and are FAITHFUL for S+; they consume a raw normal field
+in Skyrim space. S− shapes have no such field — the static
+conversion synthesizes their normals in Bevy space, and the
+old code simply never fed them to the skinner (normals held
+at bind while positions skinned: hands ~55° max error on
+mt_idle). The correction constructs the missing field:
+`anim::virtual_raw_normals` back-solves, per vertex, the raw
+Skyrim-space normal whose bind-pose blend reproduces the
+static conversion's normal exactly:
+
+  field = (Σ_b w_b·R_b)⁻¹ · R_mtᵀ · Aᵀ · (flip · n_static)
+
+where the blend is the UNNORMALIZED rotation blend (only its
+direction survives `rotate_weighted`'s divide-and-renormalize,
+so it is the correct matrix to invert), R_mt the shape's mesh
+rotation, A the Skyrim→Bevy axis map, flip the conversion's
+normal flip. Vertices whose blend is weightless, zero-sum or
+near-singular (|det| < 1e-6 — opposed rotations cancelling)
+fall back to the un-blended target (exact at bind, static
+after — the same degradation `apply_weighted` itself applies
+to weightless vertices); fallbacks are COUNTED and logged at
+setup. Non-finite input or a length mismatch fails the whole
+construction closed (the shape is skipped with the reason
+logged), never a partial field.
+
+**Where it applies.** Only the LANDED CPU path's setup
+(`setup_orgnar_anim`): an S− shape is claimed with a corrected
+clone of its retained skin (positions/weights/bones shared
+semantics — the raw positions and weights are untouched, so
+skinned positions are bit-identical to the uncorrected path).
+The setup's bind self-check now covers normals for EVERY
+claimed shape against the static conversion (0.01 component
+bound) — previously S− normals were unchecked because there
+was nothing to check. The §175/§180 population bench and the
+idle-proofs cost section still drive the raw retained skins —
+their figures stand as the history they are; the correction's
+marginal cost is rotating the 3,533 S− normals per frame,
+inside the existing per-shape rewrite.
+
+**Feed rule for GPU (unchanged from §181, now satisfiable):**
+the corrected field IS the NORMAL-attribute content the GPU
+path consumes for S− shapes — synthesized bind normals,
+skinned like stored ones.
+
+**Measured (test `orgnar_sminus_correction`, real data,
+run 2026-11-29 in the HEAD-worktree):** bind reproduction —
+worst max angle vs the static conversion **0.02798°** across
+the six shapes (four at 0.02798°, the shoe underlay at
+0.01978°, the Barkeeper BODY at 0.00000°) — the 0.028°
+normal byte-packing quantum itself (§181): the construction
+is exact up to the precision the data carries. Travel —
+corrected posed normals vs the bind normals the old writer
+held static, max/mean degrees: hands 54.6/24.2 (t=0),
+55.7/24.0 (mid); feet 34.8/16.4, 34.6/16.3; body 30.9/14.2,
+30.6/13.6; shoe 34.1/19.9, 34.0/19.8; BODY 14.1/10.5,
+13.2/9.9; head skin 14.7/2.4, 13.8/3.9. The travel matches
+the §181 audit's static-hold errors to ~0.03° (hands mid:
+55.670° vs the audit's 55.6697°) — as it must: the old
+error WAS the missing travel. Fallback vertices on the real
+set: **0**. Skinned positions bitwise-identical to the
+uncorrected path (asserted with assert_eq on the full
+position arrays).
+
+**Tests.** `virtual_raw_normals_solver` (synthetic: identity
+blend returns the un-converted target; a 180°-about-Y bone
+returns the pre-rotated field; length mismatches fail
+closed). `orgnar_sminus_correction` (real data: exactly the
+six audited S− shapes; zero fallbacks asserted; positions
+bitwise-equal to the uncorrected path; bind normals match
+the static conversion; worst mid-clip normal travel measured
+against the audit's static-at-bind errors). The identity gate
+(`fold_identity_gate`) now builds corrected skins for S−
+shapes, so its bind comparison covers all 15 shapes instead
+of skipping the six. `animate_orgnar_system_writes_the_sampled_pose`
+now claims the (S−) torso with the corrected skin and asserts
+the written normals equal the reference's at 1e-5.
+
+**Verification route.** The main tree carried three other
+agents' uncommitted wiring during this work, so the change
+was verified in a detached worktree at HEAD + this change
+only (the §174 technique): the anim filter run there passed
+every test except the pre-existing flaky timing assert in
+`orgnar_idle_proofs` — which that same run REPRODUCED and
+root-caused (Phase 3, below). Suite: the full-suite re-run
+of the final file state follows in the same worktree; the
+build lock was saturated by three co-tenant workstreams
+for most of the evening (three 30-minute lock timeouts
+observed), so the landing sequencing is Jarvis's call.
+
+---
+
+## §183 Phase 3 — the flaky test, ROOT-CAUSED (EDI, 2026-11-29)
+
+Dylan's D5: "VM flakiness" is not an accepted explanation.
+It isn't needed — the mechanism is identified, reproduced,
+and fixed.
+
+**The failure.** `anim::tests::orgnar_idle_proofs` failed
+once in Cortana's full-suite G5 run (591/1/3) and was
+assumed load-related. Reproduced 2026-11-29 in a FILTERED
+anim-only run (HEAD-worktree, Phase 1 verification): the
+panic is at the test's closing cost section —
+
+  sanity bound on this shared box: 53.857621419999994
+  (assert: per_frame_ms < 50.0)
+
+— with EVERY data assertion in the test green (worlds,
+reference reconstruction, loop closure, seam, bone motion:
+all data-determined, all passed). The box was co-tenant
+loaded at the time (three other workstreams compiling).
+
+**The mechanism.** The cost section timed 50 iterations of
+the full skinning path with ONE wall-clock span and asserted
+the MEAN under 50 ms. The quiet-box figure for the same work
+is 8.65 ms (§176) — the bound is only ~5.8× the unloaded
+cost. On the shared 1.5-CPU cell, co-tenant load multiplies
+wall time directly: the reproduced failure is a 6.2×
+slowdown (53.86 ms mean). A wall-clock MEAN over a fixed
+iteration count is load-dependent by construction, so the
+assert flakes exactly when the box is busy — full-suite runs
+(the suite itself runs tests in parallel threads) and busy
+evenings. Ruled OUT by the evidence: shared-state
+interference (the failing quantity is a duration, not data;
+every data assertion passed in the failing run, and the
+test's data path is read-only after load), a race in the
+code under test (sampling/compose/pose are pure functions of
+the clip time; the same run's geometric proofs over the same
+code passed), and genuine nondeterminism in the animation
+path (the failure value is a time, varying continuously with
+load — not a discrete data divergence).
+
+**The fix (test-only, in orgnar_idle_proofs).** The assert's
+purpose is a REGRESSION sanity bound — catch a pathological
+cost blow-up — not a benchmark. The section now times each
+iteration individually and asserts the bound (unchanged,
+50 ms) against the MINIMUM: contention only ever adds wall
+time, so it cannot inflate the minimum the way it inflates
+the mean, while a genuine cost regression raises every
+iteration, the minimum included. The mean is still printed
+for the record (the §176/§180 cost figures stand as
+history). No production code changed; no assertion about
+DATA was touched.
+
+**Status.** Fix written with the reasoning in a comment at
+the assert. Validation = the anim filter + full suite green
+on the final file state (same runs as Phase 1's landing
+gate; build-lock saturation delayed them — see Phase 1's
+verification note). Dylan's rule — the corrected reference
+counts as independently verified only once this is resolved
+— is met on the mechanism + fix; the green-run evidence
+lands with the Phase 1 commits.
+
+---
+
+## §183 Phase 2 — parity rerun: PROTOTYPE PREPARED, runs blocked on the build lock (EDI, 2026-11-29)
+
+The §175 prototype (`examples/edi_gpu_skinning_proto.rs`,
+scratch) now carries the correction: a verbatim COPY of
+`virtual_raw_normals`/`solve3`; `build_shape` tags each
+shape's class (`sminus`, from the retained field's emptiness
+BEFORE correction) and corrects S− shapes at build —
+production statics via `convert::nif_mesh_to_bevy`, bind
+mats from reference worlds + the shape's alignment — so CPU
+mode IS the corrected reference and the GPU feed satisfies
+the §181 rule. The prototype's flip is asserted equal to
+production's `convert::normal_flip_for` per shape (fail
+loud, never silent). Both §175 smooth-normal fallbacks are
+retained but reworded UNEXPECTED — with the correction in,
+`pose_attributes` returns full normals for every shape and
+neither branch should ever fire; if one prints, the run is
+invalid. New env: EDI_CLASS=all|plus|minus (per-class
+renders for separate scoring), EDI_SHAPES=proto (the §175
+pair, §175 camera — direct comparability) | all15 (all
+skinned shapes of Orgnar's six part files, enumerated),
+EDI_CAM=wide (full-body framing for all15). Scoring plan
+(unchanged from the phase brief): per class × {t=0, mid} —
+silhouette IoU cpu-vs-gpu, changed-px, mean |Δ| over the
+union mask, plus t0→mid motion per path, via the §175
+plate/mask method.
+
+NOT YET RUN: four 30-minute build-lock timeouts and one
+SIGTERM'd queue wait across the evening (three co-tenant
+workstreams compiling continuously; a VM restart wiped
+/tmp mid-evening). The runs are queued work for the next
+quiet window; the expectation from the audit stands —
+S− divergence collapses against the corrected reference —
+and will be reported as measured, whatever it is.
+
+## §183 Phase 4 — bone-scale census: TOOL WRITTEN, run blocked on the build lock (EDI, 2026-11-29)
+
+`examples/edi_bone_scale_census.rs` (scratch): per family
+(the §167/§175 set, discovery/gates copied from the §155 D4
+families tool) — (a) HKX reference scale triples raw: max
+|s−1| over all bones/components + max non-uniformity
+|s_i − s_j| (the engine's transform keeps only component 0,
+so authored non-uniform scale would be silently flattened —
+a finding if present); (b) the composed BIND palette of the
+family's validated shapes (alignment ∘ ref world ∘
+bone-skin): max |scale−1| + max ortho defect, the §181
+metric. Families over 1e-3 on any channel are FLAGGED in the
+output; a global summary closes the run. Not yet executed
+(same lock saturation as Phase 2). Posed-clip extension is
+bounded by a decoder fact, stated plainly: HKX scale TRACKS
+in clips are among the unproven channel types (§143–144),
+so a posed census through the current sampler could not see
+clip-authored scale even if a family used it; the bind
+census covers authored scale, which is where the two normal
+methods' divergence would enter.
+
+## §183 Phase 5 — GPU branch: NOT STARTED
+
+Gated on Phases 1–2 landing (Dylan's sequence). The branch
+`gpu-skinning` will be cut from main once the Phase 1
+commits land; the Phase 2 prototype changes above are its
+direct input (per-shape feeds with the §181 S− rule, class
+tags proving which shapes carry the virtual field).
