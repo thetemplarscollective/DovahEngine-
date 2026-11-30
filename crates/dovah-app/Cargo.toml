@@ -45,6 +45,13 @@ ruffle-harness = { path = "../ruffle-harness" }
 # in the lockfile via Ruffle (0.25.10) — no new download.
 image = "0.25"
 
+# Audio slice 1 (System 13): the UI-sound player (ui_sound.rs)
+# decodes + plays the original WAV menu sounds through rodio.
+# rodio 0.22.2 is already in the lockfile as a transitive
+# dependency of Ruffle (with its cpal playback backend) — no
+# new download.
+rodio = "0.22"
+
 # Persistent disk cache (Dylan 2026-11-21): xxhash64 for entry
 # keys + source/payload hashes (diskcache.rs). Already in the
 # lockfile (2.1.5) via lz4_flex/ruzstd/ttf-parser — no new

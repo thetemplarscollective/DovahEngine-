@@ -133,6 +133,7 @@ mod ruffle_dialogue;
 mod ruffle_startmenu;
 mod save;
 mod swf_translate;
+mod ui_sound;
 /// Sawmill blade: the blade spins through its authored
 /// keyframed performance from its NIF's direct
 /// `NiTransformController` (private — same shape as `mill`).
@@ -1397,7 +1398,11 @@ fn run() -> Result<(), String> {
                 // The plugin is always added; the
                 // `--ruffle-dialogue` override below decides
                 // whether it draws on this path.
-                .add_plugins(ruffle_dialogue::RuffleDialoguePlugin);
+                .add_plugins(ruffle_dialogue::RuffleDialoguePlugin)
+                // System 13, slice 1: the original UI sounds —
+                // the PlaySound consumer the three Ruffle
+                // bridges feed (see ui_sound.rs).
+                .add_plugins(ui_sound::UiSoundPlugin);
             // M4: the screenshot path is driven by the CLI flag,
             // not the setting — insert the override unconditionally
             // (false without `--ruffle-hud`, so a saved
@@ -1766,6 +1771,10 @@ fn build_windowed_app(
         // app boots into AppState::MainMenu and waits there;
         // the first load starts when the menu hands over.
         .add_plugins(ruffle_startmenu::RuffleStartMenuPlugin)
+        // System 13, slice 1: the original UI sounds — the
+        // PlaySound consumer the three Ruffle bridges feed
+        // (see ui_sound.rs).
+        .add_plugins(ui_sound::UiSoundPlugin)
         .add_systems(Startup, ruffle_startmenu::boot_to_main_menu);
     startup_log::log("main app: DefaultPlugins + PlayerPlugin added");
     // M8: touch controls (Android only) — Dylan's own button

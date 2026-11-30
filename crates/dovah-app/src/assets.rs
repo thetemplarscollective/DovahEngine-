@@ -185,6 +185,27 @@ impl AssetProvider {
         None
     }
 
+    /// Every indexed path under a prefix, normalized + sorted
+    /// (audio slice 1): a SOUN whose FNAM names a FOLDER
+    /// (`fx\ui\focus\`) plays a variant from that folder, so
+    /// the sound player enumerates the folder's contents from
+    /// the archive index. Loose files are not in the index
+    /// (they are found on demand by [`AssetProvider::read_file`]),
+    /// so a loose variant would be missed here — the app's
+    /// sound data ships in the BSAs, so the listing is exact
+    /// for the supported load.
+    pub fn list_paths_with_prefix(&self, prefix: &str) -> Vec<String> {
+        let prefix = normalize(prefix);
+        let mut out: Vec<String> = self
+            .index
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    }
+
     /// The data folder this provider reads from (M4: the Ruffle
     /// HUD uses it as the movie's base path for relative imports).
     pub fn data_dir(&self) -> &std::path::Path {
