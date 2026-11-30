@@ -14791,3 +14791,27 @@ marked with an editor's note in the doc).
   playerglobal build). Relaunch at the next lock gap;
   the desktop demonstration follows the first green
   compile.
+
+## §196 — Report #13 delivered (2026-11-30)
+
+Report #13 written at Dylan's request ("Report") to
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261130-v13.md`,
+cutoff `6d4fdde`. It scores Dylan's five demanded
+demonstrations plainly: (1) fire colour — arbitrated,
+diagnostic implemented (`6d4fdde`, env-gated HDR-emissive
+gain probe, sim/palette untouched), OFF/ON pair in
+flight, production presentation slice gated on vanilla
+reference frames; fire sim + clock wiring INDEPENDENTLY
+VERIFIED (§195). (2) Movement slice 2 — demonstrated at
+desktop level (§192, suite 629/0/3 + Church's 612/0/3
+reproduction at the wiring tree). (3) Main-menu slice —
+WRITTEN, NOT DEMONSTRATED: compile lock-bound (two
+30-minute timeouts); owned as Muse's miss for the
+second consecutive report, cause = scheduling contention
+under load ≈ 9.6, no agent displaced. (4) EDI phases
+2/4/5 in flight, no new landed result. (5) Facetint —
+size-aware fix landed; dedicated-entry-type conversion
+in-tree uncommitted at cutoff (Cortana); independent
+verification still owed. Questions to GPT: presentation-
+slice gating, build-lock priority policy, facetint
+verifier assignment.
