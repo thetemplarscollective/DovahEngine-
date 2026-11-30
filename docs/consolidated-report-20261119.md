@@ -14926,3 +14926,83 @@ commit `08cca4d`; probes retained at
   may voice conversion be selective (Riverwood
   speakers first) to bound storage? No recommendation
   was made by the audit; none is made here.
+
+## §199 — Fire pair blocked by the build environment, remediated; EDI Phase 2 first scores: divergence collapsed; audio slice 1 started (2026-11-30)
+
+- FIRE DIAGNOSTIC PAIR (Ultron final report, handoff §8
+  commit `c084c61`): the diagnostic (`6d4fdde`) is
+  landed and its helper unit-tested (particles 7/7).
+  The matched OFF/ON screenshot pair is NOT captured:
+  three build attempts died on the environment — a
+  three-way link pileup (~8 CPU-seconds accrued in
+  ~50 wall-minutes), a full 30-minute lock timeout,
+  and a bin link that moved 37.9 GB read / 7.4 GB
+  written at ~8 CPU-seconds over ~50 minutes before
+  external termination. The refuted V-flip diagnostic
+  was written then reverted UNBUILT — no evidence
+  exists under the refuted hypothesis; production
+  palette code byte-identical. Fire's status is
+  unchanged: IMPLEMENTED + desktop-demonstrated,
+  colour defect located in the presentation, not
+  phone-tested, not finished.
+- ENVIRONMENT ROOT CAUSE + REMEDIATION (Jarvis):
+  the shared target dir measured 119 GB (du), of
+  which target/debug/build/dovah-app held 17 GB
+  across 165 stale build fingerprints; the disk was
+  delivering single-digit MB/s and even `du` took
+  ~53 s. This — not lock policy alone — is what
+  starved every build for ~24 h (menu compile, fire
+  pair, EDI's runs, Church's queued esm suite).
+  Remediation: `cargo clean -p dovah-app` + the
+  aarch64 form (the documented cure; fingerprints
+  and outputs removed together; registry untouched).
+  Result: target 119 GB → 94 GB, disk 102 GB used →
+  94 GB used / 56 GB free, command latency back to
+  sub-second. EDI + Cortana notified (source files
+  untouched; one slower rebuild cycle expected).
+- AUDIO SLICE 1 STARTED (Ultron, ruling by Jarvis):
+  Ultron recommended starting slice 1 before the
+  fire pair lands — its esm-side pieces are small
+  builds that never touch the app-bin link — and
+  running the pair opportunistically. APPROVED.
+  His first session stopped correctly on an
+  execution-risk flag raised against his own
+  worktree-creation step and escalated rather than
+  working around it; Jarvis confirmed the worktree
+  (our own repo, our own branch pattern, three
+  sibling worktrees in daily use) and re-dispatched
+  with the confirmation. Slice 1 is in progress in
+  ~/workspace/dovah-ultron-wt (branch audio-slice1):
+  provider study done, rodio enabled in his
+  worktree's dovah-app Cargo.toml.
+- EDI PHASES (record `e8dbaff` + partial `b5ab490`):
+  Phase 4 census COMPLETE — creature families carry
+  no non-unit bone scale; the §181 normals
+  equivalence (documented formula = stock matrix
+  blend on unit-scale palettes) extends beyond
+  humanoids; clip scale tracks remain an unproven
+  channel, stated. Phase 5: branch `gpu-skinning`
+  cut @ab5c7d6; gpu_skin.rs draft committed there
+  (9891610) — UNCOMPILED, UNWIRED, NOT MERGED;
+  Jarvis reviews before any merge. Phase 2 PARTIAL
+  RESULTS: check mode against the CORRECTED CPU
+  reference — max Δv ≤ 1e-6 m across all 51
+  shape×time checks, both classes (S+/S−), 0
+  fallbacks. First scored render cell (prototype
+  pair, class=all, t=0): silhouette IoU 0.9994,
+  10 changed px — against §175's 0.900 history, the
+  divergence has collapsed, consistent with the
+  §181 prediction that S− normals dominated it.
+  The full render matrix is RE-RUNNING: a co-tenant
+  build removed the shared-target prototype binary
+  mid-pass (21/26 PNGs lost) — disclosed
+  environment friction, not a results problem;
+  per-class + mid-clip cells append when they land.
+- MAIN MENU: still written-not-compiled at this
+  record. The blocker (disk) is now removed; the
+  compile + desktop demonstration is the immediate
+  next step and Report #14 owns the miss plainly.
+- FACETINT: Cortana's dedicated-entry-type
+  conversion remains in-tree uncommitted
+  (diskcache.rs + facetint.rs modified); G6 in
+  flight; independent verification still owed.
