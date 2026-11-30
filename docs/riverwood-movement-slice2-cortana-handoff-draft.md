@@ -70,74 +70,130 @@ only); NPC acceleration is out of scope (NPCs do not
 move yet as a system); diagonal sprint remains an
 implementation decision per §179, unchanged.
 
-## 2b — Slope handling — NOT STARTED (design + data ready)
+## 2b — Slope handling — LANDED `95274a8` (with 2c, see the landing note)
 
-Session time went to the G5 close-out and to shared-box
-contention (four workstreams building at once; two
-suite runs and four renders were killed by it). The
-change itself is undesigned-by-code but its groundwork
-is measured:
+- **No slope limit exists in the data** (the design
+  groundwork, unchanged): GMST census (Skyrim.esm,
+  keyword scan slope/step/swim/water/move/turn) found
+  no slope-angle setting; the climb limit in the real
+  engine is Havok character-controller behaviour.
+  Implemented limit: `SLOPE_LIMIT_DEGREES = 50.0`,
+  labelled in code as an implementation decision,
+  never as sourced.
+- **Normals derived as designed:** `ground_normal()` —
+  finite differences of `ground_at` over ±PLAYER_RADIUS,
+  stencil probe at feet + PLAYER_HEIGHT (a geometric
+  query; the step probe would clip steep uphill
+  samples). Per-axis planarity gate
+  (`stencil_axis_slope`, ratio 0.5): an axis whose
+  second difference is large against its rise is a
+  step/edge, not a ramp, and contributes no tilt — so
+  slice-1 step climbs are preserved exactly. Flat
+  ground returns exactly `Vec3::Y`; non-finite samples
+  fail safe to `Vec3::Y`. Known limitation (stated in
+  code): a staircase sampled in perfect symmetry reads
+  as its average slope — true triangle normals would
+  need the collision mesh, out of slice scope. The
+  collision DECODER is byte-identical.
+- **Response:** `slope_adjusted_disp()` (pure) — at or
+  under the limit, the frame displacement is projected
+  onto the ground plane keeping its horizontal
+  components: surface speed = wish × cos(slope),
+  uphill slows, downhill mirrors, contour travel
+  untouched. Past the limit, only the uphill component
+  is refused (ascent measured against the horizontal
+  normal tilt); tangential and downhill components
+  pass at full rate. Airborne frames skip the
+  adjustment entirely.
+- **Stride snap (new in 2b):** a frame that entered
+  grounded with vy == 0, did not jump or swim, and
+  ends above ground within the allowance
+  (`SLOPE_SNAP = STEP_HEIGHT` = 0.3 m, plus the
+  slope's own predicted drop over the travel, capped
+  at the limit's tangent) is set down onto the ground
+  with vy = 0 — descents stay grounded frame-by-frame
+  instead of bobbing through one-frame falls, without
+  gluing real falls.
+- **Observed quirk, flagged not fixed:** slice 1's
+  `step_vertical` passes the `grounded` flag through
+  on frames where the feet end above ground — it sets
+  the flag on landing but never clears it on walk-off,
+  so the flag alone cannot detect a stride detaching
+  (a falling player with the flag still set could
+  theoretically jump mid-fall; the fall itself
+  integrates correctly). The snap therefore keys on
+  position + incoming vy, not the flag. Changing
+  step_vertical's flag semantics is out of this
+  slice's scope.
+- **Tests (9 new):** ground_normal flat/ramp, step-axis
+  gate, projection cosine, past-limit refusal,
+  flat-frame exactness vs slice 1, ramp climb, steep
+  refusal, step-climb regression, ramp descent staying
+  grounded, small-drop stride / big-drop fall (the
+  fall read off velocity, per the quirk above).
 
-- **No slope limit exists in the data.** GMST census
-  (Skyrim.esm, keyword scan slope/step/swim/water/move/
-  turn): no slope-angle setting exists. The climb limit
-  in the real engine is Havok character-controller
-  behaviour — any limit we adopt is an implementation
-  decision and must be labelled (a value near the
-  controller's customary ~50° is the starting point to
-  evaluate, NOT a sourced fact).
-- **Normals must be derived.** FloorGrid/TerrainHeights
-  answer height only (ground_at). The ground normal at
-  the player disc comes from finite differences of
-  ground_at over ±PLAYER_RADIUS in x and z — pure,
-  testable against synthetic ramp fixtures (a sloped
-  FloorGrid triangle is constructible in the existing
-  test style).
-- **Intended shape of the change** (for the next
-  dispatch): project the frame displacement onto the
-  ground plane when grounded (disp − n·(disp·n̂),
-  horizontal components), so uphill travel slows by the
-  slope's cosine and downhill stays grounded instead of
-  launching; slopes past the limit behave as walls via
-  the existing sweep band (the displacement's uphill
-  component is refused, tangential travel preserved —
-  the slice-1 slide property). The collision DECODER
-  stays byte-identical; §183's flag-don't-change rule
-  applies if a decoder defect is suspected.
-- Preserve: step-up (0.26 m tread climbs, slice-1
-  battery), the relative-penetration rule, grounded
-  step probe semantics in move_player_frame.
+## 2c — Swimming / water interaction — LANDED `95274a8` (with 2b)
 
-## 2c — Swimming / water interaction — NOT STARTED (data ready)
-
-- **Speeds are authored — and equal to ground speeds.**
-  NPC_Swimming_MT (0x00036d42) SPED is byte-identical
-  to NPC_Default_MT: walk ≈ 80, run 370/370/370,
-  back 205.25 units/s, turn 3.14. So the swim table is
-  a SWIM_SPEEDS constant with exactly the RUN table's
-  values, sourced — any ADDITIONAL in-water slowdown
-  would be invented and must not be added silently.
-- **GMST water parameters that DO exist:**
-  fJumpSwimmingMult = 2.0, fActorSwimBreathMult = 0.2,
-  fActorSwimBreathDamage = 0.08 (breath/drowning family
-  — behaviour, not locomotion). No water-drag GMST.
-- **Water surface:** the cell water height is already
-  in the load path (CELL water height / WATR, parsed
-  for the water visuals); the swim state is a depth
-  test — feet/waterline against that height — inside
-  the movement frame, not a new data path.
-- **Buoyancy/depth response has no authored locomotion
-  data.** The intended model (next dispatch, labelled
-  implementation decisions where the data ends): when
-  the waterline passes the player's chest, vertical
-  physics switches from gravity/step to floating at
-  the surface (feet held at surface − swim depth),
-  wish movement uses SWIM_SPEEDS through the same
-  approach_velocity ramp, jump applies fJumpSwimmingMult
-  semantics at the surface, and leaving the water
-  restores the ground step at the bank (the existing
-  step-up covers the exit). Breath timing is behaviour
-  beyond locomotion — note it, don't build it in 2c.
+- **Speeds are authored — and equal to ground speeds**
+  (the groundwork, unchanged): NPC_Swimming_MT
+  (0x00036d42) SPED is byte-identical to
+  NPC_Default_MT, so `SWIM_SPEEDS` is numerically the
+  RUN table — pinned by test, so a future "water drag"
+  edit has to argue with the record, not slip in. No
+  water-drag GMST exists. Swimming has no sprint slot
+  in the record: sprint input while swimming neither
+  selects a faster table nor drains stamina.
+- **Water surface:** `scene::WaterLevels` (beside
+  TerrainHeights) wraps the exterior `WaterSurface`
+  list the loader already builds (`CellData.waters`;
+  Riverwood centre block: 6 of 9 cells at −250 units),
+  `level_at` using the same world→cell mapping as
+  TerrainHeights; wired in the scene Finish phase for
+  exteriors with water. Interiors carry no water
+  surfaces in the current data. **Disclosure:** this
+  scene.rs wiring landed inside Ultron's fire commit
+  `ab5c7d6` — he staged scene.rs wholesale for his
+  NoFrustumCulling fix while the WaterLevels hunks
+  were uncommitted in the shared tree. The code is as
+  written for this slice and is covered by the suite
+  below; only the commit attribution is shared.
+- **States (decided at the destination):** the bed —
+  `ground_at` probed at the water level, so mesh
+  floors above the surface are decks, not bed — above
+  the surface − 0.05 m → the ground path (wading;
+  banks climbed by step-up, refused by the 2b slope
+  limit). Otherwise swimming when: chest submersion
+  (level − feet ≥ `SWIM_WATERLINE` = 1.2 m — labelled
+  decision, chest height on the 1.7 m figure; no
+  record carries a swim depth), or a fall/hop arriving
+  below the surface, or the buoyant state persisting
+  over a rising bed (exit stickiness — without it the
+  swim-out strands the player below the bank's bed
+  level). Grounded reports false while swimming.
+- **Vertical:** `swim_vertical` — ballistic regime
+  (vy ≠ 0, or jump pressed at the float line) steps
+  against the float line as ground via step_vertical:
+  hops leave the water, falls are arrested at the
+  surface. Buoyancy regime: rate-limited approach to
+  the float line at `SWIM_FLOAT_SPEED` = 1.5 m/s
+  (labelled decision; no authored curve), vy held 0.
+  Float target = max(surface − SWIM_WATERLINE, bed).
+  Wish movement runs on SWIM_SPEEDS through the same
+  approach_velocity ramp as 2a.
+- **Open items (labelled, not silently resolved):**
+  GMST fJumpSwimmingMult = 2.0 exists but multiplies
+  a base water-jump velocity the records do not
+  carry — the hop uses the land JUMP_VELOCITY
+  unmultiplied. The breath family (fActorSwimBreathMult
+  0.2, fActorSwimBreathDamage 0.08) is behaviour
+  beyond locomotion — noted, not built. A submerged
+  mesh platform whose top sits just under the surface
+  reads as bed ≈ surface → ground path (a probe-
+  semantics limit, not a 2c regression).
+- **Tests (6 new):** swim speeds pin, swims at the
+  surface, wades in shallow water, swims out at a
+  bank, jump hop + settle, fall arrested at the
+  surface.
 
 **Close-out suite note (2026-11-30).** A full lib
 suite run on the committed 2a tree (detached worktree
@@ -152,6 +208,38 @@ A clean full-suite re-run in a quiet window is owed —
 Church's G5 verification run may incidentally provide
 the tree's number if it covers this commit.
 
+**Verification (2026-11-30, final tree).** player::
+battery 33/33 (slice 1: 13, 2a: 5, 2b: 9, 2c: 6).
+Full dovah-app --lib suite: **629 passed / 0 failed /
+3 ignored** — §188's settled-HEAD 606, plus Ultron's
+particle tests (6), the 15 new player tests, and the
+2 facetint disk-cache tests of the companion fix
+`1adfae7` (addendum in the G5 handoff). An earlier
+full-suite attempt on this tree was OOM-killed by
+shared-box contention mid-run (a 3+ GB render
+resident; the kill landed in a heavy real-data cell
+test, not a failure); the 629 run is the clean re-run
+in a quiet window. The c5dea0b close-out note above
+stands as 2a's history.
+
+**Landing-shape deviation (recorded, not silent).**
+§183 D2 asked for 2b and 2c as separately tested
+changes landed as their own commits. They are
+separately tested (own test groups, results above)
+but land as ONE commit (`95274a8`): the two changes
+interleave inside move_player_frame, and
+reconstructing an honest intermediate 2b-only tree
+would have meant hand-reverting the verified combined
+file under severe lock contention. EDI's §186 landing
+is the precedent (one commit naming both phases,
+deviation recorded). The same commit carries, as its
+own hunk, the PlayerPlugin registration of
+particles::simulate_particles mirroring
+ScreenshotPlugin — Ultron's §191 flag 2, closed on
+this landing at his request.
+
 *— Cortana, 2026-11-30. Slice 2 status: 2a landed
-(c5dea0b); 2b/2c designed with data sourced, not
-started. G6 not begun (§183 sequencing holds).*
+(c5dea0b); 2b + 2c landed (95274a8); facetint
+disk-tier fix landed (1adfae7). G6 not begun — it
+follows in the §183 sequence and is outside this
+dispatch.*
