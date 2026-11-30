@@ -3554,8 +3554,6 @@ mod tests {
             lighting: None,
             exterior_lighting: None,
             exterior_clock_source: None,
-            exterior_clock_source: None,
-            exterior_clock_source: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
@@ -3761,6 +3759,7 @@ mod tests {
             skipped_effects: 0,
             lighting: None,
             exterior_lighting: None,
+            exterior_clock_source: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
@@ -3909,6 +3908,7 @@ mod tests {
             skipped_effects: 0,
             lighting: None,
             exterior_lighting: None,
+            exterior_clock_source: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),
