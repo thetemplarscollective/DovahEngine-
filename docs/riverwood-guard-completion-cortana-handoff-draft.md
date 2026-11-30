@@ -517,3 +517,70 @@ not-yet-"visually complete" guard wording are
 unaffected by this fix and stand as recorded.
 
 *— Cortana, 2026-11-30.*
+
+---
+
+## Addendum (2026-11-30) — §193: dedicated Facetint entry type LANDED `1ffa2f6`
+
+Dylan's decision on Report #12 (§193) superseded the
+addendum above: Church's §189 item 4 offered either the
+size-aware Bake validation (what `1adfae7` landed) or a
+dedicated cache entry type, and Dylan picked the
+dedicated type. `1ffa2f6` converts the fix:
+
+- **`EntryType::Facetint`** (tag `0x03`) in diskcache.rs,
+  with its own format version
+  (`FACETINT_CACHE_FORMAT_VERSION = 1`), its own per-type
+  stats counters, C0 log token, and startup-sweep
+  versioning — the full per-type treatment Texture and
+  Bake already had. The size-aware rule moved to the new
+  type unchanged: single-level RGBA8, payload ==
+  `width × height × 4` at the entry's own dims, and the
+  rev2 §2.11.4 texture-version coupling applies (the
+  composite is built from decoded mask textures, so a
+  decoder change invalidates facetints as it does bakes).
+  The composite's content remains keyed by facetint.rs's
+  own model version inside the key bytes.
+- **`EntryType::Bake` reverted** to the exact
+  pre-`1adfae7` contract (write: payload ==
+  `BAKE_PAYLOAD_BYTES`; read: also pins 1024×1024 dims
+  and `levels == 1`). C1 and all VTXT terrain-cache
+  behaviour are unchanged — the vtxt:: disk-cache tests
+  are the regression net and pass (below).
+- **facetint.rs** reads/writes Facetint entries (both
+  call sites + the module doc). Compatibility: facetint
+  entries could not be stored at all before `1adfae7`;
+  a Bake-typed 512² entry written by a desktop run of
+  `1adfae7` now reads as a type-mismatch miss, is
+  deleted by the read path, and re-composites —
+  self-healing, no migration. The close-out's disk-tier
+  wording should now read "stored as a Facetint entry".
+
+**Tests:** `facetint_round_trips_and_bake_stays_terrain_only`
+(the `1adfae7` round-trip carried over: 512² write →
+read → byte-identical, now under Facetint; the 1024²
+terrain bake round-trips unchanged; a 512² payload
+written as Bake is refused — the separation is pinned),
+`facetint_write_refuses_payload_mismatched_to_dims`
+(both directions + multi-level refused),
+`facetint_entries_swept_on_facetint_version_bump`
+(sweep deletes on a Facetint version bump, keeps on
+same-version reopen); the C0 split-counter invariant
+now sums all three types. Scoped suites on the landing
+tree: diskcache:: **35/35**, facetint:: **4/4** (incl.
+the G5 end-to-end bake through the real cache),
+vtxt:: **7/7**. Disclosure: no fresh full-suite number
+backs this commit — the shared target dir's collapse
+(119 GB of stale outputs, single-digit MB/s I/O) ate
+two 30-minute lock windows and OOM-killed a link
+before Jarvis's `cargo clean -p dovah-app` remediation;
+the three scoped suites cover the change's whole blast
+radius (diskcache, facetint, and vtxt are the only
+consumers of the changed items).
+
+The §189 eye-glint item and the not-yet-"visually
+complete" guard wording remain open and unaffected,
+per Dylan's §193 direction (blue-body and eye-glint
+stay undiagnosed).
+
+*— Cortana, 2026-11-30.*
