@@ -14286,3 +14286,70 @@ ALSO LANDED in this window: Cortana's movement slice 2a
 (acceleration/deceleration), commit c5dea0b — her §183
 sequence is on plan (G5 close-out 0e1eb0a → 2a); her
 handoff + Jarvis/Church verification follow separately.
+
+## §187 — G5 close-out landed; movement 2a landed (Cortana, 2026-11-30)
+
+G5 CLOSE-OUT (commit 0e1eb0a; G5-final implementation is
+0934584). The step-3 A/B pair stands, re-measured this
+session: 20,154 changed px, bbox x 425–857 / y 277–719,
+background pixel-identical. The guard's face is occluded
+by the closed helm in every framing — the close-out
+labels the visible effect as such (visor-slit skin + QNAM
+arms) and makes NO face claim from the frames. The face
+evidence is texture-level: g5_guard_facetint_bake_end_to_
+end PASSES — Imperial01's composite flat field is
+[183.0, 156.0, 145.0], exactly the donor's authored skin
+colour (patch std 0.00); baked head vs base MAE
+[27.2, 33.9, 34.9]/channel, max 67, 94.7% of texels
+changed, multiply-down invariant asserted at every texel.
+Control: Orgnar rendered with a HEAD binary at a
+documented fixed camera (screenshots/g5-closeout-orgnar-
+control.png), shipped bake in place; resolve-level control
+asserted in the committed npc test. DISCLOSED: a matched-
+camera pre-G5 Orgnar frame could not be produced (the
+step-3 before frame used an unrecorded camera); four
+fresh guard re-renders were host-OOM-killed under
+contention — the step-3 pair (binaries = the two G5
+commits, rebuildable) is the rendered record. Carried
+open, not hidden: the 54 eye-glint pixels (bisect owed)
+and the pre-existing blue-arms body defect (not G5).
+CACHE (§183 D2): bakes are EntryType::Bake entries in the
+shared DiskCache — hard byte budget (8192 MB phone
+config), reservation-before-write, LRU; identity =
+tint_key_bytes (BAKE_MODEL_VERSION + donor form ID +
+layer count + per-layer mask path/colour/opacity); reads
+validated against combined_source_hash of the actual mask
+bytes; the synthetic path additionally binds a hash of
+the base diffuse's path. Bounded + keyed by the complete
+inputs, from code (Church verifies independently — his
+run is in flight). Suite: step-3 tree 593/0/3 stands; the
+new test passes on the current tree; two fresh full
+re-runs were contention-killed with no failure observed —
+no fresh full number claimed by Cortana.
+MOVEMENT 2a (c5dea0b; handoff a40697b): PlayerPhysics.vel
++ pure approach_velocity — accel 30 m/s², decel 45 m/s²;
+keyboard_move ramps to slice 1's wish velocity; slice 1,
+the zero-cap rule and all NaN/penetration regressions
+untouched. PROVENANCE: MOVT carries no authored
+acceleration (INAM is FLT_MAX-sentinelled on Default/
+Sprinting/Swimming_MT and reads as turning parameters
+where set — Wolf 0.7854 ≈ π/4, Horse 100.0), so the rates
+are LABELLED implementation decisions in the code docs.
+player:: suite 18/18 green (5 new tests). Full suite on
+c5dea0b was OOM-killed at 322 passed / 0 failed
+(contention) — a quiet-window full re-run is owed
+(Jarvis runs it at settled HEAD). 2b/2c DESIGNED, not
+started; groundwork recorded: NO slope limit exists in
+the data (GMST census — Havok-side, a labelled decision);
+slope normals derive from ground_at finite differences;
+Swimming_MT SPED is byte-identical to Default_MT (swim
+speeds sourced, no invented drag); GMST breath family
+noted (fActorSwimBreathMult 0.2, fJumpSwimmingMult 2.0).
+G6 not begun (§183 sequencing). Process flags recorded:
+the lock was held near-continuously all night (one
+30-min timeout for Cortana; two jobs run unlocked after
+staged memory analysis, both completed without OOM —
+disclosed); one self-caught mislabeled binary copy
+deleted in-session before any use; no scene.rs conflicts
+with the clock wiring (her changes touched only
+facetint.rs and player.rs).
