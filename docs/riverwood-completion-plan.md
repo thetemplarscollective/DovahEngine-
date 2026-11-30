@@ -234,8 +234,23 @@ built) — small fix, own authorization noted in plan; scheduled
 with System 8's CONTINUE/LOAD work.
 
 ### 13. Audio and sound (owner: Ultron; audit: Church)
-Status: NOT STARTED — audit dispatched (§197, 2026-11-30,
-Dylan's mandatory addition). Dylan's requirement, verbatim
+Status: RESEARCHED — Church's audit landed 2026-11-30
+(`docs/riverwood-audio-audit-church.md`, commit `08cca4d`).
+Measured census: Sounds.bsa = 5,929 WAV (all SFX, PCM16
+44.1 kHz, directly decodable) + 263 xwm (every one a music
+track); Voices_en0.bsa = 75,408 FUZ (container proven:
+FUZE v1, LIP block then XWM). Existing implementation is
+zero playback — but PlaySound plumbing already runs
+end-to-end in all three menu bridges; only the consumer is
+missing. Slice 1 (UI sounds) is FULLY UNBLOCKED: all 15
+PlaySound names resolve EDID → SOUN/SNDR → WAV (wiring
+table in the audit). OPEN DECISIONS (Dylan's, §198):
+(i) the xWMA decode route — gates music playback and
+voice playback entirely; (ii) if offline conversion is
+the route, whether voice conversion may be selective
+(Riverwood speakers first). Lip-sync internals and the
+placed-emitter ambience census are named open probes for
+slices 2–3. Dylan's requirement, verbatim
 on file (`dylan-audio-requirement-20261130.md`): the
 ORIGINAL Skyrim SE sound system — soundtrack, NPC voices,
 menu sounds, footsteps, ambience, water, fire, weather,

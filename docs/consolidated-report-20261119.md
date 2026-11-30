@@ -14860,3 +14860,69 @@ Recorded in the Riverwood Completion Plan as System 13:
 - Final rung is Dylan's phone: audio quality,
   synchronization, buffering, sustained playback on
   the S25 Ultra.
+
+## §198 — Audio audit landed: System 13 RESEARCHED; slice 1 unblocked; xWMA route is Dylan's decision (2026-11-30)
+
+Church's audit (`docs/riverwood-audio-audit-church.md`,
+commit `08cca4d`; probes retained at
+~/workspace/audio-audit/) — research only, no code:
+
+- EXISTING IMPLEMENTATION: zero. No audio crate or
+  playback code anywhere in dovah-app; the pause
+  stand-in's Audio page honestly says so. BUT the
+  PlaySound plumbing already exists end-to-end: the
+  harness records every call and all three bridges
+  receive the names (HUD: no consumer; dialogue:
+  converted to no-call, test-pinned; start menu:
+  converted + logged no-op). Only the final consumer
+  is missing. dovah-esm parses none of SOUN/SNDR/
+  SNCT/MUSC/MUST/SOPM/VTYP; WTHR SNAM and REGN audio
+  fields unread.
+- CENSUS (measured, correcting the §197 scoping
+  assumption — the split is sharper than "much is
+  xWMA"): Sounds.bsa 6,192 files = 5,929 WAV (1.41 GB,
+  ALL SFX; sample byte-checked PCM16 stereo 44.1 kHz,
+  directly decodable) + 263 xwm (123 MB, EVERY one a
+  music track). Voices_en0.bsa = 75,408 files, 100%
+  .fuz (61,811 under skyrim.esm), laid out
+  sound/voice/<plugin>/<voicetype>/<topic>_<DIAL>_<n>.fuz.
+- FUZ CONTAINER PROVEN from a sample: FUZE v1 header
+  (magic, version, lip size); LIP block first, then the
+  XWM (RIFF at exactly 12+lip_size; fmt tag 0x0161;
+  dpds seek table). Every FUZ carries its LIP block;
+  the LIP internal keyframe format is unprobed — named
+  as slice 3's opening probe.
+- RECORDS (full Skyrim.esm walk, 869,688 records):
+  SOUN 997 (FNAM = file or variant-folder path),
+  SNDR 2,453 (GNAM→SNCT ×2,451; ONAM→SOPM ×2,453;
+  ANAM→SOUN ×4,951 links; CTDA ×363), SNCT 18 (the
+  category tree incl. PausedDuringMenu,
+  SFXFadeDuringDialogue, MuteSubmerged), SOPM 69
+  (output models = the spatial/falloff layer),
+  MUSC 50 / MUST 258 (ANAM names tracks as loose .wav,
+  shipped as .xwm — the resolution the engine must
+  make; BNAM finale tracks; CTDA conditions),
+  VTYP 143, INFO 31,465 (NAM1 text on 28,042 — the
+  subtitle side already exists via the dialogue menu).
+  REGN audio hooks sparse (RDSA ×53, RDMP ×7): most
+  Riverwood ambience is placed SOUN/SNDR emitters; that
+  emitter census is a named slice-2/4 scoping probe,
+  open, not run.
+- SLICE 1 (UI SOUNDS) FULLY UNBLOCKED: 15 distinct
+  PlaySound names, ~100 literal sites; the name is an
+  EDID resolving to a SOUN or an SNDR, then
+  ANAM→SOUN→FNAM→WAV. Every target is WAV — no xWMA
+  work needed. Wiring table in the audit doc. Ultron
+  briefed: slice 1 starts when his fire diagnostic
+  pair lands.
+- LADDER: every System 13 feature is now RESEARCHED
+  (ambience + lip sync with named open sub-questions);
+  nothing IMPLEMENTED.
+- TWO DECISIONS FOR DYLAN (carried to Report #14):
+  (i) the xWMA decode route — FFmpeg (LGPL posture),
+  vgmstream, clean-room reimplementation, or offline
+  conversion of his own files; it gates slices
+  2-music and 3 entirely. (ii) If offline conversion:
+  may voice conversion be selective (Riverwood
+  speakers first) to bound storage? No recommendation
+  was made by the audit; none is made here.
