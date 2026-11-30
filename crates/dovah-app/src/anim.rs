@@ -67,6 +67,22 @@
 //! directly. [`pose_attributes`] remains the preserved
 //! reference — the setup's bind self-check and the module's
 //! identity gate both run against it.
+//!
+//! §183 Phase 1 correction: shapes whose partition carries no
+//! normal channel (S− — the morphable skin surfaces: naked
+//! body, hands, feet, the FaceGen skin, small underlays) used
+//! to keep the static conversion's synthesized bind normals
+//! UNROTATED for every frame, because the writer skipped the
+//! empty normal array (§180 measured the error at up to ~55°
+//! at the hands). The setup now back-solves a virtual
+//! raw-normal field from the static conversion's normals
+//! through the bind rotation blend ([`virtual_raw_normals`])
+//! and the writer rotates it like any authored field; the
+//! bind self-check asserts positions AND normals, so bind
+//! reconstruction covers shading as well as geometry. The
+//! §175 CPU/GPU comparison was measured against the
+//! UNCORRECTED reference and stands as history; the corrected
+//! comparison is §183 Phase 2.
 
 use std::collections::HashMap;
 
@@ -400,6 +416,146 @@ pub fn pose_attributes_folded(
     (positions, bevy_normals, tangents)
 }
 
+/// §183 Phase 1 — the S− normal correction. A shape whose skin
+/// partition carries no normal channel (S−; §180 audit: the
+/// morphable skin surfaces) has no authored normals for
+/// [`RetainedSkin::apply_pose`] to rotate, so the writer used
+/// to skip its NORMAL attribute entirely and the dedicated
+/// mesh kept the static conversion's synthesized bind normals,
+/// unrotated, for every frame. The documented skinning formula
+/// has no provenance exception: it applies to the bind normals
+/// the shape HAS, which for S− shapes are the synthesized
+/// ones.
+///
+/// This builds the virtual raw-normal field for such a shape:
+/// the per-vertex field that the bind-pose rotation blend
+/// (`rotate_weighted` over `bind_mats` — the writer's own bind
+/// state) maps onto the static conversion's normals,
+/// back-solved per vertex through the blend matrix
+/// `M = Σ_b w_b · R_b`. Fed through `apply_pose` it reproduces
+/// the static bind normals at bind BY CONSTRUCTION (the
+/// setup's self-check asserts exactly that, for every claimed
+/// shape) and rotates with the pose thereafter, exactly as
+/// authored normals do for S+ shapes. It plays the role the
+/// authored field plays for S+: data the bind blend maps to
+/// the rendered bind normals.
+///
+/// Fallbacks (counted, returned): a vertex with no usable
+/// weights (empty list, zero sum, or only palette indices the
+/// bind matrices lack — `rotate_weighted` skips those too) or
+/// a near-singular blend matrix takes the bind normal itself
+/// as its raw field. The writer then reproduces the static
+/// normal at bind for that vertex exactly (an unweighted
+/// vertex's direction passes through the blend unchanged) and
+/// it simply does not rotate with the pose — the same
+/// treatment its position gets from `apply_weighted`. `None`
+/// on a length mismatch or non-finite input — the caller
+/// fails closed and does not claim the shape.
+///
+/// `static_normals` are the static conversion's normals for
+/// this shape (Bevy space, flip applied — the converted
+/// mesh's NORMAL attribute); `bind_mats` are the shape's bind
+/// skinning matrices in palette order (the self-check's own
+/// set); `mesh_transform` + `normal_flip` are the conversion
+/// constants [`pose_attributes`] applies.
+pub fn virtual_raw_normals(
+    skin: &RetainedSkin,
+    bind_mats: &[NifTransform],
+    static_normals: &[[f32; 3]],
+    mesh_transform: &NifTransform,
+    normal_flip: f32,
+) -> Option<(Vec<[f32; 3]>, usize)> {
+    if skin.raw_positions.len() != static_normals.len()
+        || bind_mats.len() != skin.bone_names.len()
+    {
+        return None;
+    }
+    let r = &mesh_transform.rotation;
+    let mut out = Vec::with_capacity(static_normals.len());
+    let mut fallbacks = 0usize;
+    for (vi, n_bevy) in static_normals.iter().enumerate() {
+        if !n_bevy.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        // Undo the conversion chain of `pose_attributes` (flip,
+        // then the axis map A: Bevy = (x, z, −y) of Skyrim,
+        // then the mesh rotation): target = Rᵀ · Aᵀ · (flip·n).
+        let w = [
+            n_bevy[0] * normal_flip,
+            n_bevy[1] * normal_flip,
+            n_bevy[2] * normal_flip,
+        ];
+        let a = [w[0], -w[2], w[1]]; // Aᵀ · w
+        let target = [
+            r[0][0] * a[0] + r[1][0] * a[1] + r[2][0] * a[2],
+            r[0][1] * a[0] + r[1][1] * a[1] + r[2][1] * a[2],
+            r[0][2] * a[0] + r[1][2] * a[1] + r[2][2] * a[2],
+        ];
+        // The bind rotation blend for this vertex, mirroring
+        // `rotate_weighted`'s index handling (out-of-range
+        // palette entries are skipped there too). Only the
+        // direction of the blend matters — `rotate_weighted`
+        // divides by the weight sum and renormalizes — so the
+        // unnormalized blend matrix is the right thing to
+        // invert.
+        let mut m = [[0.0f32; 3]; 3];
+        let mut sum = 0.0f32;
+        if let Some(weights) = skin.vertex_weights.get(vi) {
+            for &(b, wgt) in weights {
+                let Some(mat) = bind_mats.get(b as usize) else {
+                    continue;
+                };
+                for i in 0..3 {
+                    for j in 0..3 {
+                        m[i][j] += wgt * mat.rotation[i][j];
+                    }
+                }
+                sum += wgt;
+            }
+        }
+        let solved = if sum > 0.0 { solve3(&m, target) } else { None };
+        match solved {
+            Some(x) if x.iter().all(|c| c.is_finite()) => out.push(x),
+            _ => {
+                fallbacks += 1;
+                out.push(target);
+            }
+        }
+    }
+    Some((out, fallbacks))
+}
+
+/// Solve `m · x = b` for a 3×3 (adjugate inverse); `None` when
+/// the matrix is near-singular at the blend's scale (entries
+/// are convex blends of rotations, so |det| is O(1) for any
+/// well-posed blend and collapses only when opposed rotations
+/// cancel).
+fn solve3(m: &[[f32; 3]; 3], b: [f32; 3]) -> Option<[f32; 3]> {
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if !det.is_finite() || det.abs() < 1e-6 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    // x = adj(m) · b / det, adj the transposed cofactor matrix.
+    let x = [
+        ((m[1][1] * m[2][2] - m[1][2] * m[2][1]) * b[0]
+            + (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * b[1]
+            + (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * b[2])
+            * inv,
+        ((m[1][2] * m[2][0] - m[1][0] * m[2][2]) * b[0]
+            + (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * b[1]
+            + (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * b[2])
+            * inv,
+        ((m[1][0] * m[2][1] - m[1][1] * m[2][0]) * b[0]
+            + (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * b[1]
+            + (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * b[2])
+            * inv,
+    ];
+    Some(x)
+}
+
 /// Everything the slice needs from the animation archives: the
 /// male skeleton, the `mt_idle` clip, its binding, and a
 /// bone-name → skeleton-index map.
@@ -720,9 +876,9 @@ pub fn setup_orgnar_anim(
                 ));
                 continue;
             };
-            // Write-path self-check: the bind pose through the
-            // per-frame writer must reproduce the cached bind
-            // positions before this shape is claimed.
+            // The bind matrices the write-path self-check below
+            // runs against (and the S− correction back-solves
+            // through).
             let (Some(mats), Some(names)) = (
                 bind_mats.get(sub.name.as_str()),
                 bind_names.get(sub.name.as_str()),
@@ -737,7 +893,61 @@ pub fn setup_orgnar_anim(
                 continue;
             }
             let flip = convert::normal_flip_for(sub);
-            let (bind_positions, _, _) = pose_attributes(skin, mats, &sub.transform, flip);
+            // §183 Phase 1 — the S− correction: a shape with no
+            // stored normals gets a virtual raw-normal field
+            // back-solved from the static conversion's bind
+            // normals (see `virtual_raw_normals`), so the writer
+            // rotates them with the pose instead of holding the
+            // bind normals static. S+ shapes keep their authored
+            // field untouched.
+            let corrected;
+            let skin = if skin.raw_normals.is_empty() {
+                let static_normals = match conv.attribute(Mesh::ATTRIBUTE_NORMAL) {
+                    Some(VertexAttributeValues::Float32x3(v)) => v,
+                    _ => {
+                        skipped.push(format!(
+                            "{} {}: no static normals to correct from",
+                            model_path, sub.name
+                        ));
+                        continue;
+                    }
+                };
+                match virtual_raw_normals(skin, mats, static_normals, &sub.transform, flip) {
+                    Some((virtuals, fallbacks)) => {
+                        if fallbacks > 0 {
+                            startup_log::log(&format!(
+                                "anim: {} {}: S− correction used the bind-normal \
+                                 fallback on {fallbacks} vertices",
+                                model_path, sub.name
+                            ));
+                        }
+                        corrected = {
+                            let mut s = (*skin).clone();
+                            s.raw_normals = virtuals;
+                            s
+                        };
+                        &corrected
+                    }
+                    None => {
+                        skipped.push(format!(
+                            "{} {}: S− normal correction failed",
+                            model_path, sub.name
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                skin
+            };
+            // Write-path self-check: the bind pose through the
+            // per-frame writer must reproduce the cached bind
+            // positions AND the static conversion's normals
+            // before this shape is claimed. (The normal half
+            // arrived with the S− correction: for S+ shapes it
+            // re-proves the authored chain; for S− shapes it
+            // proves the back-solve.)
+            let (bind_positions, bind_normals, _) =
+                pose_attributes(skin, mats, &sub.transform, flip);
             let max_dev = bind_positions
                 .iter()
                 .zip(entry_positions.iter())
@@ -745,6 +955,27 @@ pub fn setup_orgnar_anim(
             if bind_positions.len() != entry_positions.len() || max_dev > 0.01 {
                 skipped.push(format!(
                     "{} {}: bind write-path deviation {max_dev:.4}",
+                    model_path, sub.name
+                ));
+                continue;
+            }
+            let static_normals = match conv.attribute(Mesh::ATTRIBUTE_NORMAL) {
+                Some(VertexAttributeValues::Float32x3(v)) => v,
+                _ => {
+                    skipped.push(format!(
+                        "{} {}: no static normals to check against",
+                        model_path, sub.name
+                    ));
+                    continue;
+                }
+            };
+            let max_ndev = bind_normals
+                .iter()
+                .zip(static_normals.iter())
+                .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+            if bind_normals.len() != static_normals.len() || max_ndev > 0.01 {
+                skipped.push(format!(
+                    "{} {}: bind normal deviation {max_ndev:.5}",
                     model_path, sub.name
                 ));
                 continue;
@@ -1204,10 +1435,30 @@ mod tests {
 
         // (c) Per-frame cost of the full skinning path for one
         // NPC (sample + compose + per-shape matrices/pose/
-        // attribute conversion), averaged.
+        // attribute conversion).
+        //
+        // §183 Phase 3 — why the minimum, not the mean: this
+        // assert is a REGRESSION sanity bound (catch a
+        // pathological cost blow-up), not a benchmark. The
+        // original form averaged 50 iterations of wall clock
+        // and asserted < 50 ms; it failed intermittently under
+        // load (Cortana's full-suite run §182; reproduced
+        // 2026-11-29 in a filtered run on a co-tenant-loaded
+        // box: mean 53.86 ms against a quiet-box figure of
+        // 8.65 ms — every data assertion in this test green,
+        // the panic purely the clock). Co-tenant contention
+        // only ever ADDS wall time, so the mean is
+        // load-dependent by construction. The minimum over the
+        // iterations is not: contention cannot make the
+        // fastest iteration faster, and a genuine cost
+        // regression raises every iteration, the minimum
+        // included. The bound stays 50 ms, applied to the
+        // minimum; the mean is still printed for the record.
         let iters = 50;
-        let start = Instant::now();
+        let mut min_ms = f64::INFINITY;
+        let mut total_ms = 0.0f64;
         for i in 0..iters {
+            let iter_start = Instant::now();
             let t = (i as f32 / iters as f32) * data.clip.duration;
             let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
             let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
@@ -1221,10 +1472,19 @@ mod tests {
                     let _ = pose_attributes(skin, &mats, &mesh.transform, 1.0);
                 }
             }
+            let iter_ms = iter_start.elapsed().as_secs_f64() * 1000.0;
+            min_ms = min_ms.min(iter_ms);
+            total_ms += iter_ms;
         }
-        let per_frame_ms = start.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-        println!("per-frame skinning cost (one NPC, {shape_count} shapes): {per_frame_ms:.3} ms");
-        assert!(per_frame_ms < 50.0, "sanity bound on this shared box: {per_frame_ms}");
+        let per_frame_ms = total_ms / iters as f64;
+        println!(
+            "per-frame skinning cost (one NPC, {shape_count} shapes): \
+             mean {per_frame_ms:.3} ms, min {min_ms:.3} ms"
+        );
+        assert!(
+            min_ms < 50.0,
+            "sanity bound on this shared box (fastest of {iters} iterations): {min_ms}"
+        );
     }
 
     /// The fail-closed gates: an unresolvable palette bone
@@ -1293,6 +1553,30 @@ mod tests {
             Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
             _ => panic!("converted mesh has positions"),
         };
+        // §183 Phase 1: the torso shape is S− (no stored
+        // normals) — claim it the way the setup does, with the
+        // corrected skin, so the system's normal writes are
+        // exercised end-to-end too.
+        let skin = {
+            assert!(skin.raw_normals.is_empty(), "the torso shape is S−");
+            let reference_locals: Vec<QsTransform> =
+                data.skeleton.bones.iter().map(|b| b.reference).collect();
+            let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+            let bind_mats =
+                pose_bone_matrices(&skin, &ref_worlds, &data.bone_index, Some(&alignment))
+                    .expect("palette resolves");
+            let statics = match dedicated.attribute(Mesh::ATTRIBUTE_NORMAL) {
+                Some(VertexAttributeValues::Float32x3(v)) => v,
+                _ => panic!("converted mesh has normals"),
+            };
+            let (virtuals, fallbacks) =
+                virtual_raw_normals(&skin, &bind_mats, statics, &mesh.transform, flip)
+                    .expect("the correction solves");
+            assert_eq!(fallbacks, 0, "no fallback vertices on the torso");
+            let mut s = skin;
+            s.raw_normals = virtuals;
+            s
+        };
 
         let mut app = App::new();
         app.insert_resource(Assets::<Mesh>::default());
@@ -1346,7 +1630,8 @@ mod tests {
         let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
         let mats =
             pose_bone_matrices(&skin, &worlds, &data.bone_index, Some(&alignment)).unwrap();
-        let (expected, _, _) = pose_attributes(&skin, &mats, &mesh.transform, flip);
+        let (expected, expected_normals, _) =
+            pose_attributes(&skin, &mats, &mesh.transform, flip);
         let dev = written_positions
             .iter()
             .zip(expected.iter())
@@ -1354,6 +1639,22 @@ mod tests {
         assert!(
             dev < 1e-5,
             "the system wrote the sampled pose (folded path, identity bound): {dev}"
+        );
+        // §183 Phase 1: the corrected S− normals are written
+        // too, through the same folded identity.
+        let written_normals = match written.attribute(Mesh::ATTRIBUTE_NORMAL) {
+            Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+            _ => panic!("written mesh has normals"),
+        };
+        assert_eq!(written_normals.len(), expected_normals.len());
+        let ndev = written_normals
+            .iter()
+            .zip(expected_normals.iter())
+            .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+        assert!(
+            ndev < 1e-5,
+            "the system wrote the sampled pose's corrected normals \
+             (folded path, identity bound): {ndev}"
         );
     }
 
@@ -1375,6 +1676,46 @@ mod tests {
             data.skeleton.bones.iter().map(|b| b.reference).collect();
         let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
         let t_mid = data.clip.duration / 2.0;
+        // §183 Phase 1: S− shapes enter the gate with their
+        // corrected skins (the setup's construction), so the
+        // normal comparison is non-trivial for them — with the
+        // raw retained skins both paths would return empty
+        // normal arrays and agree vacuously.
+        let mut corrected: HashMap<(String, String), RetainedSkin> = HashMap::new();
+        for part in &parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                let mut skin = part.retained[mesh.name.as_str()].clone();
+                let key = (part.path.clone(), mesh.name.clone());
+                if skin.raw_normals.is_empty() {
+                    let alignment = &part.alignments[mesh.name.as_str()];
+                    let bind_mats = pose_bone_matrices(
+                        &skin,
+                        &ref_worlds,
+                        &data.bone_index,
+                        Some(alignment),
+                    )
+                    .expect("palette resolves in the skeleton");
+                    let conv = convert::nif_mesh_to_bevy(mesh)
+                        .expect("the static conversion succeeds");
+                    let statics = match conv.attribute(Mesh::ATTRIBUTE_NORMAL) {
+                        Some(VertexAttributeValues::Float32x3(v)) => v,
+                        _ => panic!("converted mesh has normals"),
+                    };
+                    let flip = convert::normal_flip_for(mesh);
+                    let (virtuals, fallbacks) = virtual_raw_normals(
+                        &skin,
+                        &bind_mats,
+                        statics,
+                        &mesh.transform,
+                        flip,
+                    )
+                    .expect("the correction solves");
+                    assert_eq!(fallbacks, 0, "no fallback vertices on the real set");
+                    skin.raw_normals = virtuals;
+                }
+                corrected.insert(key, skin);
+            }
+        }
         let worlds_at = |t: f32| {
             let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
             assert!(pose.dynamic_tracks_evaluated, "idle evaluates at {t}");
@@ -1393,7 +1734,7 @@ mod tests {
                     if *label == "bind" {
                         shape_count += 1;
                     }
-                    let skin = &part.retained[mesh.name.as_str()];
+                    let skin = &corrected[&(part.path.clone(), mesh.name.clone())];
                     let alignment = &part.alignments[mesh.name.as_str()];
                     let mats =
                         pose_bone_matrices(skin, worlds, &data.bone_index, Some(alignment))
@@ -1752,6 +2093,163 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// §183 Phase 1 — the back-solve on synthetic data: with
+    /// identity bind matrices the virtual field is the static
+    /// normal un-converted; with a single 180° bone it is the
+    /// target pre-rotated by the inverse blend.
+    #[test]
+    fn virtual_raw_normals_solver() {
+        let skin = RetainedSkin {
+            bone_names: vec!["B".to_string()],
+            bone_skins: vec![NifTransform::identity()],
+            geom_skin: NifTransform::identity(),
+            vertex_weights: vec![vec![(0, 1.0)], vec![(0, 1.0)]],
+            raw_positions: vec![[0.0; 3]; 2],
+            raw_normals: Vec::new(),
+            raw_tangents: Vec::new(),
+            raw_bitangents: Vec::new(),
+        };
+        let mt = NifTransform::identity();
+        // Shape-space (0,0,1) converts to Bevy (0,1,0) (the axis
+        // map (x, z, −y)); shape (1,0,0) converts to (1,0,0).
+        let statics = vec![[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let (virt, fb) =
+            virtual_raw_normals(&skin, &[NifTransform::identity()], &statics, &mt, 1.0)
+                .expect("solves");
+        assert_eq!(fb, 0, "no fallbacks on the identity blend");
+        assert!(dist(virt[0], [0.0, 0.0, 1.0]) < 1e-6, "{:?}", virt[0]);
+        assert!(dist(virt[1], [1.0, 0.0, 0.0]) < 1e-6, "{:?}", virt[1]);
+        // A 180°-about-Y bind rotation maps (0,0,1) to (0,0,−1),
+        // so the virtual field for that target is (0,0,−1).
+        let rot180 = NifTransform {
+            rotation: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+            ..NifTransform::identity()
+        };
+        let (virt2, fb2) = virtual_raw_normals(&skin, &[rot180], &statics, &mt, 1.0)
+            .expect("solves");
+        assert_eq!(fb2, 0, "no fallbacks on the 180° blend");
+        assert!(dist(virt2[0], [0.0, 0.0, -1.0]) < 1e-6, "{:?}", virt2[0]);
+        // Length mismatches fail closed.
+        assert!(
+            virtual_raw_normals(&skin, &[NifTransform::identity()], &statics[..1], &mt, 1.0)
+                .is_none()
+        );
+        assert!(
+            virtual_raw_normals(&skin, &[], &statics, &mt, 1.0).is_none()
+        );
+    }
+
+    /// §183 Phase 1 — the correction on the real set, built the
+    /// way the setup builds it (bind matrices from the reference
+    /// worlds + alignment — the writer's own bind state): for
+    /// every claimed S− shape, the back-solved field reproduces
+    /// the static conversion's bind normals through the
+    /// reference path, positions are untouched, no vertex needs
+    /// the fallback, and at clip poses the corrected normals
+    /// actually travel (the §180 static-hold error, now the
+    /// correction's motion — the hands carried the audit's
+    /// largest figure, ~55°).
+    #[test]
+    fn orgnar_sminus_correction() {
+        let (_models, data, parts) = load_orgnar();
+        let reference_locals: Vec<QsTransform> =
+            data.skeleton.bones.iter().map(|b| b.reference).collect();
+        let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+        let t_mid = data.clip.duration / 2.0;
+        let worlds_at = |t: f32| {
+            let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
+            assert!(pose.dynamic_tracks_evaluated, "idle evaluates at {t}");
+            compose_bone_worlds(&data.skeleton, &pose.transforms)
+        };
+        let mut sminus = 0usize;
+        let mut worst_bind = 0.0f32;
+        let mut worst_travel = 0.0f32;
+        for part in &parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                let skin = &part.retained[mesh.name.as_str()];
+                if !skin.raw_normals.is_empty() {
+                    continue; // S+ — authored field, not this test.
+                }
+                sminus += 1;
+                let alignment = &part.alignments[mesh.name.as_str()];
+                let bind_mats =
+                    pose_bone_matrices(skin, &ref_worlds, &data.bone_index, Some(alignment))
+                        .expect("palette resolves in the skeleton");
+                let conv = convert::nif_mesh_to_bevy(mesh)
+                    .expect("the static conversion succeeds");
+                let statics = match conv.attribute(Mesh::ATTRIBUTE_NORMAL) {
+                    Some(VertexAttributeValues::Float32x3(v)) => v,
+                    _ => panic!("converted mesh has normals"),
+                };
+                let flip = convert::normal_flip_for(mesh);
+                let (virtuals, fallbacks) =
+                    virtual_raw_normals(skin, &bind_mats, statics, &mesh.transform, flip)
+                        .expect("the correction solves");
+                assert_eq!(
+                    fallbacks, 0,
+                    "{} {}: no fallback vertices on the real set",
+                    part.path, mesh.name
+                );
+                let mut corrected = skin.clone();
+                corrected.raw_normals = virtuals;
+                // Bind: normals reproduce the static conversion's;
+                // positions are the uncorrected path's, exactly.
+                let (cp, cn, _) = pose_attributes(&corrected, &bind_mats, &mesh.transform, flip);
+                let (rp, _, _) = pose_attributes(skin, &bind_mats, &mesh.transform, flip);
+                assert_eq!(cp, rp, "{} {}: positions untouched", part.path, mesh.name);
+                let max_bind = cn
+                    .iter()
+                    .zip(statics.iter())
+                    .map(|(a, b)| angle_deg3(*a, *b))
+                    .fold(0.0f32, f32::max);
+                worst_bind = worst_bind.max(max_bind);
+                println!(
+                    "SMINUS bind {} {}: max normal angle vs static {max_bind:.5} deg",
+                    part.path, mesh.name
+                );
+                // Travel: corrected posed normals vs the bind
+                // normals the old writer held static.
+                for (label, worlds) in [("t=0", worlds_at(0.0)), ("mid", worlds_at(t_mid))] {
+                    let mats = pose_bone_matrices(
+                        &corrected,
+                        &worlds,
+                        &data.bone_index,
+                        Some(alignment),
+                    )
+                    .expect("palette resolves in the skeleton");
+                    let (_, pn, _) = pose_attributes(&corrected, &mats, &mesh.transform, flip);
+                    let (mut mx, mut sum) = (0.0f32, 0.0f64);
+                    for (a, b) in pn.iter().zip(statics.iter()) {
+                        let ang = angle_deg3(*a, *b);
+                        mx = mx.max(ang);
+                        sum += ang as f64;
+                    }
+                    worst_travel = worst_travel.max(mx);
+                    println!(
+                        "SMINUS travel {label} {} {}: vs bind max {mx:.3} deg \
+                         mean {:.3}",
+                        part.path,
+                        mesh.name,
+                        sum / pn.len().max(1) as f64
+                    );
+                }
+            }
+        }
+        assert_eq!(sminus, 6, "the §180 S− set (6 of Orgnar's 15 shapes)");
+        // Measured at the §183 landing: worst 0.02798 deg — the
+        // normal byte-packing quantum itself (0.028 deg, §181).
+        // The bound sits ~1.8× above it; the construction is
+        // exact up to the precision the data carries.
+        assert!(
+            worst_bind < 0.05,
+            "bind normals reproduce the static conversion's: {worst_bind} deg"
+        );
+        assert!(
+            worst_travel > 40.0,
+            "the correction travels in the audit's regime (hands ~55 deg): {worst_travel}"
+        );
     }
 
     /// §180 Task 1c — corpus characterization (IGNORED: a full
