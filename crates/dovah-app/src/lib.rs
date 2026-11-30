@@ -97,6 +97,7 @@ pub mod doors;
 /// (Order 2, GPT review): private, `main()` calls the collector.
 mod exit_info;
 mod facetint;
+mod game_clock;
 mod interact;
 mod inventory;
 mod item_model;
