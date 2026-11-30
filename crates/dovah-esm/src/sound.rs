@@ -12,10 +12,25 @@
 //!   it ends in `\` — "pick a variant from this folder"
 //!   (e.g. `UIMenuPrevNext → fx\ui\focus\`). `SDSC` links
 //!   the SOUN to its SNDR descriptor.
-//! * SNDR: `ANAM` (repeatable) = the SOUN form IDs it
-//!   plays; `GNAM` = its SNCT category; `ONAM` = its SOPM
-//!   output model (the spatial layer — parsed here,
-//!   consumed by a later slice).
+//! * SNDR: `ANAM` (repeatable) = the file paths the
+//!   descriptor itself plays — path strings, NOT form
+//!   IDs (4,951 ANAM fields across 2,453 SNDRs, every
+//!   one a string; measured by
+//!   `examples/sndr_chain_probe.rs` during app
+//!   verification, after the first app-test run showed
+//!   every SNDR resolving to no file under the form-ID
+//!   reading — that reading, and the "4,951 links"
+//!   phrasing in this module's first draft, were wrong:
+//!   4,951 is the ANAM *field* count). Authored shapes:
+//!   relative to `Data\Sound\` (`fx\ui\focus\...`), or
+//!   carrying the prefix (`Data\Sound\FX\UI\...`, one
+//!   with a leading `\`); normalized here to the FNAM
+//!   convention. No ANAM is folder-shaped (0 of 4,951
+//!   end in `\`). `GNAM` = its SNCT category; `ONAM` =
+//!   its SOPM output model (the spatial layer — parsed
+//!   here, consumed by a later slice). `CNAM` is a
+//!   constant (0x1eef540a in all 2,453) naming no record
+//!   — not a link; not parsed.
 //! * SNCT: `PNAM` = parent category, `VNAM` = the
 //!   category's volume multiplier (f32).
 //!
@@ -62,15 +77,17 @@ pub fn parse_soun(record: &Record) -> Option<SounDef> {
 }
 
 /// A parsed SNDR record: a sound descriptor — a named,
-/// categorized playlist of SOUNs.
+/// categorized playlist of file paths it plays directly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SndrDef {
     pub form_id: u32,
     pub edid: Option<String>,
-    /// `ANAM` fields, in file order: the SOUN form IDs this
-    /// descriptor plays (4,951 links across 2,453 SNDRs in
-    /// Skyrim.esm).
-    pub sounds: Vec<u32>,
+    /// `ANAM` fields, in file order: the file paths this
+    /// descriptor plays, normalized to the FNAM
+    /// convention (relative to `Data\Sound\`, backslashes,
+    /// authored case). Duplicates are kept — the list is
+    /// the variant pool the game picks from.
+    pub files: Vec<String>,
     /// `GNAM`: the SNCT category form ID (2,451 of 2,453).
     pub category: Option<u32>,
     /// `ONAM`: the SOPM output-model form ID (all 2,453) —
@@ -86,13 +103,30 @@ pub fn parse_sndr(record: &Record) -> Option<SndrDef> {
     Some(SndrDef {
         form_id: record.form_id,
         edid: record.edid(),
-        sounds: record
+        files: record
             .fields(b"ANAM")
-            .filter_map(|f| u32_4(&f.data))
+            .map(|f| normalize_sound_path(&f.as_str()))
             .collect(),
         category: record.field(b"GNAM").and_then(|f| u32_4(&f.data)),
         output_model: record.field(b"ONAM").and_then(|f| u32_4(&f.data)),
     })
+}
+
+/// Normalize an SNDR `ANAM` path to the SOUN `FNAM`
+/// convention (relative to `Data\Sound\`). Measured
+/// authored shapes: already relative
+/// (`fx\ui\focus\ui_general_focus_01.wav`), `Data\`-
+/// prefixed (`Data\Sound\FX\UI\UI_StartNewGame.wav`),
+/// and leading-backslash prefixed
+/// (`\Data\Sound\FX\XXX_Placeholder_Silence.wav`).
+fn normalize_sound_path(raw: &str) -> String {
+    let s = raw.trim_start_matches('\\');
+    for prefix in ["Data\\Sound\\", "Data\\"] {
+        if s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return s[prefix.len()..].trim_start_matches('\\').to_string();
+        }
+    }
+    s.to_string()
 }
 
 /// A parsed SNCT record: one node of the mixer's category
@@ -120,20 +154,22 @@ pub fn parse_snct(record: &Record) -> Option<SnctDef> {
     })
 }
 
-/// One file a resolved sound can play: a SOUN's FNAM, with
-/// the folder flag kept explicit (the app expands folders
-/// against the archive index — the ESM does not know what
-/// files exist).
+/// One file a resolved sound can play: a SOUN's FNAM or
+/// an SNDR's ANAM, with the folder flag kept explicit
+/// (the app expands folders against the archive index —
+/// the ESM does not know what files exist).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundFileRef {
-    /// The SOUN that carries this FNAM.
-    pub soun_form_id: u32,
-    pub soun_edid: Option<String>,
-    /// The FNAM exactly as authored (backslashes, authored
+    /// The record that carries this path: the SOUN (for an
+    /// FNAM) or the SNDR (for an ANAM).
+    pub owner_form_id: u32,
+    pub owner_edid: Option<String>,
+    /// The path in FNAM convention (backslashes, authored
     /// case, relative to `Data\Sound\`).
     pub fnam: String,
-    /// True when the FNAM names a folder of variants
-    /// (trailing `\`).
+    /// True when the path names a folder of variants
+    /// (trailing `\`; SOUN FNAMs only — no SNDR ANAM is
+    /// folder-shaped in Skyrim.esm).
     pub folder: bool,
 }
 
@@ -164,8 +200,8 @@ pub struct ResolvedSound {
     /// (SNDR's own GNAM, or a SOUN's SDSC → SNDR → GNAM).
     pub category: Option<CategoryInfo>,
     /// Every file this sound can play, in chain order.
-    /// Empty when the chain reaches no FNAM (a SOUN without
-    /// one, or an SNDR whose SOUNs have none).
+    /// Empty when the chain reaches no path (a SOUN without
+    /// an FNAM, or an SNDR with no ANAM).
     pub files: Vec<SoundFileRef>,
 }
 
@@ -250,17 +286,16 @@ impl SoundIndex {
                     files: soun
                         .file
                         .as_ref()
-                        .map(|fnam| vec![file_ref(soun, fnam)])
+                        .map(|fnam| vec![file_ref(soun.form_id, &soun.edid, fnam)])
                         .unwrap_or_default(),
                 })
             }
             _ => {
                 let sndr = self.sndrs.get(form_id)?;
                 let files = sndr
-                    .sounds
+                    .files
                     .iter()
-                    .filter_map(|id| self.souns.get(id))
-                    .filter_map(|soun| soun.file.as_ref().map(|fnam| file_ref(soun, fnam)))
+                    .map(|fnam| file_ref(sndr.form_id, &sndr.edid, fnam))
                     .collect();
                 Some(ResolvedSound {
                     requested: name.to_string(),
@@ -284,10 +319,10 @@ impl SoundIndex {
     }
 }
 
-fn file_ref(soun: &SounDef, fnam: &str) -> SoundFileRef {
+fn file_ref(owner_form_id: u32, owner_edid: &Option<String>, fnam: &str) -> SoundFileRef {
     SoundFileRef {
-        soun_form_id: soun.form_id,
-        soun_edid: soun.edid.clone(),
+        owner_form_id,
+        owner_edid: owner_edid.clone(),
         fnam: fnam.to_string(),
         folder: fnam.ends_with('\\'),
     }
@@ -361,30 +396,56 @@ mod tests {
 
     #[test]
     fn parse_sndr_collects_every_anam_in_order() {
+        // ANAMs are path strings the descriptor plays
+        // directly (measured — see the module doc); the
+        // second one pins the Data\Sound\ prefix shape.
         let rec = record(
             b"SNDR",
             0x0002_0002,
             vec![
                 field(b"EDID", b"UIMenuFocus\0"),
                 field(b"GNAM", &0x0003_0003u32.to_le_bytes()),
-                field(b"ANAM", &0x0001_0001u32.to_le_bytes()),
-                field(b"ANAM", &0x0001_0002u32.to_le_bytes()),
+                field(b"ANAM", b"fx\\ui\\focus\\ui_general_focus_01.wav\0"),
+                field(b"ANAM", b"Data\\Sound\\FX\\UI\\UI_Quest_Active.wav\0"),
                 field(b"ONAM", &0x0004_0004u32.to_le_bytes()),
             ],
         );
         let def = parse_sndr(&rec).expect("an SNDR parses");
-        assert_eq!(def.sounds, vec![0x0001_0001, 0x0001_0002]);
+        assert_eq!(
+            def.files,
+            vec![
+                "fx\\ui\\focus\\ui_general_focus_01.wav".to_string(),
+                "FX\\UI\\UI_Quest_Active.wav".to_string(),
+            ]
+        );
         assert_eq!(def.category, Some(0x0003_0003));
         assert_eq!(def.output_model, Some(0x0004_0004));
         assert_eq!(parse_sndr(&record(b"SOUN", 1, vec![])), None);
     }
 
     #[test]
+    fn anam_normalization_shapes() {
+        // The three authored shapes measured in Skyrim.esm.
+        assert_eq!(
+            normalize_sound_path("fx\\ui\\focus\\ui_general_focus_01.wav"),
+            "fx\\ui\\focus\\ui_general_focus_01.wav"
+        );
+        assert_eq!(
+            normalize_sound_path("Data\\Sound\\FX\\UI\\UI_StartNewGame.wav"),
+            "FX\\UI\\UI_StartNewGame.wav"
+        );
+        assert_eq!(
+            normalize_sound_path("\\Data\\Sound\\FX\\XXX_Placeholder_Silence.wav"),
+            "FX\\XXX_Placeholder_Silence.wav"
+        );
+    }
+
+    #[test]
     fn resolve_walks_soun_direct_and_sndr_chain() {
         // SNCT AudioCategoryUI (volume 0.8), SNDR UIMenuFocus
-        // → two SOUNs (one file, one folder), SOUN UIMenuOK
-        // whose SDSC points back at a descriptor in the same
-        // category.
+        // carrying its own two ANAM file paths, SOUN
+        // UIMenuOK whose SDSC points back at the descriptor
+        // for its category.
         let snct = record(
             b"SNCT",
             0x0003_0003,
@@ -393,30 +454,14 @@ mod tests {
                 field(b"VNAM", &0.8f32.to_le_bytes()),
             ],
         );
-        let focus_tick = record(
-            b"SOUN",
-            0x0001_0001,
-            vec![
-                field(b"EDID", b"UIMenuFocusA\0"),
-                field(b"FNAM", b"fx\\ui\\ui_menu_focus.wav\0"),
-            ],
-        );
-        let prev_next = record(
-            b"SOUN",
-            0x0001_0002,
-            vec![
-                field(b"EDID", b"UIMenuPrevNextSet\0"),
-                field(b"FNAM", b"fx\\ui\\focus\\\0"),
-            ],
-        );
         let focus = record(
             b"SNDR",
             0x0002_0002,
             vec![
                 field(b"EDID", b"UIMenuFocus\0"),
                 field(b"GNAM", &0x0003_0003u32.to_le_bytes()),
-                field(b"ANAM", &0x0001_0001u32.to_le_bytes()),
-                field(b"ANAM", &0x0001_0002u32.to_le_bytes()),
+                field(b"ANAM", b"fx\\ui\\ui_menu_focus.wav\0"),
+                field(b"ANAM", b"Data\\Sound\\FX\\UI\\ui_menu_focus_b.wav\0"),
             ],
         );
         let ok = record(
@@ -428,18 +473,19 @@ mod tests {
                 field(b"SDSC", &0x0002_0002u32.to_le_bytes()),
             ],
         );
-        let index = SoundIndex::build(&plugin(vec![snct, focus_tick, prev_next, focus, ok]));
-        assert_eq!(index.counts(), (3, 1, 1));
+        let index = SoundIndex::build(&plugin(vec![snct, focus, ok]));
+        assert_eq!(index.counts(), (1, 1, 1));
 
-        // SNDR chain: both SOUNs' files, folder flagged,
-        // category + volume reached via GNAM.
+        // SNDR: its own ANAM files (prefix-normalized),
+        // owned by the descriptor; category + volume via
+        // GNAM.
         let resolved = index.resolve("UIMenuFocus").expect("SNDR resolves");
         assert_eq!(resolved.record_kind, "SNDR");
         assert_eq!(resolved.files.len(), 2);
         assert_eq!(resolved.files[0].fnam, "fx\\ui\\ui_menu_focus.wav");
         assert!(!resolved.files[0].folder);
-        assert_eq!(resolved.files[1].fnam, "fx\\ui\\focus\\");
-        assert!(resolved.files[1].folder);
+        assert_eq!(resolved.files[0].owner_form_id, 0x0002_0002);
+        assert_eq!(resolved.files[1].fnam, "FX\\UI\\ui_menu_focus_b.wav");
         let cat = resolved.category.expect("category reached");
         assert_eq!(cat.edid.as_deref(), Some("AudioCategoryUI"));
         assert_eq!(cat.volume, Some(0.8));

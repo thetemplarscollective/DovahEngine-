@@ -17,8 +17,9 @@
 //! ```
 //!
 //! It resolves the name through the ESM record chain
-//! (EDID → SOUN/SNDR → ANAM → SOUN → FNAM → WAV in
-//! `Skyrim - Sounds.bsa`, see `dovah_esm::sound`), logs the
+//! (EDID → SOUN → FNAM, or EDID → SNDR → its own ANAM
+//! file paths → WAV in `Skyrim - Sounds.bsa`, see
+//! `dovah_esm::sound`), logs the
 //! full resolution, and plays the original WAV through
 //! rodio at the SNCT category's authored volume. UI sounds
 //! are non-positional (`AudioCategoryUI`).
@@ -290,19 +291,15 @@ pub fn play_ui_sound(
 }
 
 /// The resolution chain as one log line: the named record,
-/// then each SOUN it reaches with its FNAM.
+/// then each file path it carries (a SOUN's FNAM, or an
+/// SNDR's ANAMs — the owning record is the head segment).
 fn chain_string(resolved: &ResolvedSound) -> String {
     let mut out = format!(
         "{} {} (0x{:08x})",
         resolved.record_kind, resolved.record_edid, resolved.record_form_id
     );
     for file in &resolved.files {
-        out.push_str(&format!(
-            " -> SOUN {} (0x{:08x}) FNAM {}",
-            file.soun_edid.as_deref().unwrap_or("?"),
-            file.soun_form_id,
-            file.fnam
-        ));
+        out.push_str(&format!(" -> {}", file.fnam));
     }
     out
 }
