@@ -367,7 +367,7 @@ struct TransitionInFlight;
 
 /// Marker for the loading-screen UI root (despawned on arrival).
 #[derive(Component)]
-struct LoadingScreen;
+pub(crate) struct LoadingScreen;
 
 /// Marker for the loading-screen title text (replaced on error).
 #[derive(Component)]

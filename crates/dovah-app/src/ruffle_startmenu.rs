@@ -104,7 +104,7 @@ use bevy::input::mouse::MouseButton;
 use bevy::input::touch::Touches;
 use bevy::input::ButtonInput;
 use bevy::picking::Pickable;
-use bevy::prelude::{in_state, OnEnter};
+use bevy::prelude::{in_state, OnEnter, OnExit};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
@@ -334,7 +334,11 @@ impl Plugin for RuffleStartMenuPlugin {
             .insert_resource(frame_mailbox.clone())
             .insert_resource(calls_mailbox.clone())
             .insert_resource(input_mailbox.clone())
-            .add_systems(OnEnter(AppState::MainMenu), refresh_startmenu_saves)
+            .add_systems(
+                OnEnter(AppState::MainMenu),
+                (refresh_startmenu_saves, hide_loading_screen),
+            )
+            .add_systems(OnExit(AppState::MainMenu), show_loading_screen)
             .add_systems(
                 Update,
                 drive_startmenu_state.run_if(in_state(AppState::MainMenu)),
@@ -962,6 +966,30 @@ pub fn boot_to_main_menu(
     }
     next_state.set(AppState::MainMenu);
     crate::startup_log::log("ruffle start menu: boot → MainMenu");
+}
+
+/// The loading screen spawns unconditionally at Startup and
+/// normally lives until OnEnter(InGame) despawns it; in the
+/// menu boot it would cover the menu for the whole wait (the
+/// first desktop demonstration showed exactly that composite:
+/// the SWF's corner art visible around the loading panel).
+/// Entering the menu hides it; leaving the menu — the
+/// handover into Loading — restores it, and it still
+/// despawns on arrival as before.
+fn hide_loading_screen(
+    mut roots: Query<&mut Visibility, With<crate::LoadingScreen>>,
+) {
+    for mut visibility in &mut roots {
+        *visibility = Visibility::Hidden;
+    }
+}
+
+fn show_loading_screen(
+    mut roots: Query<&mut Visibility, With<crate::LoadingScreen>>,
+) {
+    for mut visibility in &mut roots {
+        *visibility = Visibility::Inherited;
+    }
 }
 
 #[cfg(test)]
