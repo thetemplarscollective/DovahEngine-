@@ -634,6 +634,29 @@ pub struct PlacedObject {
     /// and brow parts plus their HNAM extras. Empty unless the
     /// head was C12-assembled.
     pub actor_hair_parts: Vec<String>,
+    /// For actors whose head was C12-assembled: the donor's
+    /// resolved FaceGen tint stack, which the scene bakes
+    /// into the head base's diffuse at spawn (G5, §141 §2.2
+    /// step 3; see `facetint.rs`). `None` for with-file
+    /// actors (their shipped facetint rides their FaceGen
+    /// NIF) and for non-actors.
+    pub actor_tint_layers: Option<Vec<crate::npc::ResolvedTintLayer>>,
+    /// The donor the tint stack was authored on (the bake's
+    /// cache identity), set exactly when `actor_tint_layers`
+    /// is.
+    pub actor_tint_donor: Option<u32>,
+    /// For actors whose head was C12-assembled: the donor's
+    /// skin colour in linear light (its QNAM through the
+    /// sRGB EOTF), which the scene multiplies over the
+    /// diffuse of every part in `actor_skin_parts` — the
+    /// body-side delivery of the same skin tone the facetint
+    /// carries for the head (G5). `None` likewise.
+    pub actor_skin_color: Option<[f32; 3]>,
+    /// For actors: the subset of `actor_models` taking
+    /// `actor_skin_color` — the naked body parts (torso /
+    /// hands / feet). Empty unless the head was
+    /// C12-assembled.
+    pub actor_skin_parts: Vec<String>,
     /// Teleport target, when the ref is a door with XTEL.
     pub xtel: Option<XtelTarget>,
     /// External-emittance source from the ref's XEMI (a REGN or
@@ -1265,37 +1288,79 @@ fn append_objects(
         // people in animal suits. The classification below is
         // donor-aware (G3, §141) so it always agrees with this
         // resolution.
-        let (actor_models, actor_head_parts, actor_head_textures, actor_hair_color, actor_hair_parts) =
-            if is_actor {
-                match resolve_npc(plugin, npc_index, base_id) {
-                    Some(models) => {
-                        if let Some(donor) = models.head_donor {
-                            crate::startup_log::log(&format!(
-                                "facegen: {} no file, assembled head ({} parts, donor {:#010x})",
-                                base.edid().unwrap_or_default(),
-                                models.head_parts.len(),
-                                donor
-                            ));
-                        }
-                        // G4 (§141): the assembled head's donor
-                        // appearance rides along for the scene —
-                        // the FTST set for the base, the hair
-                        // colour for the hair parts. All three
-                        // are empty/None for with-file actors by
-                        // construction in `resolve_npc`.
-                        (
-                            models.parts,
-                            models.head_parts,
-                            models.head_texture_set,
-                            models.hair_color,
-                            models.hair_parts,
-                        )
+        let (
+            actor_models,
+            actor_head_parts,
+            actor_head_textures,
+            actor_hair_color,
+            actor_hair_parts,
+            actor_tint_layers,
+            actor_tint_donor,
+            actor_skin_color,
+            actor_skin_parts,
+        ) = if is_actor {
+            match resolve_npc(plugin, npc_index, base_id) {
+                Some(models) => {
+                    if let Some(donor) = models.head_donor {
+                        crate::startup_log::log(&format!(
+                            "facegen: {} no file, assembled head ({} parts, donor {:#010x})",
+                            base.edid().unwrap_or_default(),
+                            models.head_parts.len(),
+                            donor
+                        ));
                     }
-                    None => (Vec::new(), Vec::new(), None, None, Vec::new()),
+                    // G4 (§141): the assembled head's donor
+                    // appearance rides along for the scene —
+                    // the FTST set for the base, the hair
+                    // colour for the hair parts. All three
+                    // are empty/None for with-file actors by
+                    // construction in `resolve_npc`.
+                    // G5: the tint stack + skin colour ride
+                    // the same way; the bake's donor identity
+                    // is the head donor, set exactly when the
+                    // stack resolved.
+                    let tint_donor = if models.tint_layers.is_some() {
+                        models.head_donor
+                    } else {
+                        None
+                    };
+                    (
+                        models.parts,
+                        models.head_parts,
+                        models.head_texture_set,
+                        models.hair_color,
+                        models.hair_parts,
+                        models.tint_layers,
+                        tint_donor,
+                        models.skin_color,
+                        models.skin_parts,
+                    )
                 }
-            } else {
-                (Vec::new(), Vec::new(), None, None, Vec::new())
-            };
+                None => (
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    None,
+                    Vec::new(),
+                    None,
+                    None,
+                    None,
+                    Vec::new(),
+                ),
+            }
+        } else {
+            (
+                Vec::new(),
+                Vec::new(),
+                None,
+                None,
+                Vec::new(),
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+        };
         // G3 (§141): donor-aware classification — the own-race
         // primitive misclassified the Sons guards (FoxRace on
         // their own records) while `resolve_npc` spawned them as
@@ -1321,6 +1386,10 @@ fn append_objects(
             actor_head_textures,
             actor_hair_color,
             actor_hair_parts,
+            actor_tint_layers,
+            actor_tint_donor,
+            actor_skin_color,
+            actor_skin_parts,
             xtel,
             xemi,
             emittance,
@@ -1969,6 +2038,22 @@ mod tests {
             for h in &obj.actor_hair_parts {
                 assert!(obj.actor_head_parts.contains(h), "guard {base:#010x} hair part {h}");
             }
+            // G5: the tint stack, its donor identity, and the
+            // skin colour ride the same load path (values:
+            // npc.rs's G5 test table).
+            let (want_layers, want_donor, want_skin) = match base {
+                0x0002_74ab => (9usize, 0x000a_a913u32, [183u8, 156, 145]),
+                _ => (8usize, 0x000a_a8fcu32, [130u8, 109, 91]),
+            };
+            let layers = obj
+                .actor_tint_layers
+                .as_ref()
+                .unwrap_or_else(|| panic!("guard {base:#010x}: no tint stack on the object"));
+            assert_eq!(layers.len(), want_layers, "guard {base:#010x} tint layers");
+            assert_eq!(layers[0].color, want_skin, "guard {base:#010x} skin layer colour");
+            assert_eq!(obj.actor_tint_donor, Some(want_donor), "guard {base:#010x} tint donor");
+            assert!(obj.actor_skin_color.is_some(), "guard {base:#010x} skin colour");
+            assert_eq!(obj.actor_skin_parts.len(), 3, "guard {base:#010x} skin parts");
         }
         // The Sons trio is enable-gated off in the initial
         // state (see the doc comment): none of them is in the

@@ -721,11 +721,18 @@ fn drop_merged_handles(
 /// cached sub-meshes (which carry material handles) must not
 /// share an entry either. Plain spawns key `None`/`None`, as
 /// before G4.
+///
+/// G5: the facetint bake's donor identity joins the key —
+/// two donors can share the head-base NIF AND its FTST set
+/// (all five Riverwood guards do) while baking different
+/// tint stacks into its diffuse, so the donor is the only
+/// element that separates their entries.
 type NifCacheKey = (
     String,
     Option<(u32, u32, u32)>,
     Option<u32>,
     Option<(u32, u32, u32)>,
+    Option<u32>,
 );
 
 fn nif_cache_key(
@@ -740,13 +747,14 @@ fn nif_cache_key(
         appearance
             .tint
             .map(|t| (t[0].to_bits(), t[1].to_bits(), t[2].to_bits())),
+        appearance.tint_bake.as_ref().map(|(donor, _)| *donor),
     )
 }
 
 /// G4 (§141): one actor part's donor-appearance overrides —
-/// the two halves of the donor's appearance the C12 assembly
+/// the halves of the donor's appearance the C12 assembly
 /// resolved (npc.rs) and the loader carried (cell.rs). Only
-/// donor-assembled (file-less) heads ever carry either field;
+/// donor-assembled (file-less) actors ever carry any field;
 /// every other spawn takes `PartAppearance::default()`.
 #[derive(Clone, Default)]
 struct PartAppearance {
@@ -754,10 +762,18 @@ struct PartAppearance {
     /// this TXST instead of the NIF's own texture set
     /// (see [`substituted_textures`]).
     tex_override: Option<crate::npc::HeadTextureSet>,
-    /// HCLF: the donor's hair colour (linear) as a multiply
-    /// on this part's material base colour — hair, facial
-    /// hair, and brow parts only.
+    /// HCLF / QNAM: a colour (linear) multiplied on this
+    /// part's material base colour — the donor's hair colour
+    /// for hair, facial-hair, and brow parts (G4); the
+    /// donor's skin colour for the naked body parts (G5).
+    /// The two part sets are disjoint, so one field carries
+    /// both.
     tint: Option<[f32; 3]>,
+    /// G5: the facetint bake request for the head base part —
+    /// the donor identity and its resolved tint stack, from
+    /// which the part's diffuse is baked (see `facetint.rs`
+    /// and [`bake_diffuse_map`]). Head base only.
+    tint_bake: Option<(u32, Vec<crate::npc::ResolvedTintLayer>)>,
 }
 
 /// G4 (§141): the texture triple a sub-mesh renders with,
@@ -791,17 +807,31 @@ fn substituted_textures(
     )
 }
 
-/// G4 (§141): the appearance overrides for one part of one
-/// actor placement. The texture set applies to the head base
-/// part only — by construction `actor_head_parts[0]`
-/// (npc.rs's `assemble_head` seeds the parts with the base
-/// and appends features after it; a with-file head's single
-/// part is the FaceGen file, and it carries no set). The
-/// hair tint applies to the parts npc.rs classified as
-/// hair-coloured (hair / facial hair / brows + their extras).
+/// G4+G5 (§141): the appearance overrides for one part of
+/// one actor placement. The texture set and the facetint
+/// bake apply to the head base part only — by construction
+/// `actor_head_parts[0]` (npc.rs's `assemble_head` seeds the
+/// parts with the base and appends features after it; a
+/// with-file head's single part is the FaceGen file, and it
+/// carries no set). The hair tint applies to the parts
+/// npc.rs classified as hair-coloured (hair / facial hair /
+/// brows + their extras); the skin tint to the naked body
+/// parts. The part sets are disjoint, so the checks cannot
+/// both fire.
 fn actor_part_appearance(object: &PlacedObject, model_path: &str) -> PartAppearance {
-    let tex_override = if object.actor_head_parts.first().is_some_and(|h| h == model_path) {
+    let is_head_base = object
+        .actor_head_parts
+        .first()
+        .is_some_and(|h| h == model_path);
+    let tex_override = if is_head_base {
         object.actor_head_textures.clone()
+    } else {
+        None
+    };
+    let tint_bake = if is_head_base {
+        object
+            .actor_tint_donor
+            .and_then(|donor| object.actor_tint_layers.clone().map(|layers| (donor, layers)))
     } else {
         None
     };
@@ -809,10 +839,54 @@ fn actor_part_appearance(object: &PlacedObject, model_path: &str) -> PartAppeara
         && object.actor_hair_parts.iter().any(|h| h == model_path)
     {
         object.actor_hair_color
+    } else if object.actor_skin_color.is_some()
+        && object.actor_skin_parts.iter().any(|h| h == model_path)
+    {
+        object.actor_skin_color
     } else {
         None
     };
-    PartAppearance { tex_override, tint }
+    PartAppearance {
+        tex_override,
+        tint,
+        tint_bake,
+    }
+}
+
+/// G5: the diffuse substitutions a facetint bake makes for
+/// one part: each FTST-substituted diffuse path mapped to
+/// its baked synthetic path (see `facetint.rs`). Computed
+/// once per part pre-flight / spawn, before the material
+/// loops — the bake reads game data, and the loops must not
+/// interleave it with their own borrows. Empty when the
+/// part carries no bake request (the common case) or when
+/// a bake cannot run (the un-tinted diffuse stays the
+/// fallback, today's behaviour).
+fn bake_diffuse_map(
+    assets: &mut AssetProvider,
+    appearance: &PartAppearance,
+    sub_meshes: &[dovah_nif::Mesh],
+) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Some((donor, layers)) = &appearance.tint_bake else {
+        return map;
+    };
+    for sub in sub_meshes {
+        let (diffuse, _, _) = substituted_textures(&sub.textures, appearance.tex_override.as_ref());
+        if let Some(diffuse) = diffuse {
+            if let Some(baked) =
+                crate::facetint::ensure_tinted_diffuse(assets, *donor, layers, &diffuse)
+            {
+                map.insert(diffuse, baked);
+            }
+        }
+    }
+    map
+}
+
+/// G5: apply a [`bake_diffuse_map`] to one diffuse path.
+fn baked_diffuse(map: &HashMap<String, String>, diffuse: Option<String>) -> Option<String> {
+    diffuse.map(|d| map.get(&d).cloned().unwrap_or(d))
 }
 
 /// §135 defect 4: a shape's authored emissive (linear) scaled
@@ -2735,6 +2809,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let t_enumerate = Instant::now();
         let sub_meshes = nif.meshes();
         self.progress.enumerate_ms += t_enumerate.elapsed().as_secs_f64() * 1000.0;
+        // G5: a facetint bake (head base of a donor-assembled
+        // actor) replaces the part's diffuse with its baked
+        // synthetic path — computed once here so both loops
+        // below, and the spawn that follows, agree on it.
+        let bake_map = bake_diffuse_map(&mut self.assets, appearance, &sub_meshes);
         let mut all_ready = true;
         for sub in &sub_meshes {
             // Drawable = non-empty vertices + indices: a
@@ -2748,8 +2827,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             // the spawn loop — the pre-flight must build the
             // SAME materials the spawn will look up, or the
             // spawn's lookup misses and falls back to sync.
+            // G5: the facetint bake rides the same agreement.
             let (diffuse, normal, glow) =
                 substituted_textures(&sub.textures, appearance.tex_override.as_ref());
+            let diffuse = baked_diffuse(&bake_map, diffuse);
             let t_material = Instant::now();
             let ready = self
                 .try_material(
@@ -2794,9 +2875,10 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             // G4: the retry scan reads the SUBSTITUTED diffuse
             // (the key try_material submitted under), not the
             // NIF's own — same agreement rule as the E1 note
-            // below.
+            // below. G5: baked, when a bake applies.
             let (sub_diffuse, sub_normal, _) =
                 substituted_textures(&sub.textures, appearance.tex_override.as_ref());
+            let sub_diffuse = baked_diffuse(&bake_map, sub_diffuse);
             if let Some(d) = &sub_diffuse {
                 // E1: the retry key must match try_material's
                 // exactly — same gate, same constructor — or
@@ -3090,6 +3172,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                     None => nif.meshes(),
                 };
                 self.progress.enumerate_ms += t_enumerate.elapsed().as_secs_f64() * 1000.0;
+                // G5: the facetint bake map for this part —
+                // the same computation the pre-flight ran, so
+                // the materials looked up below are the ones
+                // it built (the bake itself is registry-cached
+                // by then; this is a lookup, not a re-bake).
+                let bake_map = bake_diffuse_map(&mut self.assets, appearance, &sub_meshes);
                 for sub in sub_meshes {
                     // M15: a sub-mesh under a hinge node
                     // swings; the hinge pivot is the parent
@@ -3193,10 +3281,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         // correct (just slow).
                         // G4: the FTST-substituted triple, exactly
                         // as the pre-flight computed it.
+                        // G5: with the facetint bake applied.
                         let (diffuse, normal, glow) = substituted_textures(
                             &sub.textures,
                             appearance.tex_override.as_ref(),
                         );
+                        let diffuse = baked_diffuse(&bake_map, diffuse);
                         let material = match self.try_material(
                             &diffuse,
                             &sub.textures.gradient,
@@ -6413,18 +6503,18 @@ mod tests {
         // entries stay (live entities hold those handles).
         let mut cache: HashMap<NifCacheKey, Vec<CachedSubmesh>> = HashMap::new();
         cache.insert(
-            ("a.nif".to_string(), None, None, None),
+            ("a.nif".to_string(), None, None, None, None),
             vec![cached_submesh(true), cached_submesh(false)],
         );
         cache.insert(
-            ("b.nif".to_string(), None, None, None),
+            ("b.nif".to_string(), None, None, None, None),
             vec![cached_submesh(true)],
         );
         drop_merged_handles(&mut cache, &HashSet::new());
-        assert_eq!(cache[&("a.nif".to_string(), None, None, None)].len(), 1);
-        assert!(!cache[&("a.nif".to_string(), None, None, None)][0].mergeable);
+        assert_eq!(cache[&("a.nif".to_string(), None, None, None, None)].len(), 1);
+        assert!(!cache[&("a.nif".to_string(), None, None, None, None)][0].mergeable);
         assert!(
-            cache[&("b.nif".to_string(), None, None, None)].is_empty(),
+            cache[&("b.nif".to_string(), None, None, None, None)].is_empty(),
             "an all-mergeable vec is emptied, not left behind"
         );
     }
@@ -6893,6 +6983,10 @@ mod tests {
             actor_hair_color: Some([0.020289, 0.019382, 0.016807]),
             actor_hair_parts: vec![hair.to_string()],
             actor_head_parts: vec![base.to_string(), hair.to_string(), eyes.to_string()],
+            actor_tint_layers: None,
+            actor_tint_donor: None,
+            actor_skin_color: None,
+            actor_skin_parts: Vec::new(),
             xtel: None,
             xemi: None,
             emittance: None,
@@ -6900,11 +6994,91 @@ mod tests {
         let a = actor_part_appearance(&obj, base);
         assert_eq!(a.tex_override.as_ref().map(|s| s.form_id), Some(0x0007_325a));
         assert_eq!(a.tint, None, "the head base is not hair-tinted");
+        assert!(a.tint_bake.is_none(), "no tint stack on this fixture");
         let a = actor_part_appearance(&obj, hair);
         assert!(a.tex_override.is_none(), "the set rides the base only");
         assert_eq!(a.tint, Some([0.020289, 0.019382, 0.016807]));
         let a = actor_part_appearance(&obj, eyes);
         assert!(a.tex_override.is_none() && a.tint.is_none());
+    }
+
+    /// G5 (§141): the appearance split's tint half — the
+    /// facetint bake rides the head base part only (with the
+    /// donor identity that keys its cache entries), the skin
+    /// tint rides the naked body parts only, and the bake's
+    /// donor separates two guards' NIF cache keys even when
+    /// they share the head NIF, the FTST set, and every tint.
+    #[test]
+    fn g5_actor_part_appearance_bake_and_skin() {
+        let base = "Actors\\Character\\Character Assets\\FaceParts\\MaleHead.nif";
+        let hair = "Actors\\Character\\Character Assets\\Hair\\MaleHumanOldHair03.nif";
+        let torso = "Actors\\Character\\Character Assets\\MaleBody_1.nif";
+        let armor = "Armor\\Guard\\Cuirass.nif";
+        let layers = vec![crate::npc::ResolvedTintLayer {
+            mask_path: "textures\\actors\\character\\character assets\\tintmasks\\skintone.dds"
+                .to_string(),
+            color: [183, 156, 145],
+            opacity_percent: 100,
+        }];
+        let obj = PlacedObject {
+            ref_form_id: 0x0001_b743,
+            base_form_id: 0x0002_74ab,
+            base_type: "NPC_".to_string(),
+            base_edid: String::new(),
+            model_path: None,
+            position: [0.0; 3],
+            rotation: [0.0; 3],
+            scale: 1.0,
+            bounds: None,
+            light: None,
+            is_actor: true,
+            is_creature: false,
+            actor_models: vec![torso.to_string(), armor.to_string()],
+            actor_head_textures: None,
+            actor_hair_color: Some([0.02, 0.019, 0.017]),
+            actor_hair_parts: vec![hair.to_string()],
+            actor_head_parts: vec![base.to_string(), hair.to_string()],
+            actor_tint_layers: Some(layers.clone()),
+            actor_tint_donor: Some(0x000a_a913),
+            actor_skin_color: Some([0.4735, 0.3325, 0.2830]),
+            actor_skin_parts: vec![torso.to_string()],
+            xtel: None,
+            xemi: None,
+            emittance: None,
+        };
+        // Head base: the bake, no base-colour tint.
+        let a = actor_part_appearance(&obj, base);
+        assert_eq!(a.tint_bake, Some((0x000a_a913, layers.clone())));
+        assert_eq!(a.tint, None, "the head base takes the bake, not a tint");
+        // Hair: hair tint, no bake.
+        let a = actor_part_appearance(&obj, hair);
+        assert!(a.tint_bake.is_none());
+        assert_eq!(a.tint, Some([0.02, 0.019, 0.017]));
+        // Torso: skin tint, no bake.
+        let a = actor_part_appearance(&obj, torso);
+        assert!(a.tint_bake.is_none());
+        assert_eq!(a.tint, Some([0.4735, 0.3325, 0.2830]));
+        // Armor: neither.
+        let a = actor_part_appearance(&obj, armor);
+        assert!(a.tint_bake.is_none() && a.tint.is_none());
+        // The bake donor separates cache keys for two guards
+        // sharing the head NIF (and everything else).
+        let mut other = actor_part_appearance(&obj, base);
+        other.tint_bake = Some((0x000a_a8fc, layers));
+        assert_ne!(
+            nif_cache_key("meshes\\malehead.nif", None, &actor_part_appearance(&obj, base)),
+            nif_cache_key("meshes\\malehead.nif", None, &other),
+        );
+        // The synthetic diffuse path is a pure function of
+        // the tint identity + base diffuse: stable across
+        // calls, donor-sensitive.
+        let d = "textures\\actors\\character\\male\\malehead.dds";
+        let p1 = crate::facetint::tinted_diffuse_path(0x000a_a913, &obj.actor_tint_layers.clone().unwrap(), d);
+        let p2 = crate::facetint::tinted_diffuse_path(0x000a_a913, &obj.actor_tint_layers.clone().unwrap(), d);
+        let p3 = crate::facetint::tinted_diffuse_path(0x000a_a8fc, &obj.actor_tint_layers.clone().unwrap(), d);
+        assert_eq!(p1, p2);
+        assert_ne!(p1, p3);
+        assert!(p1.starts_with("textures\\baked-facetint\\000aa913-"));
     }
 
     /// Water Step 1 (§135): `spawn_water`'s material takes
@@ -7341,6 +7515,10 @@ mod tests {
                 actor_head_textures: None,
                 actor_hair_color: None,
                 actor_hair_parts: Vec::new(),
+                actor_tint_layers: None,
+                actor_tint_donor: None,
+                actor_skin_color: None,
+                actor_skin_parts: Vec::new(),
                 xtel: None,
                 xemi: None,
                 emittance: None,
