@@ -15602,3 +15602,89 @@ branch stays isolated behind
 `DOVAH_GPU_SKINNING=1`; NO merge. Handoff record
 `3a6c0f2`. Next in the §208 dispatch order:
 Church's facetint rebuilds.
+
+## §210 — Facetint dedicated cache entry type INDEPENDENTLY VERIFIED: all five §201 items PASS at both states; Jarvis's final integration review concurs; one bounded exception (texture-version coupling's live trip UNPROVEN, by inspection only) (2026-11-30)
+
+Church's verification completed and is committed on
+main as `e3ac667`
+(`docs/riverwood-facetint-cache-verification-church.md`).
+Jarvis's integration review (§201) re-checked the
+load-bearing claims against the artifacts: both
+build logs (`head-build.log`, `base-build.log`)
+contain zero error lines; main's diskcache.rs
+carries `ENTRY_TYPE_FACETINT: u8 = 0x03` and
+`FACETINT_CACHE_FORMAT_VERSION: u32 = 1`; the
+battery run trees (baseline / head / migrate)
+exist on disk; the doc's verdict section reads as
+reported.
+
+BUILDS. HEAD (1ffa2f6 state) compiled 0 errors —
+the §207 mystery is closed: HEAD's extra ~8
+E0599/E0609 errors were cascade from Church's own
+E0753 doc-comment parse failure, and with
+common.rs parsing they do not exist. No
+engine-side API problem ever existed. Baseline
+(1adfae7) compiled 0 errors after a forced rebuild
+(see the integrity note).
+
+BATTERY. HEAD phase fails=0 (69 probe CHECKs, 9
+driver checks); baseline fails=0 (67 + 9);
+migration battery fails=0 (7 + 1) — a
+baseline-written bake entry hits under HEAD, and a
+cross-version Bake-typed facetint leftover
+type-mismatch-misses, deletes, and self-heals
+under the same key (key hash identical at both
+states).
+
+THE FIVE VERDICTS (§201): (1) persistence across
+sessions PASS (separate OS processes; verify
+process served entries from disk, facetint file
+mtime unchanged); (2) valid payloads PASS
+(byte-identical across processes; on-disk header
+independently agrees — stored payload_hash ==
+written hash, geometry exact); (3) cache hits PASS
+(4 hits / 0 misses in verify sessions at both
+states; per-type split correct — HEAD facetint 2 /
+bake 1 / texture 1, the C0 invariant holds);
+(4) failure behaviour PASS (corruption → Corrupt
+miss + delete, never re-read; truncation and bad
+magic → delete; changed source hash → Stale +
+delete; refused writes store nothing; other
+entries unaffected in every damage scenario);
+(5) unchanged C1 terrain caching PASS (1024² bake
+writes/hits byte-identical at both states and
+across them; BAKE_PAYLOAD_BYTES == 4,194,304;
+guard floor exact at all four probed volumes —
+desktop storage contract only; C1's phone
+validation stands at §128, not re-claimed).
+
+BOUNDED EXCEPTION, stated as Church stated it:
+the rev2 §2.11.4 texture-version coupling is
+VERIFIED BY INSPECTION only; its live trip is
+UNPROVEN because the public API exposes no
+bumped-texture-version open (`open_at_versions`
+is #[cfg(test)]-only). The facetint line from
+§193/§201 is otherwise CLOSED: Cortana's dedicated
+entry type, Church's independent verification,
+this review. (The blue-body cast and eye glints
+remain open as separate Cortana items; they were
+never facetint-cache questions.)
+
+INTEGRITY NOTE (standing, from Church's catch):
+with two checkouts of one package sharing a target
+dir, cargo's mtime fingerprint can treat a sibling
+checkout's build as fresh — his first baseline
+"build" exited 0 in 5.77 s having produced NO new
+binary, and the shared example path still held the
+HEAD binary (caught by md5 identity +
+baseline-impossible counters in its STATS line;
+that copy was discarded unrun). RULE for every
+queued cross-worktree build from here: verify the
+artifact is genuinely new (md5 / mtime /
+behaviour) before trusting its output. Jarvis's
+§208/§209 results are unaffected (both worktrees'
+code is unique to their branches and produced
+branch-specific errors and behaviour flips under
+A/B). Cortana's G6 dispatch carries this rule;
+Ultron's will too. Next: Cortana's g6_dump_head
+build + the morph fit.
