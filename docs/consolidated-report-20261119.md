@@ -14473,3 +14473,55 @@ ordering, night-lighting evidence, the menu stall,
 build-lock saturation). In flight at cutoff: Ultron
 (fire demonstration + clock renders), EDI (parity re-run,
 census, GPU branch), Cortana (2b).
+
+## §191 — Clock renders + fire demonstration DONE (Ultron); two flags (2026-11-30)
+
+Ultron's completion landed minutes after Report #12's
+cutoff; this section supersedes the report's "renders
+pending / demonstration not delivered" lines for both
+systems. CLOCK: pinned-time renders DONE at 07:30 /
+12:00 / 18:30 / 00:00 — every run produced the load
+"evaluated at" line and the apply system's line with
+correct weights (sr/day/ss/night = 1.00 in turn) and
+colours; the midnight frame is visibly suffused with
+blue moonlight vs the neutral midday frame from the same
+camera. The sky dome is NOT clock-driven (stated in his
+handoff) — the renders demonstrate the wiring, not
+authentic night lighting; the PROVISIONAL label stands.
+Handoff commit 26df5c2. Jarvis spot-checked the midday
+frame: neutral daylight, as claimed.
+FIRE: the desktop demonstration is DONE. Inn placement
+log lines match the register exactly — 3 fireplace
+placements × (FlamesSmall01 cap 7/baked 8/pool 8, alive
+6–8 pre-rolled; smoke cap 100/baked 16/pool 100, alive
+28–30), ≈109 alive across the 6 systems (register
+estimate ≈105); the generic hook also lit the inn's
+potion-mist systems. Full suite at ab5c7d6: 612/0/3.
+Jarvis inspected inn-fire-close-120.png directly: flame
+sprites and smoke are alive and correctly placed on the
+pit logs, smoke plume rising — AND the disclosed defect
+is visible exactly as reported:
+FLAG 1 — FLAME COLOUR. Flames read pale/white-grey, not
+vanilla orange. The sim is exonerated (right systems,
+pools, positions, densities per the logs). Leading
+hypothesis: the palette-alpha LUT (the established E1
+model, SHARED with the mesh path) indexed by source
+(green, alpha) leaves mainly the atlas's bright cores
+visible — the same washed-out signature §82 measured on
+the pre-existing flipbook cards (register risk R1's
+family). Ultron did not change palette semantics
+unilaterally; arbitration assigned to Church (candidates
+in the fire handoff §7), because the mesh path shares
+the model.
+FLAG 2 — REGISTRATION GAP. simulate_particles is
+registered in ScreenshotPlugin only; the PlayerPlugin
+line belongs in player.rs, which carries Cortana's
+uncommitted slice-2 work. One mirroring line closes it;
+assigned to Cortana to include when she lands 2b. Until
+then the windowed/phone path does not step the sim.
+LADDER: clock wiring + fire sim are IMPLEMENTED with
+desktop demonstration, awaiting independent verification
+(Church dispatched); neither is phone-tested; no
+authentic-night or vanilla-flame-colour claim is made.
+The fire handoff doc is now tracked (it had never been
+committed — Church's §184 note), with §7 appended.
