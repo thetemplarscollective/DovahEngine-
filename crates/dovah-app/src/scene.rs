@@ -2963,6 +2963,25 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         defs: &[crate::particles::ParticleDef],
         transform: &bevy::transform::components::Transform,
     ) {
+        // Fire flame-colour DIAGNOSTIC (Church Part C): one
+        // self-identifying log line per run when the probe
+        // is on, so OFF/ON evidence runs cannot be confused.
+        // The probe touches only the vertex-colour gain at
+        // mesh build; the placement lines below (cap /
+        // baked / pool / alive from the sim) must read
+        // identically in both arms.
+        if let Some(gain) = crate::particles::diag_hdr_emissive_gain() {
+            static LOGGED: std::sync::atomic::AtomicBool =
+                std::sync::atomic::AtomicBool::new(false);
+            if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                crate::startup_log::log(&format!(
+                    "particles DIAGNOSTIC: DOVAH_FIRE_DIAG_HDR_EMISSIVE={gain} — particle \
+                     vertex-colour RGB gained x{gain} (HDR emissive headroom probe; \
+                     diagnostic only; NOT production presentation; sim, palette, \
+                     texture and blend unchanged; no bloom in either arm)"
+                ));
+            }
+        }
         for def in defs {
             let mut texture = None;
             if let Some(path) = &def.texture {

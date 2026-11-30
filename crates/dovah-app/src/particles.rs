@@ -73,6 +73,57 @@ use dovah_nif::{AlphaBlend, ParticleSystem};
 /// Skyrim units per metre (coords::SKYRIM_UNITS_PER_METER).
 const UNITS_PER_METRE: f32 = 70.0;
 
+/// DIAGNOSTIC probe for the flame-colour arbitration
+/// (§191 flag 1; Church's Part C verdict; Dylan's §193
+/// diagnostic directive). Church arbitrated the pale
+/// flames AWAY from the palette: the (green, alpha) LUT
+/// regeneration is authored work (an S-curve — body alpha
+/// crushed to ~0.3×, cores boosted past 1.0) and the
+/// current reading tracks the source alpha at Pearson
+/// 0.85 (a V-flip reads −0.08 and floods the atlas
+/// background — refuted; an earlier diagnostic built on
+/// the flip was written and reverted UNBUILT on the
+/// strength of that verdict). The defect sits in the
+/// PRESENTATION: vanilla pairs the same regeneration with
+/// HDR emissive presentation (authored emissive multiple
+/// 1.5 — already in the vertex colour — plus tonemapping
+/// and bloom); this path has the tonemapping component
+/// but neither HDR accumulation nor bloom, so the crushed
+/// body reads as pale wisps and the boosted cores clip
+/// white.
+///
+/// This switch probes the headroom ingredient only: when
+/// the environment variable `DOVAH_FIRE_DIAG_HDR_EMISSIVE`
+/// is set to a positive float, that value is the gain
+/// multiplied into the particle vertex-colour RGB at mesh
+/// build (see `diag_present_rgba`). Alpha, texture,
+/// palette, blend mode and the simulation are untouched;
+/// there is NO bloom in either arm, and the gain is a
+/// probe constant, not a derived or production value.
+/// Default OFF (variable unset or unparseable): rendering
+/// is byte-identical to production. Any permanent
+/// presentation change is a separate renderer slice gated
+/// on vanilla reference frames (Church C4) — not this
+/// diagnostic.
+pub fn diag_hdr_emissive_gain() -> Option<f32> {
+    static GAIN: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *GAIN.get_or_init(|| {
+        std::env::var("DOVAH_FIRE_DIAG_HDR_EMISSIVE")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|g| g.is_finite() && *g > 0.0)
+    })
+}
+
+/// The diagnostic presentation transform (pure, so the
+/// probe's exact behaviour is unit-testable): scale the
+/// colour channels by `gain`, pass alpha through
+/// untouched. Used only when `diag_hdr_emissive_gain()`
+/// returns a gain.
+pub fn diag_present_rgba(rgba: [f32; 4], gain: f32) -> [f32; 4] {
+    [rgba[0] * gain, rgba[1] * gain, rgba[2] * gain, rgba[3]]
+}
+
 /// Everything the simulation and renderer need from one
 /// resolved system, extracted once at spawn (the parsed
 /// view stays in dovah-nif's types; this is the app's
@@ -692,6 +743,16 @@ fn rebuild_mesh(
             col[2] * def.emissive[2],
             col[3],
         ];
+        // DIAGNOSTIC (flame-colour arbitration): with
+        // DOVAH_FIRE_DIAG_HDR_EMISSIVE set, the colour —
+        // and only the colour — is gained into HDR
+        // headroom before the camera's tonemapping. The
+        // sim state this reads (age, life, colour arc) is
+        // identical either way.
+        let rgba = match diag_hdr_emissive_gain() {
+            Some(gain) => diag_present_rgba(rgba, gain),
+            None => rgba,
+        };
         colors.extend_from_slice(&[rgba; 4]);
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -897,5 +958,17 @@ mod tests {
         assert_eq!(def.scale_at(0.0), 1.0);
         assert_eq!(def.scale_at(1.0), 0.5);
         assert!((def.scale_at(0.5) - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn diag_present_rgba_gains_colour_only() {
+        // The flame-colour diagnostic transform: RGB scaled
+        // by the probe gain (HDR values pass through
+        // unclamped — the camera tonemapping is what rolls
+        // them off), alpha byte-identical, and a gain of 1
+        // is the identity.
+        let c = [0.25, 0.5, 0.75, 0.3];
+        assert_eq!(diag_present_rgba(c, 4.0), [1.0, 2.0, 3.0, 0.3]);
+        assert_eq!(diag_present_rgba(c, 1.0), c);
     }
 }
