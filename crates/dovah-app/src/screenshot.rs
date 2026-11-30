@@ -99,6 +99,20 @@ impl Plugin for ScreenshotPlugin {
                 (crate::anim::setup_orgnar_anim, crate::anim::animate_orgnar)
                     .chain()
                     .run_if(in_state(crate::AppState::InGame)),
+            )
+            // Game clock (game_clock.rs): same split —
+            // PlayerPlugin carries the same lines. The
+            // screenshot path's ExteriorTimeOverride pins the
+            // evaluation time for deterministic renders.
+            .init_resource::<crate::game_clock::GameClockRes>()
+            .add_systems(
+                Update,
+                (
+                    crate::game_clock::advance_game_clock,
+                    crate::game_clock::apply_exterior_clock,
+                )
+                    .chain()
+                    .run_if(in_state(crate::AppState::InGame)),
             );
     }
 }

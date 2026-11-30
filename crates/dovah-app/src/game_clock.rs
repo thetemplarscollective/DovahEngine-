@@ -42,6 +42,7 @@
 
 use bevy::color::Color;
 use bevy::ecs::prelude::*;
+use bevy::light::{DirectionalLight, GlobalAmbientLight};
 use bevy::time::Time;
 
 use dovah_esm::exterior::ClimateTiming;
@@ -87,7 +88,7 @@ pub struct ExteriorTimeOverride(pub f64);
 
 /// Marker on the exterior sun: the single directional light
 /// [`crate::scene::spawn_sky_and_sun`] creates for an exterior
-/// block. `apply_exterior_clock` writes the evaluated
+/// block. [`apply_exterior_clock`] writes the evaluated
 /// Sunlight colour to marked lights only — interior LGTM
 /// directional lights never carry it, so the interior path is
 /// untouched by construction.
@@ -160,6 +161,84 @@ pub fn advance_game_clock(
     }
     if let Some(time) = time {
         clock.0.advance_real_seconds(time.delta().as_secs_f64());
+    }
+}
+
+/// Apply the clock's evaluated colours to the exterior sun
+/// and the global ambient fill. Runs in InGame on both app
+/// paths, chained after [`advance_game_clock`] (registered
+/// in PlayerPlugin for the windowed path and ScreenshotPlugin
+/// for the screenshot path). No-ops unless the loaded cell
+/// carries a resolved clock source (`cell.exterior_clock_
+/// source`) — interiors keep their LGTM lighting untouched,
+/// and an exterior whose weather chain did not resolve keeps
+/// the fallback constants `begin_spawning` applied. Writes
+/// only on change, so a steady phase costs one evaluation
+/// per frame and no change-detection churn. Brightness and
+/// illuminance are never written here — colours only (see
+/// the module docs; nighttime illuminance is PROVISIONAL,
+/// and the phase-change log line says so when night
+/// dominates).
+pub fn apply_exterior_clock(
+    clock: Option<Res<GameClockRes>>,
+    override_min: Option<Res<ExteriorTimeOverride>>,
+    cell: Option<Res<crate::cell::CellData>>,
+    mut ambient: Option<ResMut<GlobalAmbientLight>>,
+    mut suns: Query<&mut DirectionalLight, With<ExteriorSun>>,
+    mut last_logged: Local<Option<(u32, usize)>>,
+) {
+    let Some(tod) = effective_time_of_day(
+        clock.as_deref().map(|c| &c.0),
+        override_min.as_deref().map(|o| o.0),
+    ) else {
+        return;
+    };
+    let Some(cell) = cell.as_deref() else { return };
+    let Some(source) = cell.exterior_clock_source.as_ref() else {
+        return;
+    };
+    let (sun_color, ambient_color, evaluated) =
+        exterior_colours_at(&source.lighting, &source.timing, tod);
+    for mut sun in suns.iter_mut() {
+        if sun.color != sun_color {
+            sun.color = sun_color;
+        }
+    }
+    if let Some(ambient) = ambient.as_deref_mut() {
+        if ambient.color != ambient_color {
+            ambient.color = ambient_color;
+        }
+    }
+    // One log line per (weather, dominant phase) change —
+    // the first application included: the applied colours,
+    // on the record, in the M1 light-log idiom. Night-
+    // dominant lines carry the PROVISIONAL label (§183 D3).
+    let key = (source.weather, evaluated.dominant_phase);
+    if *last_logged != Some(key) {
+        *last_logged = Some(key);
+        let sc = sun_color.to_srgba();
+        let ac = ambient_color.to_srgba();
+        let w = evaluated.weights;
+        crate::startup_log::log(&format!(
+            "light: exterior clock {} — weather 0x{:08x} weights sr {:.2} day {:.2} ss {:.2} night {:.2} sun rgb({},{},{}) ambient rgb({},{},{}){}",
+            format_time_of_day(tod),
+            source.weather,
+            w[0],
+            w[1],
+            w[2],
+            w[3],
+            (sc.red * 255.0).round() as u8,
+            (sc.green * 255.0).round() as u8,
+            (sc.blue * 255.0).round() as u8,
+            (ac.red * 255.0).round() as u8,
+            (ac.green * 255.0).round() as u8,
+            (ac.blue * 255.0).round() as u8,
+            if evaluated.dominant_phase == dovah_esm::game_clock::PHASE_NIGHT {
+                " — nighttime illuminance PROVISIONAL (intensity constants unchanged; directional intensity, moon behaviour, exposure unestablished)"
+            } else {
+                ""
+            },
+        ));
     }
 }
 

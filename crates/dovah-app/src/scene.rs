@@ -6119,12 +6119,15 @@ fn spawn_water(builder: &mut Builder<'_, '_, '_>, cell: &CellData) {
 /// cascade config instead: 2 cascades, 1024 maps. Fast — one
 /// frame.
 ///
-/// `sun_color` (consumption slice 1, §171) is the active
-/// weather's NAM0 Sunlight DAY colour when the load resolved
-/// one; `None` keeps the hardcoded warm white (#fff5e0) the
-/// sun has always used. The illuminance is SUN_ILLUMINANCE
-/// either way — the weather supplies the colour, never the
-/// level.
+/// `sun_color` (consumption slices 1–2, §171/§183) is the
+/// active weather's NAM0 Sunlight colour EVALUATED at the
+/// load-time game time when the load resolved one; `None`
+/// keeps the hardcoded warm white (#fff5e0) the sun has
+/// always used. The illuminance is SUN_ILLUMINANCE either
+/// way — the weather supplies the colour, never the level.
+/// The spawned light carries the `ExteriorSun` marker: the
+/// game-clock system re-evaluates its colour at the live
+/// game time from the first InGame frame.
 fn spawn_sky_and_sun(
     builder: &mut Builder<'_, '_, '_>,
     bounds: &RoomBounds,
@@ -6176,6 +6179,7 @@ fn spawn_sky_and_sun(
             },
             sun_transform,
             SceneEntity,
+            crate::game_clock::ExteriorSun,
         ))
         .id();
     // D5: the mobile cascade config — 2 cascades instead of

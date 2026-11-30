@@ -480,6 +480,21 @@ impl Plugin for PlayerPlugin {
                 (crate::anim::setup_orgnar_anim, crate::anim::animate_orgnar)
                     .chain()
                     .run_if(in_state(crate::AppState::InGame)),
+            )
+            // Game clock (game_clock.rs): advance the clock,
+            // then apply the evaluated exterior colours —
+            // chained so a frame never applies a stale time.
+            // ScreenshotPlugin carries the same lines for the
+            // screenshot path.
+            .init_resource::<crate::game_clock::GameClockRes>()
+            .add_systems(
+                Update,
+                (
+                    crate::game_clock::advance_game_clock,
+                    crate::game_clock::apply_exterior_clock,
+                )
+                    .chain()
+                    .run_if(in_state(crate::AppState::InGame)),
             );
     }
 }
