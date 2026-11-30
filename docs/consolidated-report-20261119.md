@@ -14596,3 +14596,104 @@ Jarvis's targeted re-run + Church's later verification
 remain the independent rung. NPC blocking and the phone
 route walk stay open. G6 (FaceGen morphs) is next in the
 §183 sequence — dispatched.
+
+## §193 — Dylan's decisions on Report #12 (2026-11-30, ~04:01 EST)
+
+Full text saved at goals files/dylan-decisions-report12-
+menus-20261130.md. Execution notes against the current
+state: (a) Movement 2b/2c were ALREADY finished (§192)
+and the PlayerPlugin particle registration ALREADY
+landed (§192, flag 2 closed) when the decisions arrived —
+those items are satisfied, not re-opened. (b) FACETINT:
+the decision specifies a DEDICATED cache entry type —
+this supersedes the size-aware Bake validation Cortana
+landed in 1adfae7 (Church's §189 item 4 offered either;
+Dylan picked the dedicated type). Cortana is directed to
+convert the fix to a dedicated Facetint entry type with
+the round-trip test preserved, C1 and terrain-cache
+behaviour untouched. (c) FLAME COLOUR: Church's
+arbitration is already running (his probe points at an
+alpha V-orientation defect in the palette path — vflip
+yields mass 0.743 at the source's true orange vs current
+0.048 pale); Ultron is dispatched for the diagnostic
+known-orange comparison render (diagnostic only — no sim
+change, no production palette change until the
+arbitration lands and Jarvis signs off). Fire is not
+phone-verified and not called finished. (d) EDI's course
+is confirmed unchanged. (e) BUILD ENVIRONMENT formalized:
+independent source worktrees per agent (already in use);
+the target directory stays SHARED because the ~104 GB
+disk quota cannot carry per-agent target trees (measured
+capacity, recorded here as the reason); heavy builds and
+renders stay serialized through with_lock, one at a time,
+staggered against renders. (f) Muse starts the StartMenu
+implementation immediately (§194); verification stays
+delegated.
+
+## §194 — STANDING REQUIREMENT: every menu original (Dylan, 2026-11-30)
+
+Dylan's order (verbatim file as §193): EVERY Skyrim menu
+must be the original SWF/GFX running through Ruffle with
+host bridges to real game data — animations, layouts,
+transitions, controls, 3D item previews, skill
+constellations, map presentation, menu sounds. Bevy
+stand-ins are TEMPORARY and never count as finished.
+Touch adaptation must not sacrifice the original
+appearance. Spell-casting/gameplay actions that cannot
+yet function (combat + forge paused) are documented, not
+faked; the Magic menu itself is still required. Muse
+owns the main menu; other menus are delegated in parallel
+where independent. Per-menu tracking (ladder: RESEARCHED
+→ IMPLEMENTED → INDEPENDENTLY VERIFIED → PHONE-TESTED),
+status at 2026-11-30 from Church's audit (§182 menus
+register):
+- HUD (hudmenu.gfx): ORIGINAL — PHONE-TESTED (live).
+- Dialogue (dialoguemenu.swf): ORIGINAL — PHONE-TESTED.
+- Main menu (startmenu.swf): RESEARCHED (Church §3
+  design complete) — IMPLEMENTATION STARTING (Muse).
+  First milestone: an actual opening and closing menu;
+  then real save data + Continue/Load.
+- Container (containermenu.swf): RESEARCHED — queued
+  (Church step 2; builds the shared ItemMenu bridge).
+- Barter (bartermenu.swf): RESEARCHED — queued (step 3;
+  needs the host economy model; prices start at base
+  value, modifier disclosed as not-yet-modelled).
+- Inventory (inventorymenu.swf + 4 components):
+  RESEARCHED — Bevy stand-in exists (temporary, does not
+  count). Needs B8 3D-card composite.
+- Pause/Journal (quest_journal.swf, Patch): RESEARCHED —
+  stand-in exists (temporary). Needs B11 respond shapes.
+- Loading (loadingmenu.swf): RESEARCHED — stand-in
+  exists (temporary). Needs the dovah-esm LSCR parser.
+- Tween frame (tweenmenu.swf): RESEARCHED — stand-in has
+  a documented deviation (added touch tab bar).
+- Magic (magicmenu.swf): RESEARCHED — stand-in tab
+  exists (temporary). Menu required despite the combat
+  pause; casting gaps documented when bridged.
+- Skills/Stats (statsmenu.swf): RESEARCHED — stand-in
+  tab exists (temporary). Stats mode first (data ready);
+  perk mode follows (needs a perk-spending system).
+- Map (map.swf): RESEARCHED — stand-in exists
+  (temporary). Needs B4 img://Local_Map; fast travel
+  declined (markers selectable, no travel).
+- Favorites (favoritesmenu.swf): RESEARCHED — absent;
+  needs a favorites system to feed it.
+- MessageBox (messagebox.swf): RESEARCHED — absent;
+  pulled forward with its first consumer.
+- Book / Sleep-Wait / Gift / Training / Lockpicking:
+  RESEARCHED — absent (Sleep/Wait wants the time system
+  behind it; Lockpicking wants the minigame system).
+- LevelUp (levelupmenu.swf): RESEARCHED — blocked on an
+  XP system existing.
+- Character creation (racesex_menu.gfx): follow-on with
+  Helgen (§183 scope line stands).
+- Crafting (craftingmenu.swf): NOT SCHEDULED — forge
+  halt stands.
+- Console: non-goal.
+Shared blockers carried from the audit: B2 $-token
+rewrite (harness load-time string-table rewrite — gates
+every text-heavy menu; next delegation when a builder
+frees), B4 img:// provider, B6 safeRect values on the
+phone, B8 UpdateItem3D composite, B9 save screenshots,
+F-UI-01 phone open cost (measured by the main-menu
+slice's phone batch).
