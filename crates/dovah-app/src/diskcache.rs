@@ -53,7 +53,13 @@
 //!   bake entries automatically (the bake header stores the
 //!   texture version at bake time, rev2 §2.11.4) — there is no
 //!   human step between a decoder change and bake
-//!   invalidation.
+//!   invalidation. Bump [`FACETINT_CACHE_FORMAT_VERSION`] on
+//!   any change to the facetint entry's stored representation
+//!   (the payload contract or header semantics); the
+//!   composite's content itself is keyed by facetint.rs's own
+//!   model version inside the key bytes, and the §2.11.4
+//!   coupling applies to facetint entries the same way (the
+//!   composite is built from decoded mask textures).
 //! - **Best-effort I/O (rev2 §2.7).** Every cache failure
 //!   degrades to today's behavior (decode as today). There is
 //!   no cache failure mode that changes what the player sees,
@@ -80,6 +86,16 @@ pub const TEXTURE_CACHE_FORMAT_VERSION: u32 = 1;
 /// in the bake header (rev2 §2.11.4).
 pub const BAKE_CACHE_FORMAT_VERSION: u32 = 1;
 
+/// Format version of facetint entries (the G5 composite's
+/// dedicated type, §193). Starts at 1. The composite's CONTENT
+/// is keyed by facetint.rs's own model version inside the key
+/// bytes; this version covers the stored representation — the
+/// payload contract (single-level RGBA8 at the entry's own
+/// dims) and the header semantics. Like bakes, facetint
+/// entries store the texture version at write time, so a
+/// decoder change invalidates them too (rev2 §2.11.4).
+pub const FACETINT_CACHE_FORMAT_VERSION: u32 = 1;
+
 /// Fixed entry-header size in bytes (rev2 §1.3).
 pub const HEADER_SIZE: usize = 128;
 
@@ -89,6 +105,7 @@ pub const HEADER_MAGIC: [u8; 4] = *b"DOVC";
 /// Entry-type tags (header offset 8, key-bytes offset 0).
 pub const ENTRY_TYPE_TEXTURE: u8 = 0x01;
 pub const ENTRY_TYPE_BAKE: u8 = 0x02;
+pub const ENTRY_TYPE_FACETINT: u8 = 0x03;
 
 /// Variant tags (key-bytes offset 1).
 pub const VARIANT_COLOR: u8 = 0x01;
@@ -106,24 +123,21 @@ pub const KEY_HASH_SEED: u64 = 0;
 /// a corrupt header could request.
 pub const MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 
-/// The VTXT terrain bake's payload size in bytes: exactly
-/// 1024² RGBA8 (`BAKE_SIZE = 1024`, `vtxt.rs:35`), single mip
-/// level. Since the G5 facetint fix (Church §189 item 4) this
-/// is no longer the `EntryType::Bake` validation rule — a
-/// bake's payload is `width × height × 4` at the entry's own
-/// dims (see [`bake_payload_bytes`]), so the 512² facetint
-/// composite round-trips too. The constant remains as the
-/// terrain bake's size for fixtures that build one.
+/// Bake payload size in bytes: exactly 1024² RGBA8
+/// (`BAKE_SIZE = 1024`, `vtxt.rs:35`), single mip level. This
+/// IS the `EntryType::Bake` validation rule — a bake payload
+/// is the terrain bake's exact output, nothing else.
 pub const BAKE_PAYLOAD_BYTES: u64 = 1024 * 1024 * 4;
 
-/// A bake entry's payload size in bytes at its own dims:
-/// single-level RGBA8. (G5 facetint fix — Church §189
-/// item 4: the Bake type used to demand the VTXT terrain
-/// bake's exact 1024² payload, which silently refused the
-/// 512² facetint composite on write and rejected it on
-/// read, so the facetint disk tier could never hit and
-/// every session re-composited.)
-fn bake_payload_bytes(width: u32, height: u32) -> u64 {
+/// A facetint entry's payload size in bytes at its own dims:
+/// single-level RGBA8 (the G5 composite is 512²). (§193: the
+/// dedicated Facetint type carries the size-aware rule the
+/// Bake type briefly held under the size-aware fix in
+/// 1adfae7 — Bake demanded the terrain bake's exact 1024²
+/// payload, which refused the 512² facetint composite on
+/// write and rejected it on read, so the facetint disk tier
+/// could never hit until it got a type of its own.)
+fn facetint_payload_bytes(width: u32, height: u32) -> u64 {
     width as u64 * height as u64 * 4
 }
 
@@ -163,6 +177,11 @@ pub fn hash64(data: &[u8]) -> u64 {
 pub enum EntryType {
     Texture,
     Bake,
+    /// The G5 facetint composite's dedicated type (§193): a
+    /// single-level RGBA8 image at its own dims, produced by
+    /// facetint.rs — NOT the terrain bake, and never validated
+    /// against the bake's exact-1024² contract.
+    Facetint,
 }
 
 impl EntryType {
@@ -170,6 +189,7 @@ impl EntryType {
         match self {
             EntryType::Texture => ENTRY_TYPE_TEXTURE,
             EntryType::Bake => ENTRY_TYPE_BAKE,
+            EntryType::Facetint => ENTRY_TYPE_FACETINT,
         }
     }
 
@@ -177,6 +197,7 @@ impl EntryType {
         match tag {
             ENTRY_TYPE_TEXTURE => Some(EntryType::Texture),
             ENTRY_TYPE_BAKE => Some(EntryType::Bake),
+            ENTRY_TYPE_FACETINT => Some(EntryType::Facetint),
             _ => None,
         }
     }
@@ -239,7 +260,8 @@ pub struct EntryHeader {
     pub levels: u32,
     pub format: PixelFormat,
     /// Payload byte length (must equal the computed mip-chain
-    /// size for textures, exactly 4,194,304 for bakes).
+    /// size for textures, exactly 4,194,304 for bakes, and
+    /// width × height × 4 for facetints).
     pub data_length: u64,
 }
 
@@ -607,13 +629,16 @@ pub struct CacheStats {
     /// from terrain-bake lookups (both go through `read`); the
     /// split can. Incremented alongside the combined counters
     /// at every site in `read` — `hits == texture_hits +
-    /// bake_hits` and `misses == texture_misses + bake_misses`
-    /// hold at all times. Instrumentation only: no decision
-    /// reads these.
+    /// bake_hits + facetint_hits` and `misses ==
+    /// texture_misses + bake_misses + facetint_misses` hold at
+    /// all times. Instrumentation only: no decision reads
+    /// these.
     pub texture_hits: u64,
     pub texture_misses: u64,
     pub bake_hits: u64,
     pub bake_misses: u64,
+    pub facetint_hits: u64,
+    pub facetint_misses: u64,
 }
 
 impl CacheStats {
@@ -623,6 +648,7 @@ impl CacheStats {
         match entry_type {
             EntryType::Texture => self.texture_hits += 1,
             EntryType::Bake => self.bake_hits += 1,
+            EntryType::Facetint => self.facetint_hits += 1,
         }
     }
 
@@ -632,6 +658,7 @@ impl CacheStats {
         match entry_type {
             EntryType::Texture => self.texture_misses += 1,
             EntryType::Bake => self.bake_misses += 1,
+            EntryType::Facetint => self.facetint_misses += 1,
         }
     }
 }
@@ -647,10 +674,12 @@ pub struct EntryExpectation {
     pub entry_type: EntryType,
     pub key_hash: u64,
     /// xxhash64 of the source DDS bytes read today (texture
-    /// entries) or the combined source hash (bake entries).
+    /// entries) or the combined source hash (bake and facetint
+    /// entries).
     pub source_hash: u64,
     /// Texture entries with a gradient: xxhash64 of the
-    /// gradient DDS bytes. 0 when no gradient; bake entries: 0.
+    /// gradient DDS bytes. 0 when no gradient; bake and
+    /// facetint entries: 0.
     pub gradient_hash: u64,
 }
 
@@ -674,18 +703,20 @@ pub struct EntryWrite<'a> {
     pub key_hash: u64,
     pub source_hash: u64,
     pub gradient_hash: u64,
-    /// Bake entries: the `TEXTURE_CACHE_FORMAT_VERSION` current
-    /// at bake time (rev2 §2.11.4). Texture entries: ignored
-    /// (their version is the header version).
+    /// Bake and facetint entries: the
+    /// `TEXTURE_CACHE_FORMAT_VERSION` current at bake time
+    /// (rev2 §2.11.4). Texture entries: ignored (their version
+    /// is the header version).
     pub texture_version: u32,
     pub width: u32,
     pub height: u32,
     pub levels: u32,
     pub format: PixelFormat,
     /// The exact decoded bytes to store (the `Image.data` bytes
-    /// for textures, the 1024² RGBA8 bake for bakes). Borrowed —
-    /// the write copies them into the entry file; the caller
-    /// keeps its image.
+    /// for textures, the 1024² RGBA8 bake for bakes, the
+    /// composite's RGBA8 image for facetints). Borrowed — the
+    /// write copies them into the entry file; the caller keeps
+    /// its image.
     pub payload: &'a [u8],
 }
 
@@ -922,6 +953,7 @@ fn entry_type_token(entry_type: EntryType) -> &'static str {
     match entry_type {
         EntryType::Texture => "texture",
         EntryType::Bake => "bake",
+        EntryType::Facetint => "facetint",
     }
 }
 
@@ -985,6 +1017,7 @@ pub struct DiskCache {
     /// from the constants and never changes them.
     texture_version: AtomicU32,
     bake_version: AtomicU32,
+    facetint_version: AtomicU32,
     /// Temp-file uniqueness (§2.6): `<hash>.tmp.<thread-id>.
     /// <counter>` — the atomic counter alone guarantees
     /// uniqueness; the thread id is in the name per the plan.
@@ -1011,13 +1044,16 @@ impl DiskCache {
             budget_bytes,
             TEXTURE_CACHE_FORMAT_VERSION,
             BAKE_CACHE_FORMAT_VERSION,
+            FACETINT_CACHE_FORMAT_VERSION,
         )
     }
 
     /// Test-only open at explicit versions (T8, T18): the
     /// startup sweep runs against THESE versions, so a test can
     /// open a cache at version N+1 over entries written at N
-    /// and watch the sweep delete them.
+    /// and watch the sweep delete them. The facetint version is
+    /// the current constant — no test needs to bump it at open
+    /// (the in-module sweep test drives `open_inner` directly).
     #[cfg(test)]
     pub fn open_at_versions(
         dir: PathBuf,
@@ -1025,7 +1061,13 @@ impl DiskCache {
         texture_version: u32,
         bake_version: u32,
     ) -> DiskCache {
-        Self::open_inner(dir, budget_bytes, texture_version, bake_version)
+        Self::open_inner(
+            dir,
+            budget_bytes,
+            texture_version,
+            bake_version,
+            FACETINT_CACHE_FORMAT_VERSION,
+        )
     }
 
     fn open_inner(
@@ -1033,6 +1075,7 @@ impl DiskCache {
         budget_bytes: u64,
         texture_version: u32,
         bake_version: u32,
+        facetint_version: u32,
     ) -> DiskCache {
         // Best-effort: a missing directory is a cold cache, not
         // an error (§2.9); a failure here just means reads miss
@@ -1051,6 +1094,7 @@ impl DiskCache {
             }),
             texture_version: AtomicU32::new(texture_version),
             bake_version: AtomicU32::new(bake_version),
+            facetint_version: AtomicU32::new(facetint_version),
             temp_counter: AtomicU64::new(0),
             logged_guard_trip: AtomicBool::new(false),
             logged_write_failure: AtomicBool::new(false),
@@ -1097,6 +1141,11 @@ impl DiskCache {
     /// The current bake format version (§2.3).
     pub fn bake_version(&self) -> u32 {
         self.bake_version.load(Ordering::SeqCst)
+    }
+
+    /// The current facetint format version (§2.3, §193).
+    pub fn facetint_version(&self) -> u32 {
+        self.facetint_version.load(Ordering::SeqCst)
     }
 
     /// A snapshot of the counters (§3.3).
@@ -1251,6 +1300,7 @@ impl DiskCache {
                 let current = match header.entry_type {
                     EntryType::Texture => self.texture_version(),
                     EntryType::Bake => self.bake_version(),
+                    EntryType::Facetint => self.facetint_version(),
                 };
                 if header.version != current {
                     let _ = fs::remove_file(&path);
@@ -1419,6 +1469,7 @@ impl DiskCache {
         let current_version = match header.entry_type {
             EntryType::Texture => self.texture_version(),
             EntryType::Bake => self.bake_version(),
+            EntryType::Facetint => self.facetint_version(),
         };
         if header.version != current_version {
             return Err(ReadFailure::Invalid(InvalidKind::Stale));
@@ -1433,12 +1484,18 @@ impl DiskCache {
         {
             return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
         }
-        // A bake is a single-level RGBA8 image at its own
-        // dims (the VTXT terrain bake is 1024²; the G5
-        // facetint composite is 512² — §189 item 4).
-        // Multi-level bakes remain invalid: neither producer
-        // writes one.
-        if header.entry_type == EntryType::Bake && header.levels != 1 {
+        // A bake payload is one 1024² RGBA8 image (§1.3) — the
+        // dims are part of that definition, not just the length.
+        if header.entry_type == EntryType::Bake
+            && (header.width != 1024 || header.height != 1024 || header.levels != 1)
+        {
+            return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
+        }
+        // A facetint entry is a single-level RGBA8 image at its
+        // own dims (the G5 composite is 512² — §193).
+        // Multi-level facetints remain invalid: the producer
+        // never writes one.
+        if header.entry_type == EntryType::Facetint && header.levels != 1 {
             return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
         }
         // (2, cont.) Computed-size check (§2.5 step 4).
@@ -1447,8 +1504,9 @@ impl DiskCache {
                 mip_chain_size(header.width, header.height, header.levels)
                     == Some(header.data_length)
             }
-            EntryType::Bake => {
-                header.data_length == bake_payload_bytes(header.width, header.height)
+            EntryType::Bake => header.data_length == BAKE_PAYLOAD_BYTES,
+            EntryType::Facetint => {
+                header.data_length == facetint_payload_bytes(header.width, header.height)
             }
         };
         if !size_ok {
@@ -1469,8 +1527,11 @@ impl DiskCache {
         }
         // (4) Bake coupling (§2.11.4): the stored texture
         // version must match the current one — a decoder change
-        // invalidates bakes automatically.
-        if header.entry_type == EntryType::Bake
+        // invalidates bakes automatically. Facetint entries
+        // carry the same coupling (§193): the composite is
+        // built from decoded mask textures.
+        if (header.entry_type == EntryType::Bake
+            || header.entry_type == EntryType::Facetint)
             && header.texture_version != self.texture_version()
         {
             return Err(ReadFailure::Invalid(InvalidKind::Stale));
@@ -1567,9 +1628,10 @@ impl DiskCache {
             EntryType::Texture => {
                 mip_chain_size(entry.width, entry.height, entry.levels) == Some(payload_len)
             }
-            EntryType::Bake => {
+            EntryType::Bake => payload_len == BAKE_PAYLOAD_BYTES,
+            EntryType::Facetint => {
                 entry.levels == 1
-                    && payload_len == bake_payload_bytes(entry.width, entry.height)
+                    && payload_len == facetint_payload_bytes(entry.width, entry.height)
             }
         };
         if !size_ok {
@@ -1583,6 +1645,7 @@ impl DiskCache {
             version: match entry.entry_type {
                 EntryType::Texture => self.texture_version(),
                 EntryType::Bake => self.bake_version(),
+                EntryType::Facetint => self.facetint_version(),
             },
             entry_type: entry.entry_type,
             key_hash: entry.key_hash,
@@ -1592,6 +1655,7 @@ impl DiskCache {
             texture_version: match entry.entry_type {
                 EntryType::Texture => 0,
                 EntryType::Bake => entry.texture_version,
+                EntryType::Facetint => entry.texture_version,
             },
             width: entry.width,
             height: entry.height,
@@ -2383,6 +2447,41 @@ mod tests {
         }
     }
 
+    /// Write a facetint entry directly (the storage layer
+    /// under test here): the G5 composite's shape — 512²,
+    /// single level, sRGB. The texture version is the caller's
+    /// (the §2.11.4 coupling field; facetint.rs passes the
+    /// cache's current texture version).
+    fn write_facetint(
+        cache: &DiskCache,
+        key_hash: u64,
+        source_hash: u64,
+        texture_version: u32,
+        payload: &[u8],
+    ) -> bool {
+        cache.write(&EntryWrite {
+            entry_type: EntryType::Facetint,
+            key_hash,
+            source_hash,
+            gradient_hash: 0,
+            texture_version,
+            width: 512,
+            height: 512,
+            levels: 1,
+            format: PixelFormat::Srgb,
+            payload,
+        })
+    }
+
+    fn expect_facetint(key_hash: u64, source_hash: u64) -> EntryExpectation {
+        EntryExpectation {
+            entry_type: EntryType::Facetint,
+            key_hash,
+            source_hash,
+            gradient_hash: 0,
+        }
+    }
+
     /// A deterministic key hash for test entries (not a real
     /// texture key — the storage layer only sees the hash).
     fn test_key_hash(n: u64) -> u64 {
@@ -2927,66 +3026,78 @@ mod tests {
         assert_eq!(BAKE_CACHE_FORMAT_VERSION, 1);
     }
 
-    /// G5 facetint disk tier (Church §189 item 4): a bake at
-    /// the facetint composite's size — 512² RGBA8 — writes
-    /// and reads back byte-identical, and the VTXT terrain
-    /// bake's 1024² still round-trips through the same path.
-    /// Before the size-aware fix the Bake contract demanded
-    /// exactly 1024², so the facetint write was refused
-    /// (silently — the caller ignores the result) and every
-    /// session re-composited.
+    /// G5 facetint disk tier (§193 — Dylan's Report #12
+    /// decision): the facetint composite round-trips under its
+    /// DEDICATED entry type — 512² RGBA8, write → read →
+    /// byte-identical — and the VTXT terrain bake's 1024²
+    /// still round-trips under Bake, whose contract is the
+    /// terrain bake's exact payload again. (History: the
+    /// original Bake contract demanded exactly 1024², so the
+    /// facetint write was refused and every session
+    /// re-composited; 1adfae7 made Bake size-aware as the
+    /// interim fix; §193 superseded it with this type.)
     #[test]
-    fn bake_round_trips_at_facetint_and_terrain_sizes() {
-        let dir = test_dir("g5-bake-sizes-roundtrip");
+    fn facetint_round_trips_and_bake_stays_terrain_only() {
+        let dir = test_dir("g5-facetint-roundtrip");
         let cache = test_cache(dir, 64 * 1024 * 1024);
-        let version = cache.bake_version();
-        // Facetint size.
+        let texture_version = cache.texture_version();
+        // Facetint, under its own type.
         let payload: Vec<u8> = (0..512 * 512 * 4).map(|i| (i % 251) as u8).collect();
         let key = test_key_hash(0x6512);
         assert!(
-            cache.write(&EntryWrite {
+            write_facetint(&cache, key, 7, texture_version, &payload),
+            "a 512² facetint must be storable"
+        );
+        let back = cache
+            .read(&expect_facetint(key, 7))
+            .expect("facetint hits under its own type");
+        assert_eq!(back.data, payload);
+        assert_eq!((back.width, back.height, back.levels), (512, 512, 1));
+        // The same payload under Bake is refused — the types
+        // are separate contracts now (§193).
+        assert!(
+            !cache.write(&EntryWrite {
                 entry_type: EntryType::Bake,
-                key_hash: key,
+                key_hash: test_key_hash(0x6513),
                 source_hash: 7,
                 gradient_hash: 0,
-                texture_version: version,
+                texture_version,
                 width: 512,
                 height: 512,
                 levels: 1,
                 format: PixelFormat::Srgb,
                 payload: &payload,
             }),
-            "a 512² bake must be storable"
+            "a 512² payload is not a bake"
         );
-        let back = cache
-            .read(&expect_bake(key, 7))
-            .expect("facetint-sized bake hits");
-        assert_eq!(back.data, payload);
-        assert_eq!((back.width, back.height, back.levels), (512, 512, 1));
         // Terrain size, unchanged.
         let terrain = vec![0xABu8; BAKE_PAYLOAD_BYTES as usize];
         let tkey = test_key_hash(0x61024);
-        assert!(write_bake(&cache, tkey, 9, version, &terrain));
+        assert!(write_bake(&cache, tkey, 9, cache.bake_version(), &terrain));
         let back = cache
             .read(&expect_bake(tkey, 9))
             .expect("terrain-sized bake still hits");
         assert_eq!(back.data, terrain);
         assert_eq!((back.width, back.height, back.levels), (1024, 1024, 1));
+        // The per-type stats split counts the facetint hit.
+        let stats = cache.stats();
+        assert_eq!(stats.facetint_hits, 1);
+        assert_eq!(stats.bake_hits, 1);
     }
 
-    /// The size-aware rule still refuses a payload that does
-    /// not match the entry's own dims — in either direction —
-    /// and a multi-level bake (neither producer writes one).
+    /// The facetint rule still refuses a payload that does not
+    /// match the entry's own dims — in either direction — and
+    /// a multi-level facetint (the producer never writes one).
     #[test]
-    fn bake_write_refuses_payload_mismatched_to_dims() {
-        let dir = test_dir("g5-bake-size-mismatch");
+    fn facetint_write_refuses_payload_mismatched_to_dims() {
+        let dir = test_dir("g5-facetint-size-mismatch");
         let cache = test_cache(dir, 64 * 1024 * 1024);
-        let version = cache.bake_version();
+        let version = cache.texture_version();
         let terrain_sized = vec![0u8; BAKE_PAYLOAD_BYTES as usize];
         let facetint_sized = vec![0u8; 512 * 512 * 4];
         let attempt = |key: u64, width: u32, height: u32, levels: u32, payload: &[u8]| {
             cache.write(&EntryWrite {
-                entry_type: EntryType::Bake,
+                entry_type: EntryType::Facetint,
                 key_hash: key,
                 source_hash: 3,
                 gradient_hash: 0,
@@ -3004,7 +3115,46 @@ mod tests {
         // Right payload, wrong level count.
         assert!(!attempt(test_key_hash(0x6bad3), 512, 512, 2, &facetint_sized));
         // Nothing was stored under the refused keys.
-        assert!(cache.read(&expect_bake(test_key_hash(0x6bad1), 3)).is_none());
+        assert!(cache.read(&expect_facetint(test_key_hash(0x6bad1), 3)).is_none());
+    }
+
+    /// §193: the startup sweep versions facetint entries
+    /// against the FACETINT format version — reopening the
+    /// directory at facetint version N+1 deletes them (the
+    /// §2.3 discipline, same as textures and bakes), while a
+    /// same-version reopen keeps them.
+    #[test]
+    fn facetint_entries_swept_on_facetint_version_bump() {
+        let dir = test_dir("g5-facetint-version-sweep");
+        let payload = vec![0x5Au8; 512 * 512 * 4];
+        let key = test_key_hash(0x6514);
+        {
+            let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+            assert!(write_facetint(
+                &cache,
+                key,
+                11,
+                cache.texture_version(),
+                &payload
+            ));
+        }
+        // Same versions: the entry survives the sweep and hits.
+        {
+            let cache = test_cache(dir.clone(), 64 * 1024 * 1024);
+            assert!(cache.read(&expect_facetint(key, 11)).is_some());
+        }
+        // Facetint version bumped: the sweep deletes it.
+        {
+            let cache = DiskCache::open_inner(
+                dir.clone(),
+                64 * 1024 * 1024,
+                TEXTURE_CACHE_FORMAT_VERSION,
+                BAKE_CACHE_FORMAT_VERSION,
+                FACETINT_CACHE_FORMAT_VERSION + 1,
+            );
+            assert!(cache.read(&expect_facetint(key, 11)).is_none());
+            assert_eq!(cache.stats().facetint_misses, 1);
+        }
     }
 
     /// T20 `concurrent_writes_respect_budget` (rev2 §2.13):
@@ -3322,9 +3472,17 @@ mod tests {
         assert_eq!(stats.texture_misses, 2, "absent + stale both count");
         assert_eq!(stats.bake_hits, 1);
         assert_eq!(stats.bake_misses, 1);
+        assert_eq!(stats.facetint_hits, 0);
+        assert_eq!(stats.facetint_misses, 0);
         // The combined counters are the exact sum of the split.
-        assert_eq!(stats.hits, stats.texture_hits + stats.bake_hits);
-        assert_eq!(stats.misses, stats.texture_misses + stats.bake_misses);
+        assert_eq!(
+            stats.hits,
+            stats.texture_hits + stats.bake_hits + stats.facetint_hits
+        );
+        assert_eq!(
+            stats.misses,
+            stats.texture_misses + stats.bake_misses + stats.facetint_misses
+        );
         assert_eq!(stats.hits, 2);
         assert_eq!(stats.misses, 3);
         assert_eq!(stats.stale, 1, "the stale texture miss counted stale");

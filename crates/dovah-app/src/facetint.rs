@@ -44,7 +44,9 @@
 //!   untouched inputs, never baked.
 //!
 //! The composite facetint (512² for the humanoid races) is
-//! disk-cached through the shared cache's bake entries:
+//! disk-cached through the shared cache's dedicated facetint
+//! entries (§193 — its own entry type, not the terrain
+//! bake's):
 //! the key covers the full tint input set (donor identity +
 //! every layer's mask path, colour, and percent, plus this
 //! module's model version) and the entry is validated
@@ -401,7 +403,7 @@ pub fn ensure_tinted_diffuse(
     let cache = crate::diskcache::disk_cache().map(|c| &**c);
     let facetint = match cache.and_then(|cache| {
         cache.read(&crate::diskcache::EntryExpectation {
-            entry_type: crate::diskcache::EntryType::Bake,
+            entry_type: crate::diskcache::EntryType::Facetint,
             key_hash,
             source_hash,
             gradient_hash: 0,
@@ -427,7 +429,7 @@ pub fn ensure_tinted_diffuse(
                 // Best-effort: a failed write only costs a
                 // re-bake next session.
                 let _ = cache.write(&crate::diskcache::EntryWrite {
-                    entry_type: crate::diskcache::EntryType::Bake,
+                    entry_type: crate::diskcache::EntryType::Facetint,
                     key_hash,
                     source_hash,
                     gradient_hash: 0,
