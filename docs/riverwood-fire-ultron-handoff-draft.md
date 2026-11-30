@@ -461,3 +461,250 @@ awaiting Jarvis's independent verification + the desktop
 demonstration. Not phone-tested; R1 (the phone flipbook
 family showing nothing) remains the phone step's open
 risk, untouched here.
+
+## 8. Flame-colour diagnostic (§193) — arbitration accepted; diagnostic LANDED; evidence pair PENDING ENVIRONMENT (Ultron, 2026-11-30)
+
+Dylan's §193 directive: compare a diagnostic known-orange
+output without altering the simulation, preserving the
+authored particle properties, no production palette change
+without sign-off. What follows is the full record,
+including a hypothesis of mine that did not survive.
+
+### 8.1 The arbitration (Church, Part C) — my §7 hypothesis withdrawn
+
+Church's full arbitration (draft at
+~/workspace/church-clockfire-verify/draft-doc.md, Part C;
+his formal doc follows) REFUTES the palette-axis family,
+including the V-flip headline his own preliminary probe
+had produced (mass 0.743 at the source's mean RGB):
+
+- Under V = 1 − alpha, regenerated alpha is UNCORRELATED
+  with source alpha (Pearson −0.08; mean |out − a| = 0.66)
+  and floods the atlas background (86% of texels at
+  green ≈ 0.45, alpha ≈ 0.05) with ~0.8 alpha: rendered,
+  a solid orange rectangle, not a flame. The weighted-RGB
+  "match" was the arithmetic of near-uniform alpha.
+- Under the CURRENT reading, regenerated alpha tracks the
+  source coherently (Pearson 0.85; mean |out − a| = 0.054).
+  The (green, alpha) pairing is correct (nifxml #44).
+- What the current reading provably does is an AUTHORED
+  S-curve: source alpha ≤ 0.35 (~92% of non-zero texels)
+  regenerates at ~0.3×; cores (0.35–0.87) boost 1.2–1.5×.
+  Total mass 0.086 → 0.048. My §7 *description* ("leaves
+  mainly the bright cores visible") was accurate; my
+  *location* (an indexing defect in the LUT) was wrong —
+  it is the gradient doing authored work.
+- Vanilla pairs the same regeneration with HDR emissive
+  presentation (emissive multiple 1.5, parser-proven;
+  tonemapping; bloom). Our path has the multiple (in the
+  vertex colour) and a tonemapping component (camera
+  default), but no HDR accumulation and no bloom — so the
+  crushed body reads pale and the boosted cores clip
+  white. Same family as §82's flipbook cards (R1). The
+  defect is in the PRESENTATION, not the remap. DDS row
+  order exonerated; blend mode and the SimpleColor arc
+  confirmed as authored.
+- Candidate (1) from §7 (gradient-by-life-fraction) is
+  REJECTED by the arbitration: no evidence in the data,
+  and it would double-apply the authored life arc.
+
+### 8.2 The V-flip diagnostic — written, reverted UNBUILT
+
+Against Church's preliminary probe headline (before his
+full statistics landed), I implemented the V-flip as a
+particle-path-only diagnostic (diag remap variants in
+convert.rs, a switch helper in particles.rs, the branch
+in scene.rs spawn_particles). When the revised brief +
+Church's Part C arrived, the code was reverted in full
+before it was ever built or run — `git checkout` restored
+all three files; the production palette functions are
+byte-identical to their pre-diagnostic state (verifiable
+in git: the only convert.rs change in this round is
+none). No evidence was produced under the refuted
+hypothesis, and none of it survives in the tree.
+
+### 8.3 The landed diagnostic — presentation headroom probe (commit `6d4fdde`)
+
+Per the revised brief (presentation side; palette
+untouched; sim untouched):
+
+- `particles::diag_hdr_emissive_gain()`: reads
+  `DOVAH_FIRE_DIAG_HDR_EMISSIVE` once; a positive finite
+  float is the probe gain, anything else = OFF.
+- `particles::diag_present_rgba(rgba, gain)`: pure
+  transform — RGB × gain, alpha passed through untouched
+  (unit-tested, incl. gain 1 = identity and HDR values
+  passing unclamped).
+- `rebuild_mesh` applies the transform to the vertex
+  colour when the gain is set. That is the ONLY consumer:
+  births, pools, lifetimes, gravities, scale keys, the
+  SimpleColor arc, textures, palette and blend mode are
+  untouched, and the spawn-time placement log lines (the
+  sim's own report) cannot differ between arms.
+- `scene::Builder::spawn_particles` emits ONE
+  self-identifying startup log line per run when the
+  probe is on (gain value + "diagnostic only; NOT
+  production presentation; sim, palette, texture and
+  blend unchanged; no bloom in either arm").
+- Probe gain for the evidence pair: **4.0** — roughly the
+  inverse of the S-curve's ~0.3× body crush, with
+  headroom; a probe constant, labelled as such, NOT a
+  derived or production value.
+- Tests: particles suite **7/7** (the six step-2 tests +
+  `diag_present_rgba_gains_colour_only`), run in the one
+  build that completed (see 8.4). Default OFF =
+  byte-identical production rendering.
+
+What the probe can and cannot show: it tests the HDR
+headroom ingredient of the arbitrated mechanism, through
+the camera's existing tonemapping. It does NOT test
+bloom (no bloom pass exists in either arm) and does not
+reproduce vanilla's HDR accumulation order. If the ON
+frame recovers the vanilla orange read, the arbitration
+is corroborated and the presentation slice (Church C4:
+renderer-side, gated on vanilla reference frames) has its
+direction; if it does not, that is evidence the missing
+ingredient is bloom/accumulation rather than headroom —
+either result is decision-useful, and neither changes
+any production behaviour.
+
+### 8.4 The evidence pair — NOT PRODUCED (build environment)
+
+The matched OFF/ON screenshot pair requires a
+dovah-app binary containing `6d4fdde`. Three attempts:
+
+1. Build 1 (locked): particles tests built and passed
+   7/7; the lib .so link then stalled ~50 min under a
+   three-way link pileup (my link + the menu worktree's +
+   EDI's 2.1 GB prototype link, all in the shared target
+   dir). Measured at the stall: the linker accrued ~8
+   CPU-seconds across ~50 wall-minutes (futex wait,
+   2.1 GB RSS). I killed the chain; ~7 GB of dead link
+   .tmp files (mine + the other dead links') were deleted
+   from target/debug/build/dovah-app/*/out/ in the
+   cleanup (linker scratch only; no fingerprint outputs
+   touched).
+2. Build 2 (locked): starved the full 30-minute
+   with_lock timeout without ever acquiring the lock
+   ("LOCK TIMEOUT after 30 min").
+3. Build 3 (locked): acquired the lock, compiled the lib
+   clean, then the bin link thrashed identically —
+   over ~50 min the linker read **37.9 GB** to write
+   7.4 GB at ~8 CPU-seconds total (page-cache thrash:
+   the link's input set lives in a ~120 GB (du) target
+   dir on a VM replaced at ~09:12 UTC whose disk is
+   delivering single-digit MB/s). The chain was
+   terminated externally ("Terminated" in the build log)
+   before completion.
+
+This is the §193 build-environment problem measured, not
+an excuse: the diagnostic is committed and switchable,
+and the pair is exactly two runs once any build of
+current main completes:
+
+```
+cd ~/workspace/dovahengine
+./target/debug/dovah-app --screenshot ~/workspace/clock-renders/inn-fire-diag-off.png --frames 60
+cp /tmp/dovahengine-startup.log ~/workspace/clock-renders/inn-fire-diag-off.startuplog
+DOVAH_FIRE_DIAG_HDR_EMISSIVE=4 ./target/debug/dovah-app --screenshot ~/workspace/clock-renders/inn-fire-diag-on.png --frames 60
+cp /tmp/dovahengine-startup.log ~/workspace/clock-renders/inn-fire-diag-on.startuplog
+```
+
+(Same default inn load + viewpoint as inn-fire-060.png,
+§7's demonstration setup.) Acceptance for whoever runs
+it: the `particles:` placement lines must be IDENTICAL
+between the two startup logs (cap/baked/pool/alive —
+the sim proving itself unchanged), the DIAGNOSTIC line
+present in the ON log only, and the flame read stated
+against the frames without rounding up.
+
+### 8.5 Ladder status (fire, after this round)
+
+Parser: VERIFIED (§184). Sim + renderer: IMPLEMENTED +
+desktop-demonstrated (§7/§191, pale flames). Colour
+defect: LOCATED by independent arbitration — authored
+palette regeneration + missing HDR/bloom presentation;
+NOT a palette bug; palette semantics unchanged and must
+stay unchanged. Diagnostic probe: IMPLEMENTED +
+unit-verified, visual comparison pending a buildable
+box. PlayerPlugin registration: DONE by Cortana (§192).
+Fire is NOT phone-tested and is NOT called finished;
+R1 remains the phone step's open risk.
+
+### 8.6 The evidence pair — PRODUCED (2026-11-30, §208 dispatch)
+
+The pair §8.4 specified is captured, on the
+audio-slice1 worktree's binary (main `c084c61` lineage
++ the audio commits; particles.rs/scene.rs untouched
+by them, as §8.4 required). Freshness per the §210
+rule: binary md5 `25613f6827b75638ba159f4fddf9bba0`,
+mtime 2026-11-30 22:02:22 UTC, built from this
+worktree (the build log names the path); the
+pre-existing binary at the shared path was the menu
+worktree's (md5 `10cd0639…`) and was NOT used.
+Artifacts: `~/workspace/clock-renders/
+inn-fire-diag-off.png` / `inn-fire-diag-on.png` +
+matching `.startuplog` files + a crop pair
+(`inn-fire-diag-crop-pair.png`).
+
+**Environment note (for whoever runs desktop next):**
+the VM replacement had wiped mesa-vulkan-drivers
+again ("Unable to find a GPU!"), and the OS-intent
+replay held the dpkg lock for 45+ minutes restoring
+its own list (mesa-vulkan-drivers IS in its ledger,
+so apt will restore it in due course). The runs here
+used the replay's own cached .deb extracted WITHOUT
+installing (`dpkg-deb -x` into `~/workspace/lvp-root`)
+plus a hand-written ICD manifest
+(`VK_ICD_FILENAMES=~/workspace/lvp-root/lvp_icd.json`,
+`LD_LIBRARY_PATH` at the extracted lib dir). All
+lavapipe deps resolved against system libs. Same
+software GPU (lavapipe) the §7 renders used; the
+route is recorded so the pair is reproducible, and
+flagged so nobody mistakes the extraction for an
+install.
+
+**Acceptance (§8.4), both legs PASS:**
+- `particles:` placement lines IDENTICAL between the
+  two startup logs — 8 lines each, diff empty (cap /
+  baked / pool / alive and positions all equal: 3×
+  FlamesSmall01 + smoke pairs, pGreenMist01,
+  pGreenMist). The sim proves itself unchanged
+  between arms.
+- The DIAGNOSTIC line appears in the ON log only,
+  verbatim: "particles DIAGNOSTIC:
+  DOVAH_FIRE_DIAG_HDR_EMISSIVE=4 — particle
+  vertex-colour RGB gained x4 (HDR emissive headroom
+  probe; diagnostic only; NOT production
+  presentation; sim, palette, texture and blend
+  unchanged; no bloom in either arm)". OFF log:
+  zero "diagnostic" matches.
+
+**The flame read, measured, not rounded up.** Pixel
+diff of the two frames (1280×720): 2,893 px changed
+(0.314% of the frame) — from the default viewpoint
+very little of the frame carries particle colour at
+all. The strongest changes cluster exactly at the
+visible fire-pit wisp (top-decile delta centroid
+x=884, y=323, beside the standing NPC): OFF mean RGB
+(50.6, 43.9, 37.6) → ON mean (70.1, 63.8, 58.7) —
+about +40% brighter, and the hue stays NEAR-NEUTRAL
+(the R−B spread does not widen toward orange: 13.0 →
+11.4). The crop pair shows the same with eyes: the
+wisp is a pale blue-grey puff in both arms, brighter
+in ON, blue-grey still. **The gain-4 headroom probe
+does NOT recover the vanilla orange read at this
+viewpoint.** Per §8.3's own decision tree, that is
+evidence the missing ingredient is bloom /
+HDR accumulation rather than vertex-colour headroom
+alone — with the stated bound that this viewpoint
+carries only 0.314% particle pixels, so the test is
+weak evidence, not a refutation: a flame-filling
+viewpoint would make the same probe decisive.
+Either way, per §201: NO production colour change
+follows (that gate needs original Skyrim reference
+comparison), the palette stays byte-identical, and
+fire remains NOT phone-verified and NOT finished.
+Ladder status from §8.5 is unchanged except:
+diagnostic probe — visual comparison now PRODUCED,
+outcome as above.

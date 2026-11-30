@@ -271,6 +271,123 @@ DOVAH_FIRE_DIAG_HDR_EMISSIVE=4 ./target/debug/dovah-app --screenshot ~/workspace
 cp /tmp/dovahengine-startup.log ~/workspace/clock-renders/inn-fire-diag-on.startuplog
 ```
 
+## App verification (appended, 2026-11-30 — the staged queue executed)
+
+The §208 dispatch ran the appendix sequence. Headline:
+**the app test FAILED for real on its first run, the
+failure was a format error in this slice, and it is now
+FIXED and green** (commit `f933f4f`). Details, in order:
+
+**Run 1 — blocked by the §210 staleness hazard, in
+reverse.** The first app build failed `E0432: could not
+find 'sound' in 'dovah_esm'` at ui_sound.rs:61. Cause,
+measured: cargo treated dovah-esm as Fresh and reused a
+sibling checkout's rlib — `strings` over every
+`libdovah_esm*.rlib` in the shared target found ZERO
+`SoundIndex` symbols; no shared-target build had ever
+compiled this branch's esm (the 75/75 was a scratch
+target). Cured per the standing rule (touch this
+worktree's dovah-esm sources); esm then compiled from
+here. Jarvis's freshness rule cuts both ways: a green
+"Finished" and a red one can both be about a sibling's
+artifact.
+
+**Run 2 — the acceptance test ran and FAILED.**
+`all_15_menu_sounds_resolve_to_real_wavs`: index built
+from the real ESM (997 SOUN / 2,453 SNDR / 18 SNCT —
+the audit census exactly); 3 names resolved (UIMenuOK,
+UIMenuCancel via SOUN FNAM; UIMenuPrevNext via SOUN
+folder FNAM); **12 names — every SNDR-named one —
+resolved to no file.**
+
+**Root cause, probed, not guessed**
+(`crates/dovah-esm/examples/sndr_chain_probe.rs`,
+committed): SNDR `ANAM` is a **path string**, not a SOUN
+form ID. Census over all 2,453 SNDRs: every ANAM field
+is a string (4,951 fields — the count the first draft
+of `sound.rs` misread as "4,951 links"; retracted in
+the module doc), in three authored shapes (relative to
+`Data\Sound\`; `Data\Sound\`-prefixed; one
+leading-backslash prefixed); none folder-shaped.
+`CNAM` is a constant 0x1eef540a in all 2,453 naming no
+record — not a link. `GNAM` = category confirmed
+(0x00064451 = SNCT AudioCategoryUI). A descriptor
+plays its own ANAM paths directly; the SOUN→SNDR SDSC
+link is category inheritance only.
+
+**The fix (`f933f4f`).** `parse_sndr` collects ANAM
+strings normalized to the FNAM convention
+(`normalize_sound_path`: strip leading `\`, strip
+`Data\Sound\` / `Data\` prefix); `SndrDef.sounds:
+Vec<u32>` → `files: Vec<String>`; resolve's SNDR arm
+maps them directly; `SoundFileRef` owner fields
+renamed `soun_*` → `owner_*`; `ui_sound::chain_string`
+rewritten to the truthful shape. ESM tests rewritten
+to the measured format + a normalization test:
+**dovah-esm 76/76** (was 75; +1 test).
+
+**Run 3 — app acceptance PASSES.** All 15 names
+resolve to real WAVs in `Skyrim - Sounds.bsa` and
+decode (durations 0.43–5.68 s, peaks 0.09–1.00, all
+under category AudioCategoryUI, gain 1.00):
+
+| Name | Via | File (archive path) | s | peak |
+|---|---|---|---|---|
+| UIMenuFocus | SNDR ANAM | sound/fx/ui/focus/ui_general_focus_01.wav | 0.724 | 0.31 |
+| UIMenuOK | SOUN FNAM | sound/fx/ui/ui_menu_ok.wav | 2.006 | 0.65 |
+| UIMenuCancel | SOUN FNAM | sound/fx/ui/ui_menu_cancel.wav | 1.703 | 0.48 |
+| UIMenuBladeOpenSD | SNDR ANAM | sound/fx/ui/blade/open/UI_Menu_Blade_Open_01.wav | 1.009 | 0.36 |
+| UIMenuBladeCloseSD | SNDR ANAM | sound/fx/ui/blade/close/UI_Menu_Blade_Close_01.wav | 1.010 | 0.11 |
+| UIMenuPrevNext | SOUN FNAM (folder) | sound/fx/ui/focus/ui_favorite.wav (folder pick) | 1.328 | 0.67 |
+| UIStartNewGame | SNDR ANAM | sound/FX/UI/UI_StartNewGame.wav | 5.679 | 1.00 |
+| UIQuestActive | SNDR ANAM | sound/FX/UI/UI_Quest_Active.wav | 0.744 | 0.83 |
+| UIQuestInactive | SNDR ANAM | sound/FX/UI/UI_Quest_Inactive.wav | 0.433 | 0.21 |
+| UIObjectiveNew | SNDR ANAM (1 of 3) | sound/FX/UI/UI_Objective_New_02.wav | 2.816 | 0.59 |
+| UIObjectiveFade | SNDR ANAM | sound/FX/XXX_Placeholder_Silence.wav | 1.001 | ~0.00 |
+| UIMapRollover | SNDR ANAM | sound/FX/UI/UI_MapRollover.wav | 0.844 | 0.09 |
+| UIMapRolloverFlyout | SNDR ANAM (1 of 3) | sound/FX/UI/UI_MapRollover_Flyout_01.wav | 3.686 | 0.19 |
+| UIJournalTabsSD | SNDR ANAM | sound/fx/ui/focus/ui_general_focus_01.wav | 0.724 | 0.31 |
+| UIJournalClose | SNDR ANAM (1 of 3) | sound/FX/UI/Journal/Close/UI_Inventory_Close_01.wav | 1.148 | 0.84 |
+
+Data fact, stated plainly: **UIObjectiveFade's only
+authored target is Bethesda's placeholder silence
+file** (`\Data\Sound\FX\XXX_Placeholder_Silence.wav`
+in the ESM bytes). It resolves and decodes exactly as
+authored (1.001 s, peak rounds to 0.00 — effectively
+silent because the game data says so, not because the
+engine failed). The unknown-name leg also passes
+(UINoSuchSound logged once, silent). Playback on this
+box is the designed degradation: no audio device →
+resolve + log (the ALSA failure + "no output device"
+line are in the run log). Remaining filters:
+**ruffle_dialogue 8/8, assets:: 4/4.**
+
+**Binary + desktop evidence.** `cargo build -p
+dovah-app` — first attempt's link was SIGTERMed at
+~29 min (runtime kill; lib already compiled, no
+partial artifact); retry finished in 19m 29s.
+Freshness per §210: md5 `25613f6827b75638ba159f4fddf9bba0`,
+mtime 2026-11-30 22:02:22 UTC (baseline menu binary:
+`10cd0639…`, 19:32 UTC); behaviour markers present
+("ui sound:" strings ×8 — the module exists only on
+this branch — and the fire-diagnostic env string ×2).
+The binary booted the default inn load headlessly and
+rendered 60 frames to a screenshot, exit 0 (the fire
+pair's OFF arm, §8.6 of the fire handoff — same run).
+Cargo.lock gained the rodio tree (+176 lines) during
+these builds; committed with this update so the branch
+locks its own dependency.
+
+**Ladder status (audio slice 1, after this round):**
+ESM chain CORRECTED + VERIFIED against real data
+(76/76 + the 15-name app acceptance); app wiring
+VERIFIED at the resolve-and-log level on a device-less
+desktop; playback with ears, and the phone, remain
+unverified — slice 1 is NOT called phone-verified.
+Music/voices remain separate slices (§201); the
+FFmpeg production LGPL build was not part of this
+queue and has not started.
+
 *— Ultron, 2026-11-30. Nothing here enters either
 protected build; no protected file touched
 (diskcache.rs / facetint.rs / particles.rs / scene.rs /
