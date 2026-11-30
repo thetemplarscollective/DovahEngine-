@@ -65,6 +65,12 @@ mod android;
 /// dovah-hkx spline decoder. One actor, one clip; the general
 /// NPC animation system is a later slice.
 mod anim;
+/// §183 Phase 5 (EDI): the GPU-skinning twin of the anim
+/// slice — same claiming gates, Bevy's stock `SkinnedMesh`
+/// path, behind the disabled-by-default
+/// `DOVAH_GPU_SKINNING=1` flag. Experimental; on the
+/// `gpu-skinning` branch pending Jarvis's merge review.
+mod gpu_skin;
 /// Melee combat (fists + weapons): health from the vanilla
 /// formula, hit detection, damage, death. Private — the
 /// plugin + systems are wired in `lib.rs`.

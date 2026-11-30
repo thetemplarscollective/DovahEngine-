@@ -85,6 +85,7 @@
 //! comparison is §183 Phase 2.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::ecs::prelude::*;
@@ -669,6 +670,43 @@ pub struct OrgnarAnimRig {
     animated_shapes: usize,
 }
 
+/// One shape selected by a claiming walk (see
+/// [`plan_orgnar_claims`]): everything either executor —
+/// the CPU writer's claim in `setup_orgnar_anim`, the GPU
+/// feed build in `gpu_skin::setup_orgnar_gpu` — needs to
+/// claim it, resolved through every gate.
+#[derive(Clone)]
+pub(crate) struct ClaimedShape {
+    pub model_path: String,
+    pub shape_name: String,
+    /// The scene-cache entry this shape paired with.
+    pub entry_handle: Handle<Mesh>,
+    /// The spawned part entity the entry belongs to.
+    pub entity: Entity,
+    /// The retained skin, S−-corrected where the shape
+    /// carries no stored normals (§183 Phase 1).
+    pub skin: RetainedSkin,
+    /// Per-palette-bone bind alignment (see
+    /// [`bind_alignment`]).
+    pub bind_alignment: Vec<NifTransform>,
+    /// Palette-ordered bind matrices (the bind self-check's
+    /// set; the GPU feed build consumes them too).
+    pub bind_mats: Vec<NifTransform>,
+    pub mesh_transform: NifTransform,
+    pub normal_flip: f32,
+    /// The static conversion of the shape (the claim's
+    /// dedicated mesh is cloned from it).
+    pub conv: Mesh,
+}
+
+/// A claiming walk's outcome: the claimed shapes and every
+/// skip, both in walk order, skips carrying the production
+/// reason strings.
+pub(crate) struct ClaimPlan {
+    pub claimed: Vec<ClaimedShape>,
+    pub skipped: Vec<String>,
+}
+
 /// Claim Orgnar's spawned shapes and put them on the idle.
 /// Runs in InGame (registered next to the other per-frame
 /// animation systems); the body is a once-per-cell setup —
@@ -684,6 +722,14 @@ pub fn setup_orgnar_anim(
     mut rig: ResMut<OrgnarAnimRig>,
     parts: Query<(Entity, &NpcPart, &Mesh3d)>,
 ) {
+    // §183 Phase 5: with the GPU path's flag set, the GPU
+    // setup claims Orgnar instead — stand down entirely
+    // (before the once-per-cell latch, so the latch stays
+    // unset and this path could still claim if the flag
+    // were off in a later cell).
+    if crate::gpu_skin::enabled() {
+        return;
+    }
     let (Some(cell), Some(mut assets), Some(progress)) = (cell, assets, progress) else {
         return;
     };
@@ -712,13 +758,6 @@ pub fn setup_orgnar_anim(
         fail("mt_idle does not evaluate at every probe time");
         return;
     }
-    // The HKX reference worlds, for the per-shape bind
-    // alignment: posed worlds are corrected per bone by the
-    // constant that takes reference → bind (see
-    // `bind_alignment`).
-    let reference_locals: Vec<QsTransform> =
-        data.skeleton.bones.iter().map(|b| b.reference).collect();
-    let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
     // The placement's spawned entities, by mesh handle. (One
     // placement spawns each part once; other NPCs sharing the
     // same cached meshes carry their own refs and are filtered
@@ -733,18 +772,106 @@ pub fn setup_orgnar_anim(
         fail("no spawned parts found for the placement");
         return;
     }
+    // The scene's cached sub-mesh entries per part, read
+    // once up front (the claiming walk is pure selection
+    // over these inputs — see `plan_orgnar_claims`).
+    let entries_by_path: HashMap<String, Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>> =
+        orgnar
+            .actor_models
+            .iter()
+            .map(|model_path| {
+                let nif_path = format!("meshes\\{model_path}");
+                let entries = progress.cached_submeshes(&nif_path);
+                (nif_path, entries)
+            })
+            .collect();
+    let plan = plan_orgnar_claims(
+        &mut assets,
+        &data,
+        &orgnar.actor_models,
+        &orgnar.actor_head_parts,
+        &entries_by_path,
+        &entity_by_handle,
+    );
+    let ClaimPlan { claimed, skipped } = plan;
+    if claimed.is_empty() {
+        fail(&format!("no shapes claimed; skipped: {}", skipped.join("; ")));
+        return;
+    }
+    let animated = claimed.len();
+    for c in claimed {
+        // Claim the entity: a dedicated copy of the static
+        // conversion (kept in the main world so the writer
+        // can rewrite it), the retained skin, and the
+        // writer's constants.
+        let mut dedicated = c.conv;
+        dedicated.asset_usage =
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+        let handle = mesh_assets.add(dedicated);
+        commands.entity(c.entity).insert((
+            Mesh3d(handle.clone()),
+            OrgnarAnimShape {
+                skin: c.skin,
+                mesh: handle,
+                mesh_transform: c.mesh_transform,
+                normal_flip: c.normal_flip,
+                bind_alignment: c.bind_alignment,
+                fold: shape_fold(&c.mesh_transform),
+            },
+        ));
+    }
+    startup_log::log(&format!(
+        "anim: Orgnar slice ON — {animated} shapes skinned to mt_idle{}",
+        if skipped.is_empty() {
+            String::new()
+        } else {
+            format!("; skipped: {}", skipped.join("; "))
+        }
+    ));
+    rig.animated_shapes = animated;
+    rig.data = Some(data);
+}
+
+/// The CPU path's claiming walk, extracted from
+/// `setup_orgnar_anim` (§201) so input selection can be
+/// tested directly: given the clip, the actor's model
+/// list, the scene's cached sub-mesh entries and the
+/// spawned-entity map, decide — per shape, through the
+/// pairing / palette / alignment / bind-matrix / S−
+/// correction / bind self-check gates — exactly which
+/// shapes the CPU path claims, and record every skip with
+/// the production reason string. Pure selection: no ECS
+/// writes. `gpu_skin::plan_orgnar_claims` is the GPU
+/// path's twin walk (the temporary duplication Dylan
+/// accepted in §201); the differential test in `gpu_skin`
+/// proves the two select identical inputs.
+pub(crate) fn plan_orgnar_claims(
+    assets: &mut AssetProvider,
+    data: &AnimClipData,
+    actor_models: &[String],
+    actor_head_parts: &[String],
+    entries_by_path: &HashMap<String, Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>>,
+    entity_by_handle: &HashMap<Handle<Mesh>, Entity>,
+) -> ClaimPlan {
+    // The HKX reference worlds, for the per-shape bind
+    // alignment: posed worlds are corrected per bone by the
+    // constant that takes reference → bind (see
+    // `bind_alignment`).
+    let reference_locals: Vec<QsTransform> =
+        data.skeleton.bones.iter().map(|b| b.reference).collect();
+    let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
     // The head's bone-world overrides, built exactly as the
     // scene built them — used for the bind self-check only
     // (the pose itself comes from the sampled worlds).
     let mut override_cache = BoneOverrideCache::default();
-    let overrides = override_cache.bone_overrides(&mut assets, &orgnar.actor_models);
+    let overrides = override_cache.bone_overrides(assets, actor_models);
     let overrides_ref = overrides.as_deref();
 
-    let mut animated = 0usize;
+    let mut claimed: Vec<ClaimedShape> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for model_path in &orgnar.actor_models {
+    for model_path in actor_models {
         let nif_path = format!("meshes\\{model_path}");
-        let entries = progress.cached_submeshes(&nif_path);
+        let entries = entries_by_path.get(&nif_path).cloned().unwrap_or_default();
         if entries.is_empty() {
             continue;
         }
@@ -756,7 +883,7 @@ pub fn setup_orgnar_anim(
             skipped.push(format!("{model_path}: unparseable"));
             continue;
         };
-        let is_head = orgnar.actor_head_parts.iter().any(|h| h == model_path);
+        let is_head = actor_head_parts.iter().any(|h| h == model_path);
         let sub_meshes = if is_head {
             match overrides_ref {
                 Some(map) => nif.meshes_with_bone_overrides(map),
@@ -984,42 +1111,21 @@ pub fn setup_orgnar_anim(
                 skipped.push(format!("{} {}: entity not found", model_path, sub.name));
                 continue;
             };
-            // Claim the entity: a dedicated copy of the static
-            // conversion (kept in the main world so the writer
-            // can rewrite it), the retained skin, and the
-            // writer's constants.
-            let mut dedicated = conv.clone();
-            dedicated.asset_usage =
-                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-            let handle = mesh_assets.add(dedicated);
-            commands.entity(entity).insert((
-                Mesh3d(handle.clone()),
-                OrgnarAnimShape {
-                    skin: (*skin).clone(),
-                    mesh: handle,
-                    mesh_transform: sub.transform,
-                    normal_flip: flip,
-                    bind_alignment: alignment,
-                    fold: shape_fold(&sub.transform),
-                },
-            ));
-            animated += 1;
+            claimed.push(ClaimedShape {
+                model_path: model_path.clone(),
+                shape_name: sub.name.clone(),
+                entry_handle: entry_handle.clone(),
+                entity,
+                skin: (*skin).clone(),
+                bind_alignment: alignment,
+                bind_mats: mats.clone(),
+                mesh_transform: sub.transform,
+                normal_flip: flip,
+                conv: conv.clone(),
+            });
         }
     }
-    if animated == 0 {
-        fail(&format!("no shapes claimed; skipped: {}", skipped.join("; ")));
-        return;
-    }
-    startup_log::log(&format!(
-        "anim: Orgnar slice ON — {animated} shapes skinned to mt_idle{}",
-        if skipped.is_empty() {
-            String::new()
-        } else {
-            format!("; skipped: {}", skipped.join("; "))
-        }
-    ));
-    rig.animated_shapes = animated;
-    rig.data = Some(data);
+    ClaimPlan { claimed, skipped }
 }
 
 /// Per-frame: sample the idle at the current time (looping),

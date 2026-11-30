@@ -94,9 +94,22 @@ impl Plugin for ScreenshotPlugin {
             // screenshot path's AnimTimeOverride poses Orgnar
             // deterministically.
             .init_resource::<crate::anim::OrgnarAnimRig>()
+            .init_resource::<crate::gpu_skin::OrgnarGpuRig>()
             .add_systems(
                 Update,
                 (crate::anim::setup_orgnar_anim, crate::anim::animate_orgnar)
+                    .chain()
+                    .run_if(in_state(crate::AppState::InGame)),
+            )
+            // GPU skinning twin (§183 Phase 5): same split —
+            // PlayerPlugin carries the same lines. Inert
+            // unless DOVAH_GPU_SKINNING=1.
+            .add_systems(
+                Update,
+                (
+                    crate::gpu_skin::setup_orgnar_gpu,
+                    crate::gpu_skin::drive_orgnar_gpu,
+                )
                     .chain()
                     .run_if(in_state(crate::AppState::InGame)),
             )

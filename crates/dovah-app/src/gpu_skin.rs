@@ -39,14 +39,21 @@
 //! The CPU path is otherwise untouched — the merge decision
 //! compares the two paths on equal data.
 //!
-//! Known merge debt, stated up front: the claiming loop
-//! below duplicates `setup_orgnar_anim`'s per-part gates
-//! (pairing, palette, alignment, bind self-check) with the
-//! claim step replaced. If this path merges, the gates
-//! should be factored into one shared claiming walk.
+//! Merge debt, per Dylan's §201 ruling: the claiming
+//! walk below (`plan_orgnar_claims`) duplicates
+//! `anim::plan_orgnar_claims` gate for gate — ACCEPTED
+//! temporarily behind the disabled flag, on the condition
+//! that differential tests prove the two walks select
+//! identical inputs (`claiming_paths_select_identical_inputs`
+//! in this module's tests: clean data, a corrupted cache
+//! entry, a missing entity). The duplication must be
+//! removed before broad NPC generalization: one shared
+//! claiming walk producing a `ClaimPlan`, with the CPU
+//! writer and the GPU feed as its two executors (the
+//! dedup plan is spelled out in the Phase 5 handoff).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bevy::asset::{Assets, Handle};
 use bevy::ecs::prelude::*;
@@ -62,7 +69,7 @@ use dovah_nif::{NifFile, RetainedSkin, Transform as NifTransform};
 
 use crate::anim::{
     bind_alignment, clip_evaluates, compose_bone_worlds, load_idle_clip, pose_attributes,
-    virtual_raw_normals, AnimClipData, ORGNAR_FORM_ID,
+    virtual_raw_normals, AnimClipData, ClaimPlan, ClaimedShape, ORGNAR_FORM_ID,
 };
 use crate::assets::AssetProvider;
 use crate::cell::CellData;
@@ -347,9 +354,6 @@ pub fn setup_orgnar_gpu(
         fail("mt_idle does not evaluate at every probe time");
         return;
     }
-    let reference_locals: Vec<QsTransform> =
-        data.skeleton.bones.iter().map(|b| b.reference).collect();
-    let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
     let mut entity_by_handle: HashMap<Handle<Mesh>, Entity> = HashMap::new();
     for (entity, part, mesh3d) in parts.iter() {
         if part.ref_form_id == orgnar.ref_form_id {
@@ -360,15 +364,156 @@ pub fn setup_orgnar_gpu(
         fail("no spawned parts found for the placement");
         return;
     }
+    // The scene's cached sub-mesh entries per part, read
+    // once up front (the claiming walk is pure selection
+    // over these inputs — see `plan_orgnar_claims`).
+    let entries_by_path: HashMap<String, Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>> =
+        orgnar
+            .actor_models
+            .iter()
+            .map(|model_path| {
+                let nif_path = format!("meshes\\{model_path}");
+                let entries = progress.cached_submeshes(&nif_path);
+                (nif_path, entries)
+            })
+            .collect();
+    let plan = plan_orgnar_claims(
+        &mut assets,
+        &data,
+        &orgnar.actor_models,
+        &orgnar.actor_head_parts,
+        &entries_by_path,
+        &entity_by_handle,
+    );
+    let ClaimPlan { claimed, skipped } = plan;
+    if claimed.is_empty() {
+        fail(&format!("no shapes claimed; skipped: {}", skipped.join("; ")));
+        return;
+    }
+    let animated = claimed.len();
+    for c in claimed {
+        // GPU claim: a dedicated mesh carrying the feed
+        // (the static conversion's UVs/indices/material
+        // pairing, with pre-skinned bind attributes and
+        // the joint attributes added), per-shape joint
+        // entities as children of the part entity (their
+        // GlobalTransforms then carry the placement
+        // exactly once — Bevy's skin matrices are
+        // joint-global × IBM, with no mesh factor), and
+        // the SkinnedMesh binding.
+        let feed = build_gpu_feed(&c.skin, &c.bind_mats, &c.mesh_transform, c.normal_flip);
+        if feed.dropped_weight > 0.01 {
+            startup_log::log(&format!(
+                "gpu-skin: {} {}: top-4 influence cut dropped {:.4} total weight",
+                c.model_path, c.shape_name, feed.dropped_weight
+            ));
+        }
+        let mut dedicated = c.conv;
+        dedicated.asset_usage =
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
+        dedicated.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            VertexAttributeValues::Float32x3(feed.positions.clone()),
+        );
+        if feed.normals.len() == feed.positions.len() {
+            dedicated.insert_attribute(
+                Mesh::ATTRIBUTE_NORMAL,
+                VertexAttributeValues::Float32x3(feed.normals.clone()),
+            );
+        }
+        if feed.tangents.len() == feed.positions.len() {
+            dedicated.insert_attribute(
+                Mesh::ATTRIBUTE_TANGENT,
+                VertexAttributeValues::Float32x4(feed.tangents.clone()),
+            );
+        }
+        dedicated.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_INDEX,
+            VertexAttributeValues::Uint16x4(feed.joint_indices.clone()),
+        );
+        dedicated.insert_attribute(
+            Mesh::ATTRIBUTE_JOINT_WEIGHT,
+            VertexAttributeValues::Float32x4(feed.joint_weights.clone()),
+        );
+        let handle = mesh_assets.add(dedicated);
+        let ibp = ibp_assets.add(SkinnedMeshInverseBindposes::from(
+            feed.inverse_bindposes.clone(),
+        ));
+        let mut joints = Vec::with_capacity(c.skin.bone_names.len());
+        for _ in &c.skin.bone_names {
+            let e = commands
+                .spawn((Transform::IDENTITY, OrgnarGpuJoint))
+                .id();
+            commands.entity(c.entity).add_child(e);
+            joints.push(e);
+        }
+        commands.entity(c.entity).insert((
+            Mesh3d(handle),
+            SkinnedMesh {
+                inverse_bindposes: ibp,
+                joints: joints.clone(),
+            },
+            OrgnarGpuShape {
+                skin: c.skin,
+                bind_alignment: c.bind_alignment,
+                mesh_transform: c.mesh_transform,
+                joints,
+            },
+        ));
+    }
+    startup_log::log(&format!(
+        "gpu-skin: Orgnar slice ON — {animated} shapes on the GPU path (mt_idle){}",
+        if skipped.is_empty() {
+            String::new()
+        } else {
+            format!("; skipped: {}", skipped.join("; "))
+        }
+    ));
+    rig.animated_shapes = animated;
+    rig.data = Some(data);
+}
+
+/// The GPU path's claiming walk — the twin of
+/// `anim::plan_orgnar_claims` (the temporary duplication
+/// Dylan accepted in §201, behind the disabled
+/// `DOVAH_GPU_SKINNING=1` path), extracted from
+/// `setup_orgnar_gpu` so input selection can be tested
+/// directly. Gate for gate it is the CPU walk: pairing /
+/// palette / alignment / bind-matrix / S− correction /
+/// bind self-check, with the same skip reason strings.
+/// The differential test below
+/// (`claiming_paths_select_identical_inputs`) proves the
+/// two walks select identical inputs; the dedup plan in
+/// the Phase 5 handoff retires this copy before broad
+/// NPC generalization.
+pub(crate) fn plan_orgnar_claims(
+    assets: &mut AssetProvider,
+    data: &AnimClipData,
+    actor_models: &[String],
+    actor_head_parts: &[String],
+    entries_by_path: &HashMap<String, Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>>,
+    entity_by_handle: &HashMap<Handle<Mesh>, Entity>,
+) -> ClaimPlan {
+    // The HKX reference worlds, for the per-shape bind
+    // alignment: posed worlds are corrected per bone by the
+    // constant that takes reference → bind (see
+    // `anim::bind_alignment`).
+    let reference_locals: Vec<QsTransform> =
+        data.skeleton.bones.iter().map(|b| b.reference).collect();
+    let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+    // The head's bone-world overrides, built exactly as
+    // the scene built them — used for the bind self-check
+    // only (the pose itself comes from the sampled
+    // worlds).
     let mut override_cache = BoneOverrideCache::default();
-    let overrides = override_cache.bone_overrides(&mut assets, &orgnar.actor_models);
+    let overrides = override_cache.bone_overrides(assets, actor_models);
     let overrides_ref = overrides.as_deref();
 
-    let mut animated = 0usize;
+    let mut claimed: Vec<ClaimedShape> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    for model_path in &orgnar.actor_models {
+    for model_path in actor_models {
         let nif_path = format!("meshes\\{model_path}");
-        let entries = progress.cached_submeshes(&nif_path);
+        let entries = entries_by_path.get(&nif_path).cloned().unwrap_or_default();
         if entries.is_empty() {
             continue;
         }
@@ -380,7 +525,7 @@ pub fn setup_orgnar_gpu(
             skipped.push(format!("{model_path}: unparseable"));
             continue;
         };
-        let is_head = orgnar.actor_head_parts.iter().any(|h| h == model_path);
+        let is_head = actor_head_parts.iter().any(|h| h == model_path);
         let sub_meshes = if is_head {
             match overrides_ref {
                 Some(map) => nif.meshes_with_bone_overrides(map),
@@ -581,91 +726,21 @@ pub fn setup_orgnar_gpu(
                 skipped.push(format!("{} {}: entity not found", model_path, sub.name));
                 continue;
             };
-            // GPU claim: a dedicated mesh carrying the feed
-            // (the static conversion's UVs/indices/material
-            // pairing, with pre-skinned bind attributes and
-            // the joint attributes added), per-shape joint
-            // entities as children of the part entity (their
-            // GlobalTransforms then carry the placement
-            // exactly once — Bevy's skin matrices are
-            // joint-global × IBM, with no mesh factor), and
-            // the SkinnedMesh binding.
-            let feed = build_gpu_feed(skin, mats, &sub.transform, flip);
-            if feed.dropped_weight > 0.01 {
-                startup_log::log(&format!(
-                    "gpu-skin: {} {}: top-4 influence cut dropped {:.4} total weight",
-                    model_path, sub.name, feed.dropped_weight
-                ));
-            }
-            let mut dedicated = conv.clone();
-            dedicated.asset_usage =
-                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
-            dedicated.insert_attribute(
-                Mesh::ATTRIBUTE_POSITION,
-                VertexAttributeValues::Float32x3(feed.positions.clone()),
-            );
-            if feed.normals.len() == feed.positions.len() {
-                dedicated.insert_attribute(
-                    Mesh::ATTRIBUTE_NORMAL,
-                    VertexAttributeValues::Float32x3(feed.normals.clone()),
-                );
-            }
-            if feed.tangents.len() == feed.positions.len() {
-                dedicated.insert_attribute(
-                    Mesh::ATTRIBUTE_TANGENT,
-                    VertexAttributeValues::Float32x4(feed.tangents.clone()),
-                );
-            }
-            dedicated.insert_attribute(
-                Mesh::ATTRIBUTE_JOINT_INDEX,
-                VertexAttributeValues::Uint16x4(feed.joint_indices.clone()),
-            );
-            dedicated.insert_attribute(
-                Mesh::ATTRIBUTE_JOINT_WEIGHT,
-                VertexAttributeValues::Float32x4(feed.joint_weights.clone()),
-            );
-            let handle = mesh_assets.add(dedicated);
-            let ibp = ibp_assets.add(SkinnedMeshInverseBindposes::from(
-                feed.inverse_bindposes.clone(),
-            ));
-            let mut joints = Vec::with_capacity(skin.bone_names.len());
-            for _ in &skin.bone_names {
-                let e = commands
-                    .spawn((Transform::IDENTITY, OrgnarGpuJoint))
-                    .id();
-                commands.entity(entity).add_child(e);
-                joints.push(e);
-            }
-            commands.entity(entity).insert((
-                Mesh3d(handle),
-                SkinnedMesh {
-                    inverse_bindposes: ibp,
-                    joints: joints.clone(),
-                },
-                OrgnarGpuShape {
-                    skin: (*skin).clone(),
-                    bind_alignment: alignment,
-                    mesh_transform: sub.transform,
-                    joints,
-                },
-            ));
-            animated += 1;
+            claimed.push(ClaimedShape {
+                model_path: model_path.clone(),
+                shape_name: sub.name.clone(),
+                entry_handle: entry_handle.clone(),
+                entity,
+                skin: (*skin).clone(),
+                bind_alignment: alignment,
+                bind_mats: mats.clone(),
+                mesh_transform: sub.transform,
+                normal_flip: flip,
+                conv: conv.clone(),
+            });
         }
     }
-    if animated == 0 {
-        fail(&format!("no shapes claimed; skipped: {}", skipped.join("; ")));
-        return;
-    }
-    startup_log::log(&format!(
-        "gpu-skin: Orgnar slice ON — {animated} shapes on the GPU path (mt_idle){}",
-        if skipped.is_empty() {
-            String::new()
-        } else {
-            format!("; skipped: {}", skipped.join("; "))
-        }
-    ));
-    rig.animated_shapes = animated;
-    rig.data = Some(data);
+    ClaimPlan { claimed, skipped }
 }
 
 /// Per-frame: sample the idle at the current time (same
@@ -953,6 +1028,265 @@ mod tests {
         assert_eq!(n_shapes, 15, "Orgnar's claimed set is 15 shapes");
         assert!(worst_pos < 1e-3, "position parity bound: {worst_pos}");
         assert!(worst_nrm < 0.5, "normal parity bound: {worst_nrm}");
+    }
+
+    /// Fabricated claiming inputs over the real Orgnar
+    /// data: the scene-cache entries the scene would have
+    /// built for his parts (converted sub-meshes with the
+    /// head's bone overrides applied, as the scene built
+    /// them, with their captured bind positions, in
+    /// enumeration order) and one spawned entity per entry.
+    struct ClaimInputs {
+        models: NpcModels,
+        data: AnimClipData,
+        entries_by_path: HashMap<String, Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>>,
+        entity_by_handle: HashMap<Handle<Mesh>, Entity>,
+        // Keeps the fabricated entities' ids meaningful for
+        // the test's duration (the maps above hold the ids).
+        #[allow(dead_code)]
+        world: World,
+        #[allow(dead_code)]
+        mesh_assets: Assets<Mesh>,
+    }
+
+    fn claim_inputs() -> ClaimInputs {
+        let dir = test_data();
+        let mut assets = AssetProvider::new(&dir);
+        let plugin = dovah_esm::Plugin::open(&dir.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        index.set_facegen_files(assets.facegen_form_ids());
+        let models = crate::npc::resolve_npc(&plugin, &index, ORGNAR_FORM_ID)
+            .expect("Orgnar resolves through the real chain");
+        let data = load_idle_clip(&mut assets).expect("mt_idle loads");
+        let mut override_cache = BoneOverrideCache::default();
+        let overrides = override_cache.bone_overrides(&mut assets, &models.parts);
+        let mut mesh_assets = Assets::<Mesh>::default();
+        let mut world = World::new();
+        let mut entries_by_path = HashMap::new();
+        let mut entity_by_handle = HashMap::new();
+        for part in &models.parts {
+            let nif_path = format!("meshes\\{part}");
+            let bytes = assets
+                .read_file(&nif_path)
+                .unwrap_or_else(|| panic!("part {part} readable"));
+            let nif = NifFile::from_bytes(&bytes).expect("part parses");
+            let is_head = models.head_parts.iter().any(|h| h == part);
+            let sub_meshes = if is_head {
+                match &overrides {
+                    Some(map) => nif.meshes_with_bone_overrides(map),
+                    None => nif.meshes(),
+                }
+            } else {
+                nif.meshes()
+            };
+            let mut entries = Vec::new();
+            for sub in &sub_meshes {
+                let Some(conv) = convert::nif_mesh_to_bevy(sub) else {
+                    continue;
+                };
+                let positions = match conv.attribute(Mesh::ATTRIBUTE_POSITION) {
+                    Some(VertexAttributeValues::Float32x3(v)) => v.clone(),
+                    _ => continue,
+                };
+                let handle = mesh_assets.add(conv);
+                let entity = world.spawn_empty().id();
+                entity_by_handle.insert(handle.clone(), entity);
+                entries.push((handle, Arc::new(positions)));
+            }
+            entries_by_path.insert(nif_path, entries);
+        }
+        ClaimInputs {
+            models,
+            data,
+            entries_by_path,
+            entity_by_handle,
+            world,
+            mesh_assets,
+        }
+    }
+
+    fn transform_eq(a: &NifTransform, b: &NifTransform) -> bool {
+        a.translation == b.translation && a.rotation == b.rotation && a.scale == b.scale
+    }
+
+    fn skin_eq(a: &RetainedSkin, b: &RetainedSkin) -> bool {
+        a.bone_names == b.bone_names
+            && a.raw_positions == b.raw_positions
+            && a.raw_normals == b.raw_normals
+            && a.raw_tangents == b.raw_tangents
+            && a.vertex_weights == b.vertex_weights
+            && a.bone_skins.len() == b.bone_skins.len()
+            && a.bone_skins
+                .iter()
+                .zip(b.bone_skins.iter())
+                .all(|(x, y)| transform_eq(x, y))
+            && transform_eq(&a.geom_skin, &b.geom_skin)
+    }
+
+    fn assert_plans_identical(cpu: &ClaimPlan, gpu: &ClaimPlan, scenario: &str) {
+        let keys = |p: &ClaimPlan| {
+            p.claimed
+                .iter()
+                .map(|c| (c.model_path.clone(), c.shape_name.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(cpu),
+            keys(gpu),
+            "{scenario}: claimed (part, shape) sequences differ"
+        );
+        assert_eq!(cpu.skipped, gpu.skipped, "{scenario}: skip lists differ");
+        for (a, b) in cpu.claimed.iter().zip(gpu.claimed.iter()) {
+            assert!(
+                skin_eq(&a.skin, &b.skin),
+                "{scenario}: {} {}: corrected skins differ",
+                a.model_path,
+                a.shape_name
+            );
+            assert_eq!(
+                a.bind_alignment.len(),
+                b.bind_alignment.len(),
+                "{scenario}: alignment lengths differ"
+            );
+            assert!(
+                a.bind_alignment
+                    .iter()
+                    .zip(b.bind_alignment.iter())
+                    .all(|(x, y)| transform_eq(x, y)),
+                "{scenario}: {} {}: bind alignments differ",
+                a.model_path,
+                a.shape_name
+            );
+            assert_eq!(
+                a.bind_mats.len(),
+                b.bind_mats.len(),
+                "{scenario}: bind-matrix counts differ"
+            );
+            assert!(
+                a.bind_mats
+                    .iter()
+                    .zip(b.bind_mats.iter())
+                    .all(|(x, y)| transform_eq(x, y)),
+                "{scenario}: {} {}: bind matrices differ",
+                a.model_path,
+                a.shape_name
+            );
+            assert_eq!(a.normal_flip, b.normal_flip, "{scenario}: flips differ");
+            assert_eq!(a.entity, b.entity, "{scenario}: entities differ");
+            assert!(
+                transform_eq(&a.mesh_transform, &b.mesh_transform),
+                "{scenario}: mesh transforms differ"
+            );
+        }
+    }
+
+    /// Dylan's §201 condition for the temporary claiming
+    /// duplication: the CPU walk (`anim::plan_orgnar_claims`)
+    /// and the GPU walk (`plan_orgnar_claims` here) must
+    /// select IDENTICAL inputs. Three scenarios over the
+    /// real Orgnar data: clean inputs (the production
+    /// outcome — 15 claimed shapes), one part's cached
+    /// bind positions corrupted (the pairing gate must
+    /// reject that whole part on both paths, same reason),
+    /// and one claimed shape's entity missing (both paths
+    /// skip exactly that shape, same reason). Claimed
+    /// shapes are compared field-for-field (corrected
+    /// skins, alignments, bind matrices), not just counted.
+    #[test]
+    fn claiming_paths_select_identical_inputs() {
+        let inputs = claim_inputs();
+        let mut assets = AssetProvider::new(&test_data());
+        let run_both = |entries_by_path: &HashMap<
+            String,
+            Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>,
+        >,
+                        entity_by_handle: &HashMap<Handle<Mesh>, Entity>| {
+            let cpu = crate::anim::plan_orgnar_claims(
+                &mut assets,
+                &inputs.data,
+                &inputs.models.parts,
+                &inputs.models.head_parts,
+                entries_by_path,
+                entity_by_handle,
+            );
+            let gpu = plan_orgnar_claims(
+                &mut assets,
+                &inputs.data,
+                &inputs.models.parts,
+                &inputs.models.head_parts,
+                entries_by_path,
+                entity_by_handle,
+            );
+            (cpu, gpu)
+        };
+
+        // Scenario 1 — clean inputs: the production outcome.
+        let (cpu, gpu) = run_both(&inputs.entries_by_path, &inputs.entity_by_handle);
+        assert_plans_identical(&cpu, &gpu, "clean");
+        assert_eq!(
+            cpu.claimed.len(),
+            15,
+            "clean: Orgnar's claimed set is 15 shapes (the §186 production set)"
+        );
+
+        // Scenario 2 — corrupt the first cached entry of
+        // the part contributing the most claimed shapes:
+        // every bind position shifted 5 cm, far past the
+        // pairing gate's 1e-4 tolerance.
+        let mut part_claim_counts: HashMap<&str, usize> = HashMap::new();
+        for c in &cpu.claimed {
+            *part_claim_counts.entry(c.model_path.as_str()).or_default() += 1;
+        }
+        let (victim_path, victim_count) = part_claim_counts
+            .iter()
+            .max_by_key(|(_, n)| *n)
+            .map(|(p, n)| (*p, *n))
+            .expect("some part claims shapes");
+        let victim_key = format!("meshes\\{victim_path}");
+        let mut corrupted = inputs.entries_by_path.clone();
+        {
+            let entries = corrupted
+                .get_mut(&victim_key)
+                .expect("victim part has cache entries");
+            let (handle, positions) = &entries[0];
+            let shifted: Vec<[f32; 3]> = positions
+                .iter()
+                .map(|p| [p[0] + 0.05, p[1], p[2]])
+                .collect();
+            entries[0] = (handle.clone(), Arc::new(shifted));
+        }
+        let (cpu2, gpu2) = run_both(&corrupted, &inputs.entity_by_handle);
+        assert_plans_identical(&cpu2, &gpu2, "corrupted entry");
+        assert_eq!(
+            cpu2.claimed.len(),
+            15 - victim_count,
+            "corrupted entry: the victim part's shapes are all rejected"
+        );
+        assert!(
+            cpu2.skipped
+                .iter()
+                .any(|s| s == &format!("{victim_path}: pairing verification failed")),
+            "corrupted entry: pairing skip recorded; skips were: {:?}",
+            cpu2.skipped
+        );
+
+        // Scenario 3 — the first claimed shape's entity is
+        // missing from the spawned map.
+        let first = &cpu.claimed[0];
+        let mut no_entity = inputs.entity_by_handle.clone();
+        no_entity.remove(&first.entry_handle);
+        let (cpu3, gpu3) = run_both(&inputs.entries_by_path, &no_entity);
+        assert_plans_identical(&cpu3, &gpu3, "missing entity");
+        assert_eq!(cpu3.claimed.len(), 14, "missing entity: exactly one shape lost");
+        assert!(
+            cpu3.skipped.iter().any(|s| s
+                == &format!(
+                    "{} {}: entity not found",
+                    first.model_path, first.shape_name
+                )),
+            "missing entity: skip recorded; skips were: {:?}",
+            cpu3.skipped
+        );
     }
 
     /// The population question, function scope (the §176

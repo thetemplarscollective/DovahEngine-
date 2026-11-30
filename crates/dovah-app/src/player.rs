@@ -513,6 +513,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Stamina>()
             .init_resource::<crate::anim::OrgnarAnimRig>()
+            .init_resource::<crate::gpu_skin::OrgnarGpuRig>()
             .add_systems(Startup, grab_mouse)
             .add_systems(Update, (mouse_look, keyboard_move, cursor_toggle).chain())
             // Water flow: the river's UV scroll (water.rs).
@@ -549,6 +550,18 @@ impl Plugin for PlayerPlugin {
             .add_systems(
                 Update,
                 (crate::anim::setup_orgnar_anim, crate::anim::animate_orgnar)
+                    .chain()
+                    .run_if(in_state(crate::AppState::InGame)),
+            )
+            // GPU skinning twin (§183 Phase 5): inert unless
+            // DOVAH_GPU_SKINNING=1 — its setup stands the CPU
+            // pair down and claims Orgnar for the GPU path.
+            .add_systems(
+                Update,
+                (
+                    crate::gpu_skin::setup_orgnar_gpu,
+                    crate::gpu_skin::drive_orgnar_gpu,
+                )
                     .chain()
                     .run_if(in_state(crate::AppState::InGame)),
             )
