@@ -14189,3 +14189,66 @@ camera-facing quads, inn slice first, authored data only)
 AFTER his clock wiring lands. Fire step 1 status:
 RESEARCHED → IMPLEMENTED → INDEPENDENTLY VERIFIED (phone
 n/a — parse layer).
+
+## §185 — EDI §183 Phases 1+3: S− correction written + measured; flaky test root-caused (2026-11-29)
+
+PHASE 1 (S− correction) — CODE COMPLETE, correction tests
+MEASURED GREEN in a worktree anim-filter run; final-state
+runs + landing PENDING (see below). anim.rs gains
+virtual_raw_normals(): per vertex, back-solve the raw
+Skyrim-space normal field whose bind-pose blend reproduces
+the static conversion's normal — field = (Σ w_b·R_b)⁻¹ ·
+R_mtᵀ · Aᵀ · (flip · n_static), unnormalized blend;
+weightless/near-singular vertices fall back to the
+un-blended target and are COUNTED; non-finite input or
+length mismatch fails closed. Setup claims S− shapes with
+a corrected skin clone (positions/weights untouched); the
+bind self-check now covers normals for ALL claimed shapes.
+MEASURED (worktree at HEAD + the change): bind max angle
+vs the static conversion worst 0.02798° across the six S−
+shapes = the byte-packing quantum; travel vs the old
+static hold — hands max 55.67°/mean 24.0°, feet 34.8/16.4,
+body 30.9/14.2, shoe 34.1/19.9, torso underlay 14.1/10.5,
+head 14.7/2.4 — matching §181's audit error figures to
+~0.03° (the old error WAS the missing travel). Fallbacks
+0; positions assert_eq-identical to the uncorrected path.
+The module doc records §175 as history (D1). BOUNDARY:
+the final file state (with the Phase 3 fix + a tightened
+0.05° bind bound, whose pass is arithmetic from the
+recorded 0.02798°) has NOT had its anim-filter or
+full-suite run — the evening's build-lock saturation (four
+30-min with_lock timeouts across the team, one SIGTERM'd
+queue wait, a VM restart that wiped /tmp) blocked them.
+Code sits UNCOMMITTED in the main tree; landing sequence
+is Jarvis's (anim-filter → full suite → two commits).
+PHASE 3 (flaky test) — ROOT-CAUSED, D5 satisfied on
+mechanism. Reproduced in a filtered run: orgnar_idle_proofs
+panicked at its closing COST assert — per_frame_ms 53.86
+vs the 50 ms bound, every data assertion green. Mechanism:
+the section timed 50 iterations in one wall-clock span and
+asserted the MEAN; quiet-box cost is 8.65 ms (§176), so
+the bound is ~5.8× unloaded cost, and co-tenant load on
+the 1.5-CPU cell multiplies wall time directly (6.2× in
+the reproduction). Ruled out on evidence: shared-state
+interference, a race in the code under test (pure
+functions; geometric proofs passed in the same run), anim
+nondeterminism. Fix (test-only, written): time each
+iteration; assert the unchanged 50 ms bound against the
+MINIMUM (contention only adds time; a real regression
+raises the minimum too); mean still printed. Dylan's rule
+— the corrected reference is not "independently verified"
+until this is resolved — is met on mechanism + fix; the
+green-run evidence lands with the commits.
+PHASE 2: the GPU prototype is PREPARED for the corrected
+reference (verbatim solver copy, per-shape class tagging,
+EDI_CLASS / EDI_SHAPES=all15 / EDI_CAM=wide; both §175
+smooth-normal fallbacks reworded UNEXPECTED — they should
+never fire now); renders not run (lock). PHASE 4: the
+bone-scale census tool is WRITTEN (examples/
+edi_bone_scale_census.rs — HKX reference scale triples +
+composed bind palette per family, >1e-3 flags; stated
+limitation: clip scale tracks are an unproven decoder
+channel, so the census covers authored/bind scale); not
+run (lock). PHASE 5: not started — correctly gated on
+Phases 1–2 landing. Nothing touched protected builds; no
+scene.rs/lib.rs/player.rs edits by EDI.
