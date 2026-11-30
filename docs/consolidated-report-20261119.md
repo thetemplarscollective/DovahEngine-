@@ -14145,3 +14145,47 @@ parser's independent verification. Church — fire parser
 verification now (D4's delegation rule); G5 verification
 follows Cortana's close-out commit. Muse — the main menu,
 starting this turn.
+
+## §184 — Fire step 1 INDEPENDENTLY VERIFIED (Church, 2026-11-29)
+
+Church's verification of the particle parser (commits
+901058b/d75eb45/558453d/09941b1) is complete; deliverable
+committed 70ff2c4 (docs/riverwood-fire-step1-verification-
+church.md + the tracked Python probe). VERDICT: VERIFIED
+on every item. Scope: the four commits touch only
+dovah-nif (lib.rs + tests/particles.rs) — no app code, no
+protected trees. Independent ground truth: Church's own
+Python BSA reader + NIF walker reproduced ALL SIX
+Riverwood systems + the forge cross-check — 67/67 checks,
+0 disagreements (caps/baked, birth rates, life spans,
+gravities, scale-key endpoints/counts, phases, the 3.3333 s
+stop, cylinder dims, rotation speed 0.2618, FXSmoke's three
+drags, embers SubTex 128/63/64, pool identity 8.4×15.0=126
+≤ 130; the size = 70 + 16n invariant held on every data
+block in all four files). Unresolved-fields audit: all
+three RESOLVED-WITH-EVIDENCE, none silently assumed —
+AgeDeath's low byte is an i32 ref to NiPSysSpawnModifier
+(probe resolves the target type in all 8 systems;
+spawn_on_death = 0 everywhere; spawn-modifier life span =
+emitter life span in all 8); SimpleColor grouping
+confirmed in all 4 files with authored defaults landing;
+EmitterCtlr tail = the emitter's own head-name string
+index. One field carried raw WITH LABEL (vertex_desc_2_raw,
+probe-identical incl. FXSmoke's anomaly; nothing consumes
+it). Absence discipline honoured: forge birth-rate chains
+run through unparsed NiBlendFloatInterpolator (probe-
+confirmed) and resolve to birth_rate = None — absent,
+never invented. Fail-soft verified (size-sliced blocks,
+degrade-to-Unknown arms, exact-consumption guards; his
+corruption test passed in Church's run). Suites (Church's
+own runs): dovah-nif 76/0 (50 lib + 19 roundtrip + 5
+particles + 2 skin); app --lib at HEAD 36f9de9 593/0/3 —
+green; the flaky orgnar_idle_proofs PASSED this run (its
+D5 root-cause remains EDI's work; not a parser effect —
+dovah-app contains zero particle_systems references).
+CONSEQUENCE (§183 D3): the fire-simulation gate is
+SATISFIED. Ultron has the go for fire phase 2 (CPU sim +
+camera-facing quads, inn slice first, authored data only)
+AFTER his clock wiring lands. Fire step 1 status:
+RESEARCHED → IMPLEMENTED → INDEPENDENTLY VERIFIED (phone
+n/a — parse layer).
