@@ -244,13 +244,17 @@ zero playback — but PlaySound plumbing already runs
 end-to-end in all three menu bridges; only the consumer is
 missing. Slice 1 (UI sounds) is FULLY UNBLOCKED: all 15
 PlaySound names resolve EDID → SOUN/SNDR → WAV (wiring
-table in the audit). OPEN DECISIONS (Dylan's, §198):
-(i) the xWMA decode route — gates music playback and
-voice playback entirely; (ii) if offline conversion is
-the route, whether voice conversion may be selective
-(Riverwood speakers first). Lip-sync internals and the
-placed-emitter ambience census are named open probes for
-slices 2–3. Dylan's requirement, verbatim
+table in the audit). DECODE ROUTE DECIDED (§201, Dylan on Report #14):
+minimal LGPL-configured FFmpeg decoder, subject to
+successful tests on real xWMA and FUZ samples. Offline
+conversion of all audio NOT required; original
+compressed assets, FUZ lip data, and runtime loading
+from Dylan's files preserved. Desktop prototype first,
+then Android ARM64 with bounded caching and correct
+licensing. Music and voices proceed as separately
+verified slices behind the WAV UI-sounds slice.
+Lip-sync internals and the placed-emitter ambience
+census remain named open probes for slices 2–3. Dylan's requirement, verbatim
 on file (`dylan-audio-requirement-20261130.md`): the
 ORIGINAL Skyrim SE sound system — soundtrack, NPC voices,
 menu sounds, footsteps, ambience, water, fire, weather,
