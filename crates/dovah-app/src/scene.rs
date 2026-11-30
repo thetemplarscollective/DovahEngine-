@@ -136,6 +136,45 @@ impl TerrainHeights {
     }
 }
 
+/// Water surface levels for an exterior scene, for the
+/// player's swim test (movement slice 2c, §183 D2): the
+/// resolved surfaces of `CellData::waters` — the very
+/// surfaces the renderer draws as planes — so movement
+/// and the visible water can never disagree about where
+/// the surface is. Levels are stored in record units on
+/// [`dovah_esm::water::WaterSurface`] and converted to
+/// metres on query, the same conversion
+/// [`crate::water::water_plane_mesh`] applies.
+#[derive(Resource)]
+pub struct WaterLevels {
+    surfaces: Vec<dovah_esm::water::WaterSurface>,
+}
+
+impl WaterLevels {
+    pub fn new(waters: &[dovah_esm::water::WaterSurface]) -> Self {
+        WaterLevels {
+            surfaces: waters.to_vec(),
+        }
+    }
+
+    /// Water height (metres, Bevy Y) at a Bevy-space
+    /// (x, z). `None` where the loaded block has no water
+    /// surface for that cell (including cells whose
+    /// terrain never dips below their level — those draw
+    /// no surface and hold no swimmable water).
+    pub fn level_at(&self, x: f32, z: f32) -> Option<f32> {
+        // Bevy -> Skyrim cell, the TerrainHeights mapping.
+        let sky_x = x * coords::SKYRIM_UNITS_PER_METER;
+        let sky_y = -z * coords::SKYRIM_UNITS_PER_METER;
+        let gx = (sky_x / CELL_SPAN).floor() as i32;
+        let gy = (sky_y / CELL_SPAN).floor() as i32;
+        self.surfaces
+            .iter()
+            .find(|s| s.grid == (gx, gy))
+            .map(|s| s.level / coords::SKYRIM_UNITS_PER_METER)
+    }
+}
+
 /// What the scene build produced, for the report.
 #[derive(Debug, Default, Resource)]
 pub struct SceneSummary {
@@ -2973,7 +3012,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 bevy::transform::components::Transform::IDENTITY,
                 instance,
                 SceneEntity,
-                bevy::render::view::NoFrustumCulling,
+                bevy::camera::visibility::NoFrustumCulling,
             ));
         }
     }
@@ -5778,6 +5817,16 @@ pub(crate) fn spawn_chunk(
             commands.insert_resource(TerrainHeights::new(&cell.lands));
         } else {
             commands.remove_resource::<TerrainHeights>();
+        }
+        // Slice 2c: the swim test reads the same resolved
+        // water surfaces the renderer draws. Inserted only
+        // when the scene has surfaces; removed otherwise,
+        // like TerrainHeights above — a stale level from a
+        // previous scene must never make an inn swimmable.
+        if exterior && !cell.waters.is_empty() {
+            commands.insert_resource(WaterLevels::new(&cell.waters));
+        } else {
+            commands.remove_resource::<WaterLevels>();
         }
         *summary = built_summary;
         // Rendering round 3: flush the merged meshes (one

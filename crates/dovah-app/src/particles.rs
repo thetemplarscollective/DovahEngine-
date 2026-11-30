@@ -27,9 +27,13 @@
 //!   (Gamebryo calls the field a radius; the register calls
 //!   it "size").
 //! - D-P2: SimpleColor alpha = stop-alpha interpolation ×
-//!   the fade-in/fade-out envelope (both authored; the
-//!   stops' own alphas already run 0/peak/0 on the hearth
-//!   systems, so the envelope mostly reinforces the arc).
+//!   the fade envelope, with the fade percents read as
+//!   DURATIONS at the ends of life (fade in over the first
+//!   `fade_in` of life, fade out over the last `fade_out`)
+//!   — the Gamebryo-documented reading; the alternative
+//!   (fade_out as a start point) would start dimming the
+//!   hearth flames at 15% of life, against their authored
+//!   stop arc.
 //! - D-P3: gravity `decay` and `turbulence` are not applied
 //!   in this slice (the hearth systems: decay 0, turbulence
 //!   0; FXSmoke's third gravity carries turbulence 1.0 —
@@ -300,8 +304,9 @@ impl ParticleDef {
     /// SimpleColor evaluation at a life fraction (D-P2).
     /// Colour: stop 0 → stop 1 across [c1_start, c1_end],
     /// stop 1 → stop 2 across [c2_start, c2_end]. Alpha: the
-    /// same interpolation, × the fade envelope (in over
-    /// [0, fade_in], out over [fade_out, 1]).
+    /// same interpolation, × the fade envelope (in over the
+    /// first `fade_in` of life, out over the last
+    /// `fade_out`).
     pub fn colour_at(&self, frac: f32) -> [f32; 4] {
         let Some(c) = &self.simple_color else {
             return self.initial_color;
@@ -329,8 +334,8 @@ impl ParticleDef {
         } else {
             1.0
         };
-        let fout = if c.fade_out < 1.0 {
-            ((1.0 - frac) / (1.0 - c.fade_out)).clamp(0.0, 1.0)
+        let fout = if c.fade_out > 0.0 {
+            ((1.0 - frac) / c.fade_out).clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -455,24 +460,31 @@ impl ParticleSim {
         if gate_on {
             self.spawn_acc += def.birth_rate * dt;
         }
-        let mut to_spawn = self.spawn_acc.floor() as usize;
+        let to_spawn = self.spawn_acc.floor() as usize;
         self.spawn_acc -= to_spawn as f32;
-        if to_spawn > 0 {
-            for slot in &mut self.particles {
-                if to_spawn == 0 {
-                    break;
-                }
-                if slot.alive() {
-                    continue;
-                }
-                *slot = self.birth(def);
-                to_spawn -= 1;
+        // Index loop + a free birth fn: disjoint field
+        // borrows (particles vs rng) — a &mut iterator over
+        // the pool cannot coexist with the RNG borrow.
+        let mut spawned = 0;
+        for i in 0..self.particles.len() {
+            if spawned >= to_spawn {
+                break;
+            }
+            if !self.particles[i].alive() {
+                self.particles[i] = birth(&mut self.rng, def);
+                spawned += 1;
             }
         }
     }
 
-    fn birth(&mut self, def: &ParticleDef) -> Particle {
-        let rng = &mut self.rng;
+    pub fn alive_count(&self) -> usize {
+        self.particles.iter().filter(|p| p.alive()).count()
+    }
+}
+
+/// Birth one particle from the emitter's authored fields,
+/// drawing all randomness from the instance RNG.
+fn birth(rng: &mut ParticleRng, def: &ParticleDef) -> Particle {
         // Uniform in the emitter cylinder: disc (sqrt for
         // uniform area) × height about the emitter origin.
         let r = def.emitter_radius * rng.unit().sqrt();
@@ -512,11 +524,6 @@ impl ParticleSim {
             angle,
             angle_speed,
         }
-    }
-
-    pub fn alive_count(&self) -> usize {
-        self.particles.iter().filter(|p| p.alive()).count()
-    }
 }
 
 /// A NIF-space rotation matrix (dovah-nif's row-major
@@ -618,36 +625,53 @@ pub fn simulate_particles(
     let up = cam_rot * Vec3::Y;
     let dt = time.delta_secs().min(0.1);
     for mut inst in &mut instances {
+        // Destructured so the sim can step (&def + &mut sim)
+        // without a whole-instance borrow conflict.
+        let ParticleInstance {
+            def,
+            sim,
+            origin,
+            rotation,
+            scale,
+            mesh,
+        } = &mut *inst;
         if dt > 0.0 {
-            inst.sim.step(&inst.def, dt);
+            sim.step(def, dt);
         }
-        rebuild_mesh(&inst, cam_pos, right, up, &mut meshes);
+        rebuild_mesh(
+            def, sim, *origin, *rotation, *scale, mesh, cam_pos, right, up, &mut meshes,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild_mesh(
-    inst: &ParticleInstance,
+    def: &ParticleDef,
+    sim: &ParticleSim,
+    origin: Vec3,
+    rotation: Quat,
+    scale: f32,
+    mesh_handle: &Handle<Mesh>,
     cam_pos: Vec3,
     right: Vec3,
     up: Vec3,
     meshes: &mut Assets<Mesh>,
 ) {
-    let def = &inst.def;
-    let alive = inst.sim.alive_count();
+    let alive = sim.alive_count();
     let mut positions: Vec<[f32; 3]> = Vec::with_capacity(alive * 4);
     let mut normals: Vec<[f32; 3]> = Vec::with_capacity(alive * 4);
     let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(alive * 4);
     let mut colors: Vec<[f32; 4]> = Vec::with_capacity(alive * 4);
     let mut indices: Vec<u32> = Vec::with_capacity(alive * 6);
-    let facing = (cam_pos - inst.origin).normalize_or_zero();
+    let facing = (cam_pos - origin).normalize_or_zero();
     let normal = [facing.x, facing.y, facing.z];
-    for p in &inst.sim.particles {
+    for p in &sim.particles {
         if !p.alive() {
             continue;
         }
         let frac = (p.age / p.life).clamp(0.0, 1.0);
-        let centre = inst.to_world(p.pos);
-        let half = p.size * def.scale_at(frac) / UNITS_PER_METRE * inst.scale;
+        let centre = origin + rotation * (p.pos / UNITS_PER_METRE) * scale;
+        let half = p.size * def.scale_at(frac) / UNITS_PER_METRE * scale;
         // Spin the quad in the view plane by the particle's
         // authored rotation angle.
         let (s, c) = p.angle.sin_cos();
@@ -680,7 +704,7 @@ fn rebuild_mesh(
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
     mesh.insert_indices(Indices::U32(indices));
-    if let Some(m) = meshes.get_mut(&inst.mesh) {
+    if let Some(mut m) = meshes.get_mut(mesh_handle) {
         *m = mesh;
     }
 }
@@ -802,7 +826,12 @@ mod tests {
 
     #[test]
     fn particles_die_at_their_life_span() {
-        let def = flames_def();
+        // Birth rate zeroed so the step cannot rebirth the
+        // slot under test (the sim's spawn pass reuses dead
+        // slots in the same step — correct behaviour, wrong
+        // test condition).
+        let mut def = flames_def();
+        def.birth_rate = 0.0;
         let mut sim = ParticleSim::new(&def, 7);
         // Birth one particle by hand and age it out.
         sim.particles[0] = Particle {
