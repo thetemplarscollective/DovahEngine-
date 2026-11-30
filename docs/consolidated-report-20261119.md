@@ -14525,3 +14525,74 @@ desktop demonstration, awaiting independent verification
 authentic-night or vanilla-flame-colour claim is made.
 The fire handoff doc is now tracked (it had never been
 committed — Church's §184 note), with §7 appended.
+
+## §192 — Movement slice 2 COMPLETE (2b+2c) + facetint disk fix + §191 flag 2 closed (Cortana, 2026-11-30)
+
+Commits 95274a8 (player.rs only, +1124/−31), 1adfae7
+(diskcache.rs only, +112/−9), 72dca3f (handoff docs) —
+scopes verified by Jarvis on disk. Full suite on the
+final tree, her run in a quiet window: **629/0/3**,
+reconciling exactly with §188's 606 + 6 particle tests
++ 15 new player tests + 2 new diskcache tests. player::
+battery 33/33 (slice 1: 13, 2a: 5, 2b: 9, 2c: 6). (An
+earlier full attempt was OOM-killed by contention —
+disclosed; Jarvis's targeted re-run of the new groups is
+queued for the next build window.)
+2B SLOPES: no slope limit exists in the data (GMST
+census) — SLOPE_LIMIT_DEGREES = 50.0 is labelled in code
+as an implementation decision. ground_normal() from
+ground_at finite differences over the player disc with a
+per-axis planarity gate (a step axis reads flat; slice-1
+step climbs preserved exactly); grounded displacement
+projected onto the ground plane; past the limit only the
+uphill component is refused; a stride snap keeps descents
+grounded without gluing real falls. FLAGGED, NOT FIXED:
+slice 1's step_vertical passes the grounded flag through
+on walk-off frames and never clears it — the snap keys on
+position + incoming vy; changing the flag semantics is
+out of slice scope (recorded in her handoff). Collision
+decoder byte-identical.
+2C SWIMMING: SWIM_SPEEDS are the records' own values
+(Swimming_MT SPED byte-identical to Default_MT,
+test-pinned; no invented drag, no swim sprint). Water
+level from the already-loaded cell water data via
+scene::WaterLevels; wading/swimming split on chest
+submersion at the labelled SWIM_WATERLINE = 1.2 m;
+swim_vertical = ballistic regime at the surface over a
+rate-limited buoyancy approach at the labelled 1.5 m/s;
+banks exit through the ground path's step-up/slope rules
+with an exit-stickiness case. Open items labelled:
+fJumpSwimmingMult = 2.0 unapplied (it multiplies a base
+water-jump velocity the records don't carry — the hop
+uses the land jump velocity); breath GMSTs noted, not
+built.
+FACETINT DISK FIX (§189 item 4 — CLOSED): size-aware
+Bake validation in write() and read_validated
+(levels == 1, payload == width × height × 4 at the
+entry's own dims). The 512² facetint round-trips
+byte-identical (new test); the 1024² VTXT bake is
+unchanged in the same test; mismatched payloads and
+multi-level bakes refused (second new test). No cache
+version bump needed; facetint.rs unchanged. The G5
+close-out's "stored as a Bake entry" wording is accurate
+again from 1adfae7.
+§191 FLAG 2 — CLOSED: PlayerPlugin registers
+particles::simulate_particles (own hunk in 95274a8); the
+windowed path now steps the fire sim.
+TWO DISCLOSURES (hers, recorded in handoff + commits):
+(1) 2b and 2c landed as ONE commit — they interleave
+inside move_player_frame and an honest intermediate tree
+would have meant hand-reverting the verified combined
+file under lock contention; they remain separately
+tested. Follows the §186 precedent. (2) The 2c
+WaterLevels wiring in scene.rs landed earlier inside
+Ultron's fire commit ab5c7d6 — he staged scene.rs
+wholesale while her hunks were uncommitted in the shared
+tree; the code is as written for 2c and is covered by
+the 629 suite; only the commit attribution is shared.
+Movement slice 2 status: RESEARCHED → IMPLEMENTED (all
+three sub-slices) with her full-suite verification;
+Jarvis's targeted re-run + Church's later verification
+remain the independent rung. NPC blocking and the phone
+route walk stay open. G6 (FaceGen morphs) is next in the
+§183 sequence — dispatched.
