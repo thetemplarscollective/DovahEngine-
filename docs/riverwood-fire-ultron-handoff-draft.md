@@ -630,3 +630,81 @@ unit-verified, visual comparison pending a buildable
 box. PlayerPlugin registration: DONE by Cortana (§192).
 Fire is NOT phone-tested and is NOT called finished;
 R1 remains the phone step's open risk.
+
+### 8.6 The evidence pair — PRODUCED (2026-11-30, §208 dispatch)
+
+The pair §8.4 specified is captured, on the
+audio-slice1 worktree's binary (main `c084c61` lineage
++ the audio commits; particles.rs/scene.rs untouched
+by them, as §8.4 required). Freshness per the §210
+rule: binary md5 `25613f6827b75638ba159f4fddf9bba0`,
+mtime 2026-11-30 22:02:22 UTC, built from this
+worktree (the build log names the path); the
+pre-existing binary at the shared path was the menu
+worktree's (md5 `10cd0639…`) and was NOT used.
+Artifacts: `~/workspace/clock-renders/
+inn-fire-diag-off.png` / `inn-fire-diag-on.png` +
+matching `.startuplog` files + a crop pair
+(`inn-fire-diag-crop-pair.png`).
+
+**Environment note (for whoever runs desktop next):**
+the VM replacement had wiped mesa-vulkan-drivers
+again ("Unable to find a GPU!"), and the OS-intent
+replay held the dpkg lock for 45+ minutes restoring
+its own list (mesa-vulkan-drivers IS in its ledger,
+so apt will restore it in due course). The runs here
+used the replay's own cached .deb extracted WITHOUT
+installing (`dpkg-deb -x` into `~/workspace/lvp-root`)
+plus a hand-written ICD manifest
+(`VK_ICD_FILENAMES=~/workspace/lvp-root/lvp_icd.json`,
+`LD_LIBRARY_PATH` at the extracted lib dir). All
+lavapipe deps resolved against system libs. Same
+software GPU (lavapipe) the §7 renders used; the
+route is recorded so the pair is reproducible, and
+flagged so nobody mistakes the extraction for an
+install.
+
+**Acceptance (§8.4), both legs PASS:**
+- `particles:` placement lines IDENTICAL between the
+  two startup logs — 8 lines each, diff empty (cap /
+  baked / pool / alive and positions all equal: 3×
+  FlamesSmall01 + smoke pairs, pGreenMist01,
+  pGreenMist). The sim proves itself unchanged
+  between arms.
+- The DIAGNOSTIC line appears in the ON log only,
+  verbatim: "particles DIAGNOSTIC:
+  DOVAH_FIRE_DIAG_HDR_EMISSIVE=4 — particle
+  vertex-colour RGB gained x4 (HDR emissive headroom
+  probe; diagnostic only; NOT production
+  presentation; sim, palette, texture and blend
+  unchanged; no bloom in either arm)". OFF log:
+  zero "diagnostic" matches.
+
+**The flame read, measured, not rounded up.** Pixel
+diff of the two frames (1280×720): 2,893 px changed
+(0.314% of the frame) — from the default viewpoint
+very little of the frame carries particle colour at
+all. The strongest changes cluster exactly at the
+visible fire-pit wisp (top-decile delta centroid
+x=884, y=323, beside the standing NPC): OFF mean RGB
+(50.6, 43.9, 37.6) → ON mean (70.1, 63.8, 58.7) —
+about +40% brighter, and the hue stays NEAR-NEUTRAL
+(the R−B spread does not widen toward orange: 13.0 →
+11.4). The crop pair shows the same with eyes: the
+wisp is a pale blue-grey puff in both arms, brighter
+in ON, blue-grey still. **The gain-4 headroom probe
+does NOT recover the vanilla orange read at this
+viewpoint.** Per §8.3's own decision tree, that is
+evidence the missing ingredient is bloom /
+HDR accumulation rather than vertex-colour headroom
+alone — with the stated bound that this viewpoint
+carries only 0.314% particle pixels, so the test is
+weak evidence, not a refutation: a flame-filling
+viewpoint would make the same probe decisive.
+Either way, per §201: NO production colour change
+follows (that gate needs original Skyrim reference
+comparison), the palette stays byte-identical, and
+fire remains NOT phone-verified and NOT finished.
+Ladder status from §8.5 is unchanged except:
+diagnostic probe — visual comparison now PRODUCED,
+outcome as above.
