@@ -7,7 +7,7 @@
 //!           [--screenshot PATH] [--frames N] [--size WxH]
 //!           [--screenshot-ui] [--screenshot-stamina N]
 //!           [--camera x,y,z:lx,ly,lz] [--door-open HEXFORMID] [--scripts]
-//!           [--sawmill-time SECS] [--anim-time SECS] [--inventory] [--give HEXFORMID,...]
+//!           [--sawmill-time SECS] [--anim-time SECS] [--exterior-time HH:MM] [--inventory] [--give HEXFORMID,...]
 //! ```
 //!
 //! Without `--screenshot` it opens a window: WASD to move, mouse to
@@ -425,6 +425,13 @@ struct Args {
     /// in a short render barely moves (Bevy clamps deltas at
     /// 250 ms and lavapipe frames are slow).
     anim_time: Option<f32>,
+    /// Pin the exterior time of day in screenshots
+    /// (consumption slice 2 proof hook): `HH:MM` in game
+    /// time, e.g. `07:30`. Stored as minutes into the day.
+    /// Without it an exterior render evaluates at the run
+    /// start (midday) and the clock advances on elapsed
+    /// time, which in a short render barely moves.
+    exterior_time: Option<f64>,
     /// Open the inventory in the screenshot (M17 proof hook).
     inventory: bool,
     /// Item base form IDs (hex) to seed the inventory with (M17
@@ -632,6 +639,7 @@ fn parse_args() -> Result<Args, String> {
         door_open: None,
         sawmill_time: None,
         anim_time: None,
+        exterior_time: None,
         inventory: false,
         give: Vec::new(),
         drop_test: Vec::new(),
@@ -862,6 +870,24 @@ fn parse_args() -> Result<Args, String> {
                         .map_err(|_| "--anim-time needs seconds, e.g. 2.8".to_string())?,
                 );
             }
+            "--exterior-time" => {
+                let raw = value(&mut it, "--exterior-time")?;
+                let (h, m) = raw
+                    .split_once(':')
+                    .ok_or("--exterior-time needs HH:MM in game time, e.g. 07:30")?;
+                let hours: f64 = h
+                    .parse()
+                    .map_err(|_| "--exterior-time needs HH:MM in game time, e.g. 07:30")?;
+                let minutes: f64 = m
+                    .parse()
+                    .map_err(|_| "--exterior-time needs HH:MM in game time, e.g. 07:30")?;
+                if !(0.0..24.0).contains(&hours) || !(0.0..60.0).contains(&minutes) {
+                    return Err(
+                        "--exterior-time needs HH:MM in game time, e.g. 07:30".to_string()
+                    );
+                }
+                args.exterior_time = Some(hours * 60.0 + minutes);
+            }
             "--inventory" => args.inventory = true,
             "--give" => {
                 let raw = value(&mut it, "--give")?;
@@ -940,7 +966,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "dovah-app [--esm PATH] [--data DIR] [--cell EDID | --exterior GX GY] [--screenshot PATH] [--frames N] [--size WxH] [--screenshot-ui] [--screenshot-stamina N] [--ruffle-hud] [--camera x,y,z:lx,ly,lz] [--door-open HEXFORMID] [--sawmill-time SECS] [--anim-time SECS] [--scripts] [--inventory] [--give HEXFORMID,...] [--drop-test HEXFORMID,...] [--melee-test N] [--archery-test N] [--archery-speed MPS] [--inventory-tab NAME] [--dialogue] [--pause] [--pause-tab NAME] [--screenshot-loading] [--save-test] [--load-test FILE]"
+                    "dovah-app [--esm PATH] [--data DIR] [--cell EDID | --exterior GX GY] [--screenshot PATH] [--frames N] [--size WxH] [--screenshot-ui] [--screenshot-stamina N] [--ruffle-hud] [--camera x,y,z:lx,ly,lz] [--door-open HEXFORMID] [--sawmill-time SECS] [--anim-time SECS] [--exterior-time HH:MM] [--scripts] [--inventory] [--give HEXFORMID,...] [--drop-test HEXFORMID,...] [--melee-test N] [--archery-test N] [--archery-speed MPS] [--inventory-tab NAME] [--dialogue] [--pause] [--pause-tab NAME] [--screenshot-loading] [--save-test] [--load-test FILE]"
                 );
                 std::process::exit(0);
             }
@@ -1249,7 +1275,17 @@ fn run() -> Result<(), String> {
                 provider,
                 strings,
                 data,
-            } = load_first(&args.esm, &args.data, &args.target)?
+            } = load_first(
+                &args.esm,
+                &args.data,
+                &args.target,
+                // Slice 2: a pinned render evaluates its load
+                // at the pinned time; an unpinned one at the
+                // run start (the clock's own start — the load
+                // precedes the app, so the two agree).
+                args.exterior_time
+                    .unwrap_or(game_clock::RUN_START_TIME_OF_DAY_MIN),
+            )?
             else {
                 unreachable!("load_first always returns First");
             };
@@ -1488,6 +1524,13 @@ fn run() -> Result<(), String> {
             if let Some(secs) = args.anim_time {
                 app.insert_resource(uvanim::AnimTimeOverride(secs));
             }
+            // Slice 2: `--exterior-time` pins the exterior
+            // time of day for the render (the game-clock
+            // evaluation reads it instead of the advancing
+            // clock — deterministic dawn/dusk/night proofs).
+            if let Some(minutes) = args.exterior_time {
+                app.insert_resource(game_clock::ExteriorTimeOverride(minutes));
+            }
             // Save system: `--save-test` writes a save on the
             // first InGame frame; `--load-test <file>` loads
             // the named save (a file name inside the save dir)
@@ -1542,7 +1585,16 @@ fn run() -> Result<(), String> {
             let data_dir = args.data.clone();
             let target = args.target.clone();
             std::thread::spawn(move || {
-                let mut result = load_first(&esm, &data_dir, &target);
+                // Slice 2: the windowed first load evaluates
+                // at the run start — the game clock starts
+                // there too (it only advances InGame, after
+                // this load), so the two agree exactly.
+                let mut result = load_first(
+                    &esm,
+                    &data_dir,
+                    &target,
+                    game_clock::RUN_START_TIME_OF_DAY_MIN,
+                );
                 // P1 A6: stamp the send time (the handoff-latency
                 // measurement in poll_load reads this).
                 if let Ok(LoadResult::First { data, .. }) = &mut result {
@@ -1783,7 +1835,12 @@ pub(crate) fn log_frame_tick_system() {
 /// (M8.1 loading screen). Prints progress as it goes (the phone's
 /// logcat shows it too). The parsed plugin and the provider come
 /// back with the scene — both are kept for door transitions (M9).
-fn load_first(esm: &Path, data: &Path, target: &SceneTarget) -> Result<LoadResult, String> {
+fn load_first(
+    esm: &Path,
+    data: &Path,
+    target: &SceneTarget,
+    time_of_day_min: f64,
+) -> Result<LoadResult, String> {
     // v0.2.2: runs on the worker thread — every stage logs, and a
     // failure returns an error (shown on the loading screen),
     // never a panic (which would only disconnect the channel).
@@ -1840,7 +1897,7 @@ fn load_first(esm: &Path, data: &Path, target: &SceneTarget) -> Result<LoadResul
         }
         SceneTarget::Interior { .. } => None,
     };
-    let data = load_scene(&plugin, &indexes, target, spawn)?;
+    let data = load_scene(&plugin, &indexes, target, spawn, time_of_day_min)?;
     Ok(LoadResult::First {
         plugin,
         indexes,
@@ -1859,6 +1916,7 @@ fn load_scene(
     indexes: &cell::PluginIndexes,
     target: &SceneTarget,
     spawn: Option<SpawnPoint>,
+    time_of_day_min: f64,
 ) -> Result<LoadedData, String> {
     // P1 A4: the worker reports its own load time in the payload
     // (see LoadedData::worker_load_ms).
@@ -1871,7 +1929,7 @@ fn load_scene(
             })?
         }
         SceneTarget::Exterior { grid } => {
-            cell::load_exterior(plugin, indexes, *grid, spawn).ok_or_else(|| {
+            cell::load_exterior(plugin, indexes, *grid, spawn, time_of_day_min).ok_or_else(|| {
                 startup_log::log(&format!(
                     "load: no exterior CELL at grid ({}, {})",
                     grid.0, grid.1
@@ -3003,7 +3061,21 @@ fn door_transition(
             &crate::perf::capture_memory_sample(None, None, None, None),
         ));
         let mut result =
-            load_scene(&shared, &shared_indexes, &target, Some(spawn)).map(|data| LoadResult::Scene { data });
+            // Slice 2: the load-time exterior colours are a
+            // spawn seed evaluated at the run start; the
+            // clock system (game_clock::apply_exterior_clock)
+            // re-evaluates from the retained source at the
+            // live game time on the first InGame frame, so a
+            // transition never shows these seed colours
+            // beyond the loading screen.
+            load_scene(
+                &shared,
+                &shared_indexes,
+                &target,
+                Some(spawn),
+                game_clock::RUN_START_TIME_OF_DAY_MIN,
+            )
+            .map(|data| LoadResult::Scene { data });
         if let Ok(LoadResult::Scene { data }) = &result {
             crate::startup_log::log(&crate::scene::transition_phase_line(
                 &format!(
@@ -3481,6 +3553,9 @@ mod tests {
             // Round 3: per-cell lighting (None = no XCLL/LTMP).
             lighting: None,
             exterior_lighting: None,
+            exterior_clock_source: None,
+            exterior_clock_source: None,
+            exterior_clock_source: None,
         });
         app.insert_resource(scene::RoomBounds {
             min: bevy::math::Vec3::new(-10.0, -5.0, -10.0),

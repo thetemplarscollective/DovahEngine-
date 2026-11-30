@@ -4785,37 +4785,47 @@ pub fn begin_spawning(
     // flips them both).
     if exterior {
         ambient.brightness = EXTERIOR_AMBIENT_BRIGHTNESS;
-        // Consumption slice 1 (§171): the fill colour is the
-        // active weather's NAM0 Ambient colour at the DAY
-        // slot (the app has no game clock — see
-        // `cell::EXTERIOR_PHASE_DAY`) when the load resolved
-        // one. The M1 sky-blue constant (see
-        // EXTERIOR_AMBIENT_COLOR) stands when it did not.
-        // Brightness is EXTERIOR_AMBIENT_BRIGHTNESS either
-        // way — colours only, no level change.
-        ambient.color = match cell.exterior_lighting {
-            Some(l) => Color::srgb(
-                l.ambient_color[0] as f32 / 255.0,
-                l.ambient_color[1] as f32 / 255.0,
-                l.ambient_color[2] as f32 / 255.0,
-            ),
+        // Consumption slices 1–2 (§171/§183): the fill colour
+        // is the active weather's NAM0 Ambient colour
+        // EVALUATED at the load-time game time (the
+        // phase-blending foundation via
+        // `cell::resolve_cell_exterior_lighting`) when the
+        // load resolved one; the game-clock system
+        // (`crate::game_clock::apply_exterior_clock`)
+        // re-evaluates it at the live time from the first
+        // InGame frame. The M1 sky-blue constant (see
+        // EXTERIOR_AMBIENT_COLOR) stands when no weather
+        // resolved. Brightness is
+        // EXTERIOR_AMBIENT_BRIGHTNESS either way — colours
+        // only, no level change.
+        ambient.color = match &cell.exterior_lighting {
+            Some(l) => Color::srgb(l.ambient_color[0], l.ambient_color[1], l.ambient_color[2]),
             None => EXTERIOR_AMBIENT_COLOR,
         };
-        if let Some(l) = cell.exterior_lighting {
+        if let Some(l) = &cell.exterior_lighting {
+            let byte = |c: [f32; 3]| {
+                (
+                    (c[0] * 255.0).round() as u8,
+                    (c[1] * 255.0).round() as u8,
+                    (c[2] * 255.0).round() as u8,
+                )
+            };
+            let (sr, sg, sb) = byte(l.sun_color);
+            let (ar, ag, ab) = byte(l.ambient_color);
             crate::startup_log::log(&format!(
-                "light: exterior weather 0x{:08x} region {} phase DAY slot {} — sun rgb({},{},{}) ambient rgb({},{},{})",
+                "light: exterior weather 0x{:08x} region {} evaluated at {} — sun rgb({},{},{}) ambient rgb({},{},{})",
                 l.weather,
                 match l.region {
                     Some(r) => format!("0x{r:08x}"),
                     None => "climate-fallback".to_string(),
                 },
-                l.phase_slot,
-                l.sun_color[0],
-                l.sun_color[1],
-                l.sun_color[2],
-                l.ambient_color[0],
-                l.ambient_color[1],
-                l.ambient_color[2],
+                crate::game_clock::format_time_of_day(l.time_of_day_min),
+                sr,
+                sg,
+                sb,
+                ar,
+                ag,
+                ab,
             ));
         }
         clear_color.0 = Color::srgb(0.55, 0.74, 0.92);
@@ -4991,16 +5001,16 @@ pub fn begin_spawning(
         .unwrap_or((false, false));
     progress.sun_shadows = sun_on;
     progress.mobile_sun_shadows = sun_mobile;
-    // Consumption slice 1 (§171): the weather sun colour
-    // rides the progress into `spawn_sky_and_sun`, like the
-    // shadow flags above — no new system parameter.
-    progress.exterior_sun_color = cell.exterior_lighting.map(|l| {
-        Color::srgb(
-            l.sun_color[0] as f32 / 255.0,
-            l.sun_color[1] as f32 / 255.0,
-            l.sun_color[2] as f32 / 255.0,
-        )
-    });
+    // Consumption slices 1–2 (§171/§183): the weather sun
+    // colour (evaluated at the load-time game time) rides
+    // the progress into `spawn_sky_and_sun`, like the shadow
+    // flags above — no new system parameter. The clock
+    // system re-evaluates it at the live time from the
+    // first InGame frame.
+    progress.exterior_sun_color = cell
+        .exterior_lighting
+        .as_ref()
+        .map(|l| Color::srgb(l.sun_color[0], l.sun_color[1], l.sun_color[2]));
     // D2: select the scene's single shadow-casting light
     // (largest-radius shadow-flagged point light) before
     // spawning starts, so the choice is order-independent.
@@ -7992,6 +8002,7 @@ mod tests {
                 skipped_effects: 0,
                 lighting: None,
                 exterior_lighting: None,
+                exterior_clock_source: None,
             }
         }
 

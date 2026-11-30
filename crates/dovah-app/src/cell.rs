@@ -373,24 +373,21 @@ pub fn resolve_cell_lighting(
     }
 }
 
-/// The NAM0 phase slot exterior consumption evaluates: DAY,
-/// slot index 1 of [sunrise, day, sunset, night]. LABELLED,
-/// not derived: the app has no game clock, so no other slot
-/// can be chosen honestly yet. The CLMT sunrise/sunset
-/// windows stay carried in the snapshot, unevaluated, for
-/// the slice that adds a clock (consumption slice 2).
-pub const EXTERIOR_PHASE_DAY: usize = 1;
-
-/// Exterior lighting consumption, slice 1 (§171): the two
-/// colours an exterior scene takes from its active weather —
-/// the NAM0 Sunlight and Ambient colours at the DAY slot
-/// ([`EXTERIOR_PHASE_DAY`]), as authored 8-bit sRGB. The
-/// renderer turns them into Bevy colours per the LGTM idiom
-/// (`Color::srgb` of bytes/255, see `begin_spawning`). No
-/// brightness travels with them: the sun's illuminance and
-/// the ambient brightness stay the renderer's constants —
-/// colours only, by the slice's design.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Exterior lighting consumption (slices 1–2, §171/§183):
+/// the two colours an exterior scene takes from its active
+/// weather — the NAM0 Sunlight and Ambient colours EVALUATED
+/// at a game time of day by the verified phase-blending
+/// foundation (`dovah_esm::game_clock`), normalised sRGB. The
+/// renderer turns them into Bevy colours directly (see
+/// `begin_spawning`). No brightness travels with them: the
+/// sun's illuminance and the ambient brightness stay the
+/// renderer's constants — colours only, by the slices'
+/// design. (Slice 1 read the DAY slot directly under a
+/// labelled `EXTERIOR_PHASE_DAY` constant; slice 2 replaced
+/// that hardcoded slot with the clock evaluation — at midday
+/// the evaluation returns the DAY slot byte-exact, so the
+/// shipped midday frame is unchanged.)
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExteriorCellLighting {
     /// The active WTHR form ID, exactly as the weather list
     /// names it.
@@ -399,13 +396,38 @@ pub struct ExteriorCellLighting {
     /// centre point fell inside one; `None` = the climate
     /// fallback list supplied it.
     pub region: Option<u32>,
-    /// The NAM0 phase slot the colours were read at —
-    /// always [`EXTERIOR_PHASE_DAY`] in this slice.
-    pub phase_slot: usize,
-    /// NAM0 Sunlight, DAY slot: the directional sun colour.
-    pub sun_color: [u8; 3],
-    /// NAM0 Ambient, DAY slot: the ambient fill colour.
-    pub ambient_color: [u8; 3],
+    /// The game time of day (minutes) the colours were
+    /// evaluated at — the load-time evaluation; the app's
+    /// clock system (`crate::game_clock`) re-evaluates from
+    /// [`ExteriorClockSource`] every frame thereafter.
+    pub time_of_day_min: f64,
+    /// The phase weights the evaluation used,
+    /// [sunrise, day, sunset, night] — sums to 1.
+    pub weights: [f32; 4],
+    /// NAM0 Sunlight evaluated at that time: the directional
+    /// sun colour (at night, the authored moonlight colour).
+    pub sun_color: [f32; 3],
+    /// NAM0 Ambient evaluated at that time: the ambient
+    /// fill colour.
+    pub ambient_color: [f32; 3],
+}
+
+/// The retained evaluation source for one exterior block's
+/// active weather: its complete authored payload + the
+/// climate's timing, kept on `CellData` so the app's clock
+/// system can re-evaluate the colours as game time advances
+/// (consumption slice 2). Pure data, cloned from the §148
+/// snapshot at load — the snapshot itself is not retained.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExteriorClockSource {
+    /// The active WTHR form ID (the same weather
+    /// [`ExteriorCellLighting`] names).
+    pub weather: u32,
+    /// The weather's complete lighting payload, exactly as
+    /// its record authors it.
+    pub lighting: dovah_esm::weather::WeatherLighting,
+    /// The worldspace climate's TNAM timing.
+    pub timing: dovah_esm::exterior::ClimateTiming,
 }
 
 /// The winner of a weather list under the shipped rule
@@ -424,23 +446,31 @@ fn pick_weather(list: &[(u32, u32, u32)]) -> Option<u32> {
 }
 
 /// Resolve an exterior cell's weather-driven lighting
-/// (consumption slice 1, §171): the §148 snapshot chain
-/// (WRLD CNAM → CLMT; CELL XCLR → REGN RDWT; every listed
-/// variant's full payload) via
+/// (consumption slices 1–2, §171/§183): the §148 snapshot
+/// chain (WRLD CNAM → CLMT; CELL XCLR → REGN RDWT; every
+/// listed variant's full payload) via
 /// `dovah_esm::exterior::resolve_exterior_lighting`, then
 /// the active weather for the cell's own ground: the list of
 /// the region containing the cell's world centre (the
 /// centre of its XCLC grid square), picked by
 /// [`pick_weather`]; the climate's fallback list when no
 /// weather region contains the point or its list names no
-/// weather. Returns `None` when the snapshot chain breaks
+/// weather. The colours are EVALUATED at `time_of_day_min`
+/// by the phase-blending foundation
+/// (`dovah_esm::game_clock::evaluate_weather`) — the
+/// data-layer contract is that game time arrives as a
+/// parameter from outside it. Returns the evaluated
+/// lighting plus the retained [`ExteriorClockSource`] (the
+/// payload + timing the app's clock system re-evaluates
+/// per frame), or `None` when the snapshot chain breaks
 /// or no list yields a weather — the renderer then keeps
 /// its pre-slice constants, exactly as before.
 pub fn resolve_cell_exterior_lighting(
     plugin: &Plugin,
     worldspace: &Record,
     cell: &Record,
-) -> Option<ExteriorCellLighting> {
+    time_of_day_min: f64,
+) -> Option<(ExteriorCellLighting, ExteriorClockSource)> {
     let snapshot =
         dovah_esm::exterior::resolve_exterior_lighting(plugin, worldspace, cell)?;
     let (gx, gy) = cell.field(b"XCLC").and_then(|f| parse_xclc(&f.data))?;
@@ -460,14 +490,23 @@ pub fn resolve_cell_exterior_lighting(
         .and_then(|list| pick_weather(list))
         .or_else(|| pick_weather(&snapshot.climate_fallback))?;
     let payload = snapshot.weather_payload(weather)?;
-    let colours = payload.colours;
-    Some(ExteriorCellLighting {
-        weather,
-        region,
-        phase_slot: EXTERIOR_PHASE_DAY,
-        sun_color: colours.sunlight()[EXTERIOR_PHASE_DAY],
-        ambient_color: colours.ambient()[EXTERIOR_PHASE_DAY],
-    })
+    let timing = snapshot.climate.timing;
+    let evaluated = dovah_esm::game_clock::evaluate_weather(payload, &timing, time_of_day_min);
+    Some((
+        ExteriorCellLighting {
+            weather,
+            region,
+            time_of_day_min,
+            weights: evaluated.weights,
+            sun_color: evaluated.sun_colour(),
+            ambient_color: evaluated.ambient(),
+        },
+        ExteriorClockSource {
+            weather,
+            lighting: payload.clone(),
+            timing,
+        },
+    ))
 }
 
 /// Direction the LGTM directional light SHINES (unit vector,
@@ -707,12 +746,19 @@ pub struct CellData {
     /// weather-driven colours live in `exterior_lighting`)
     /// and for cells with neither LTMP nor XCLL.
     pub lighting: Option<CellLighting>,
-    /// Resolved exterior lighting (consumption slice 1,
-    /// §171): the centre cell's active-weather sun + ambient
-    /// colours at the DAY slot. `None` for interiors and for
-    /// exterior blocks whose weather chain did not resolve —
-    /// the renderer keeps its M1 constants in that case.
+    /// Resolved exterior lighting (consumption slices 1–2,
+    /// §171/§183): the centre cell's active-weather sun +
+    /// ambient colours, evaluated at load time. `None` for
+    /// interiors and for exterior blocks whose weather chain
+    /// did not resolve — the renderer keeps its M1 constants
+    /// in that case.
     pub exterior_lighting: Option<ExteriorCellLighting>,
+    /// The retained payload + timing behind
+    /// `exterior_lighting` (consumption slice 2): the app's
+    /// clock system re-evaluates the colours from this source
+    /// as game time advances. `Some` exactly when
+    /// `exterior_lighting` is.
+    pub exterior_clock_source: Option<ExteriorClockSource>,
 }
 
 impl CellData {
@@ -1466,6 +1512,7 @@ fn empty_cell_data(
         skipped_effects: 0,
         lighting: None,
         exterior_lighting: None,
+        exterior_clock_source: None,
     }
 }
 
@@ -1508,6 +1555,7 @@ pub fn load_exterior(
     indexes: &PluginIndexes,
     center: (i32, i32),
     spawn: Option<SpawnPoint>,
+    time_of_day_min: f64,
 ) -> Option<CellData> {
     let tamriel = indexes.tamriel.as_ref()?;
     let center_cell_id = tamriel.get(center)?;
@@ -1575,16 +1623,22 @@ pub fn load_exterior(
         })
         .collect();
     append_objects(&in_block, plugin, &indexes.npc, &mut data);
-    // Exterior lighting consumption, slice 1 (§171): the
-    // centre cell's weather-driven sun + ambient colours,
-    // resolved through the §148 snapshot chain. `None` when
+    // Exterior lighting consumption (slices 1–2, §171/§183):
+    // the centre cell's weather-driven sun + ambient colours,
+    // resolved through the §148 snapshot chain and evaluated
+    // at `time_of_day_min`; the retained clock source rides
+    // along for the per-frame re-evaluation. `None` when
     // the chain breaks — the renderer then keeps its M1
-    // constants, exactly as before this slice.
+    // constants, exactly as before these slices.
     if let (Some(wrld), Some(centre_cell)) =
         (plugin.find(TAMRIEL_WRLD), plugin.find(center_cell_id))
     {
-        data.exterior_lighting =
-            resolve_cell_exterior_lighting(plugin, wrld, centre_cell);
+        if let Some((lighting, source)) =
+            resolve_cell_exterior_lighting(plugin, wrld, centre_cell, time_of_day_min)
+        {
+            data.exterior_lighting = Some(lighting);
+            data.exterior_clock_source = Some(source);
+        }
     }
     build_doors(&mut data, &indexes.cells, plugin);
     Some(data)
@@ -1939,17 +1993,24 @@ mod tests {
         assert!((d[2] + 1.0).abs() < 1e-6, "d was {d:?}");
     }
 
-    /// Consumption slice 1 (§171) against the real
+    /// Consumption slices 1–2 (§171/§183) against the real
     /// Skyrim.esm: the Riverwood centre cell (grid (5,-11),
     /// the block `load_exterior` builds) resolves through
     /// the §148 chain to SkyrimClear — WeatherPineForest's
     /// list contains its centre point, and the Clear/Cloudy
     /// tie at chance 35 breaks to the first entry (Clear)
-    /// under the shipped rule. The colours are SkyrimClear's
-    /// NAM0 DAY slot, probe-measured in §148: Sunlight
-    /// (163,150,135), Ambient (180,192,197). The climate
-    /// fallback (SkyrimCloudy) must NOT win — the region
-    /// contains the point.
+    /// under the shipped rule. The climate fallback
+    /// (SkyrimCloudy) must NOT win — the region contains the
+    /// point.
+    ///
+    /// THE WIRED-PATH PROOF (slice 2): evaluated at midday
+    /// (720 min — the run-start time), the resolver's colours
+    /// are SkyrimClear's NAM0 DAY slot byte-exact, the values
+    /// slice 1 shipped by reading the slot directly:
+    /// Sunlight (163,150,135), Ambient (180,192,197). The
+    /// clock wiring therefore cannot change the midday look.
+    /// At midnight the same path returns the authored night
+    /// (moonlight) slot, (5,94,165) / (70,104,134).
     #[test]
     fn exterior_lighting_resolves_riverwood_day_colours() {
         let esm = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1964,18 +2025,46 @@ mod tests {
             .expect("Riverwood centre cell");
         let cell = plugin.find(centre_id).expect("centre cell record");
         let wrld = plugin.find(TAMRIEL_WRLD).expect("Tamriel WRLD");
-        let l = resolve_cell_exterior_lighting(&plugin, wrld, cell)
+        let (l, source) = resolve_cell_exterior_lighting(&plugin, wrld, cell, 720.0)
             .expect("Riverwood exterior lighting resolves");
         assert_eq!(l.weather, 0x0000081a, "active weather is SkyrimClear");
         assert_eq!(l.region, Some(0x0002a72d), "via WeatherPineForest");
-        assert_eq!(l.phase_slot, EXTERIOR_PHASE_DAY, "slot is DAY (index 1)");
-        assert_eq!(l.sun_color, [163, 150, 135], "NAM0 Sunlight DAY");
-        assert_eq!(l.ambient_color, [180, 192, 197], "NAM0 Ambient DAY");
+        assert_eq!(l.time_of_day_min, 720.0);
+        assert_eq!(l.weights, [0.0, 1.0, 0.0, 0.0], "midday is pure day");
+        let n = |b: u8| b as f32 / 255.0;
+        assert_eq!(
+            l.sun_color,
+            [n(163), n(150), n(135)],
+            "evaluated midday sun == NAM0 Sunlight DAY, byte-exact"
+        );
+        assert_eq!(
+            l.ambient_color,
+            [n(180), n(192), n(197)],
+            "evaluated midday ambient == NAM0 Ambient DAY, byte-exact"
+        );
+        // The retained source is the same weather's payload +
+        // SkyrimClimate's timing, for the per-frame
+        // re-evaluation.
+        assert_eq!(source.weather, 0x0000081a);
+        assert_eq!(source.timing.raw, [33, 60, 96, 123, 50, 195]);
+        assert_eq!(
+            source.lighting.colours.sunlight()[1],
+            [163, 150, 135],
+            "source payload is the record's own table"
+        );
+        // Midnight through the same wired path: the authored
+        // night slots, pure night weight.
+        let (night, _) = resolve_cell_exterior_lighting(&plugin, wrld, cell, 0.0)
+            .expect("midnight resolves");
+        assert_eq!(night.weights, [0.0, 0.0, 0.0, 1.0], "midnight is pure night");
+        assert_eq!(night.sun_color, [n(5), n(94), n(165)], "moonlight slot");
+        assert_eq!(night.ambient_color, [n(70), n(104), n(134)]);
         // The load path carries the same resolution into the
         // scene data (centre-cell snapshot, not per-cell).
-        let data = load_exterior(&plugin, &indexes, (5, -11), None)
+        let data = load_exterior(&plugin, &indexes, (5, -11), None, 720.0)
             .expect("Riverwood block loads");
         assert_eq!(data.exterior_lighting, Some(l));
+        assert_eq!(data.exterior_clock_source, Some(source));
     }
 
     /// G4 (§141) end to end on the REAL data: the Riverwood
@@ -2006,7 +2095,7 @@ mod tests {
         let mut indexes = PluginIndexes::build(&plugin);
         let provider = crate::assets::AssetProvider::new(&test_data);
         indexes.npc.set_facegen_files(provider.facegen_form_ids());
-        let data = load_exterior(&plugin, &indexes, (4, -12), None)
+        let data = load_exterior(&plugin, &indexes, (4, -12), None, 720.0)
             .expect("Riverwood guard block loads");
         // (base, FTST, linear hair colour, hair part count)
         let table: [(u32, u32, [f32; 3], usize); 2] = [

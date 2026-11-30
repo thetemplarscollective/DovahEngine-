@@ -1621,6 +1621,7 @@ mod tests {
             // Round 3: per-cell lighting (None = no XCLL/LTMP).
             lighting: None,
             exterior_lighting: None,
+            exterior_clock_source: None,
         }
     }
 

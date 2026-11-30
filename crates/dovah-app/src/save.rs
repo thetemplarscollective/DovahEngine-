@@ -709,8 +709,18 @@ fn load_save_on_request(
     let shared = plugin.0.clone();
     let shared_indexes = indexes.0.clone();
     std::thread::spawn(move || {
-        let result = crate::load_scene(&shared, &shared_indexes, &target, Some(spawn))
-            .map(|data| crate::LoadResult::Scene { data });
+        // Slice 2: load-time exterior colours are the
+        // run-start spawn seed; the clock system re-evaluates
+        // at the live game time on the first InGame frame
+        // (see the door-transition call in lib.rs).
+        let result = crate::load_scene(
+            &shared,
+            &shared_indexes,
+            &target,
+            Some(spawn),
+            crate::game_clock::RUN_START_TIME_OF_DAY_MIN,
+        )
+        .map(|data| crate::LoadResult::Scene { data });
         let _ = tx.send(result);
     });
     commands.insert_resource(crate::LoadReceiver(std::sync::Mutex::new(rx)));
