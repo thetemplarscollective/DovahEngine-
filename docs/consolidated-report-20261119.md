@@ -15534,3 +15534,71 @@ carried the final build. The staged agent queues
 Cortana's g6 build, Ultron's audio verification +
 fire pair) dispatch from here in lock order, EDI
 first.
+
+## §209 — EDI Phase 5: gpu-skinning branch COMPILES; the §201 differential test PASSES; production-feed normals diverge from the corrected reference at bind (worst 3.165°, BarkeepBody) — claim bounded to positions; branch stays isolated (2026-11-30)
+
+Dispatched per §208's order; Jarvis verified the
+outcome against the branch and the run logs
+(`gpu_skin-test-run2.log`, `anim-test-run1.log` in
+`~/workspace/dovah-edi-wt`).
+
+COMPILE. The branch as written (`27170b6`) failed
+with exactly 4 errors, all mechanical, all in
+gpu_skin.rs: a wrong-crate import (NpcPart lives in
+crate::combat, not crate::npc), a private-path
+import (RenderAssetUsages via bevy::asset), a
+missing deref, a missing `let mut`. Fixed in
+`f6429bf` (5 insertions / 5 deletions, that file
+only). No claiming logic, plan extraction, or test
+expectations were touched.
+
+DIFFERENTIAL TEST — PASS. `claiming_paths_select_
+identical_inputs` passed on its first-ever
+execution, all three scenarios: clean (identical
+15 shapes selected field-for-field on both paths),
+corrupted cache entry (both reject the whole part,
+"pairing verification failed"), missing entity
+(both claim 14, same skip). Dylan's §201 condition
+for the temporary claiming-loop duplication —
+differential proof of equivalent input selection —
+is MET. CPU regression: `anim::` filter 15 passed /
+0 failed / 2 ignored, including orgnar_sminus_
+correction, orgnar_normal_provenance_audit,
+orgnar_idle_proofs, fail_closed_gates,
+virtual_raw_normals_solver.
+
+THE OPEN FINDING. `gpu_feed_matches_corrected_
+reference` FAILS on its normal bound only.
+Positions are exact: worst Δv 0.000001 m across all
+15 shapes × 3 sample times (bound 1e-3 m). Normals:
+the test's 0.5° bound measured worst **3.1653297°**
+— BarkeepBody [S+] 3.0871° AT BIND, 3.1653° posed;
+FaceGen head shapes ~0.61° at bind; worst S−
+HandMaleBig3rd 1.6057° posed; several body shapes
+at the familiar 0.0280° (§185/186 figure). The
+divergence is present at bind pose, so it lives in
+the feed's static normal content for those shapes,
+not in pose evaluation.
+
+JARVIS'S REVIEW. The parity claim for the
+production feed is bounded to POSITIONS until this
+is isolated. The bound is NOT relaxed: the
+corrected CPU reference is the standard the feed
+claims to match, the Phase 2 prototype's rendered
+comparison matched at 0.9994 on its shape set, and
+a 3° bind-pose divergence on an S+ body shape is a
+conversion-path difference, not measurement noise.
+Feed-defect hypothesis favoured (the production
+feed's S+ normal path diverging from the
+reference's conversion for those shapes); the
+alternative — a bound generalized past what the
+production claimed set meets — is not excluded and
+is EDI's to disprove with the same isolation.
+Next EDI slice (queued after Church's slot):
+per-shape isolation of BarkeepBody's feed normals
+vs the reference conversion, the same step §206
+left undone for the S− wide-framing cell. The
+branch stays isolated behind
+`DOVAH_GPU_SKINNING=1`; NO merge. Handoff record
+`3a6c0f2`. Next in the §208 dispatch order:
+Church's facetint rebuilds.
