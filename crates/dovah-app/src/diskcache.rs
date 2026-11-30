@@ -106,9 +106,26 @@ pub const KEY_HASH_SEED: u64 = 0;
 /// a corrupt header could request.
 pub const MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Bake payload size in bytes: exactly 1024² RGBA8
-/// (`BAKE_SIZE = 1024`, `vtxt.rs:35`), single mip level.
+/// The VTXT terrain bake's payload size in bytes: exactly
+/// 1024² RGBA8 (`BAKE_SIZE = 1024`, `vtxt.rs:35`), single mip
+/// level. Since the G5 facetint fix (Church §189 item 4) this
+/// is no longer the `EntryType::Bake` validation rule — a
+/// bake's payload is `width × height × 4` at the entry's own
+/// dims (see [`bake_payload_bytes`]), so the 512² facetint
+/// composite round-trips too. The constant remains as the
+/// terrain bake's size for fixtures that build one.
 pub const BAKE_PAYLOAD_BYTES: u64 = 1024 * 1024 * 4;
+
+/// A bake entry's payload size in bytes at its own dims:
+/// single-level RGBA8. (G5 facetint fix — Church §189
+/// item 4: the Bake type used to demand the VTXT terrain
+/// bake's exact 1024² payload, which silently refused the
+/// 512² facetint composite on write and rejected it on
+/// read, so the facetint disk tier could never hit and
+/// every session re-composited.)
+fn bake_payload_bytes(width: u32, height: u32) -> u64 {
+    width as u64 * height as u64 * 4
+}
 
 /// Free-space guard floor MINIMUM (rev2 §2.10, owner §2B):
 /// the floor never drops below 2 GiB. It is the minimum term
@@ -1416,11 +1433,12 @@ impl DiskCache {
         {
             return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
         }
-        // A bake payload is one 1024² RGBA8 image (§1.3) — the
-        // dims are part of that definition, not just the length.
-        if header.entry_type == EntryType::Bake
-            && (header.width != 1024 || header.height != 1024 || header.levels != 1)
-        {
+        // A bake is a single-level RGBA8 image at its own
+        // dims (the VTXT terrain bake is 1024²; the G5
+        // facetint composite is 512² — §189 item 4).
+        // Multi-level bakes remain invalid: neither producer
+        // writes one.
+        if header.entry_type == EntryType::Bake && header.levels != 1 {
             return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
         }
         // (2, cont.) Computed-size check (§2.5 step 4).
@@ -1429,7 +1447,9 @@ impl DiskCache {
                 mip_chain_size(header.width, header.height, header.levels)
                     == Some(header.data_length)
             }
-            EntryType::Bake => header.data_length == BAKE_PAYLOAD_BYTES,
+            EntryType::Bake => {
+                header.data_length == bake_payload_bytes(header.width, header.height)
+            }
         };
         if !size_ok {
             return Err(ReadFailure::Invalid(InvalidKind::Corrupt));
@@ -1547,7 +1567,10 @@ impl DiskCache {
             EntryType::Texture => {
                 mip_chain_size(entry.width, entry.height, entry.levels) == Some(payload_len)
             }
-            EntryType::Bake => payload_len == BAKE_PAYLOAD_BYTES,
+            EntryType::Bake => {
+                entry.levels == 1
+                    && payload_len == bake_payload_bytes(entry.width, entry.height)
+            }
         };
         if !size_ok {
             return false;
@@ -2902,6 +2925,86 @@ mod tests {
         );
         assert_eq!(hash64(data), 0x27e4dc5411eab373);
         assert_eq!(BAKE_CACHE_FORMAT_VERSION, 1);
+    }
+
+    /// G5 facetint disk tier (Church §189 item 4): a bake at
+    /// the facetint composite's size — 512² RGBA8 — writes
+    /// and reads back byte-identical, and the VTXT terrain
+    /// bake's 1024² still round-trips through the same path.
+    /// Before the size-aware fix the Bake contract demanded
+    /// exactly 1024², so the facetint write was refused
+    /// (silently — the caller ignores the result) and every
+    /// session re-composited.
+    #[test]
+    fn bake_round_trips_at_facetint_and_terrain_sizes() {
+        let dir = test_dir("g5-bake-sizes-roundtrip");
+        let cache = test_cache(dir, 64 * 1024 * 1024);
+        let version = cache.bake_version();
+        // Facetint size.
+        let payload: Vec<u8> = (0..512 * 512 * 4).map(|i| (i % 251) as u8).collect();
+        let key = test_key_hash(0x6512);
+        assert!(
+            cache.write(&EntryWrite {
+                entry_type: EntryType::Bake,
+                key_hash: key,
+                source_hash: 7,
+                gradient_hash: 0,
+                texture_version: version,
+                width: 512,
+                height: 512,
+                levels: 1,
+                format: PixelFormat::Srgb,
+                payload: &payload,
+            }),
+            "a 512² bake must be storable"
+        );
+        let back = cache
+            .read(&expect_bake(key, 7))
+            .expect("facetint-sized bake hits");
+        assert_eq!(back.data, payload);
+        assert_eq!((back.width, back.height, back.levels), (512, 512, 1));
+        // Terrain size, unchanged.
+        let terrain = vec![0xABu8; BAKE_PAYLOAD_BYTES as usize];
+        let tkey = test_key_hash(0x61024);
+        assert!(write_bake(&cache, tkey, 9, version, &terrain));
+        let back = cache
+            .read(&expect_bake(tkey, 9))
+            .expect("terrain-sized bake still hits");
+        assert_eq!(back.data, terrain);
+        assert_eq!((back.width, back.height, back.levels), (1024, 1024, 1));
+    }
+
+    /// The size-aware rule still refuses a payload that does
+    /// not match the entry's own dims — in either direction —
+    /// and a multi-level bake (neither producer writes one).
+    #[test]
+    fn bake_write_refuses_payload_mismatched_to_dims() {
+        let dir = test_dir("g5-bake-size-mismatch");
+        let cache = test_cache(dir, 64 * 1024 * 1024);
+        let version = cache.bake_version();
+        let terrain_sized = vec![0u8; BAKE_PAYLOAD_BYTES as usize];
+        let facetint_sized = vec![0u8; 512 * 512 * 4];
+        let attempt = |key: u64, width: u32, height: u32, levels: u32, payload: &[u8]| {
+            cache.write(&EntryWrite {
+                entry_type: EntryType::Bake,
+                key_hash: key,
+                source_hash: 3,
+                gradient_hash: 0,
+                texture_version: version,
+                width,
+                height,
+                levels,
+                format: PixelFormat::Srgb,
+                payload,
+            })
+        };
+        // Terrain payload under facetint dims, and vice versa.
+        assert!(!attempt(test_key_hash(0x6bad1), 512, 512, 1, &terrain_sized));
+        assert!(!attempt(test_key_hash(0x6bad2), 1024, 1024, 1, &facetint_sized));
+        // Right payload, wrong level count.
+        assert!(!attempt(test_key_hash(0x6bad3), 512, 512, 2, &facetint_sized));
+        // Nothing was stored under the refused keys.
+        assert!(cache.read(&expect_bake(test_key_hash(0x6bad1), 3)).is_none());
     }
 
     /// T20 `concurrent_writes_respect_budget` (rev2 §2.13):
