@@ -14252,3 +14252,37 @@ channel, so the census covers authored/bind scale); not
 run (lock). PHASE 5: not started — correctly gated on
 Phases 1–2 landing. Nothing touched protected builds; no
 scene.rs/lib.rs/player.rs edits by EDI.
+
+## §186 — EDI Phases 1+3 LANDED + verified at landing; slice 2a landed (2026-11-30)
+
+EDI's S− correction + the flaky-test fix are committed on
+main: b72bb90 (anim.rs; landed as ONE commit naming both
+phases — the hunks interleave inside the test module, and
+the phase separation is carried by §185 + her handoff;
+a deviation from her suggested two-commit split, noted
+here) and 56a8882 (her handoff doc). JARVIS VERIFICATION
+RUN (the final tree state, main, under with_lock): the
+anim-filter suite — 19 passed / 0 failed / 2 ignored
+(588 filtered; the lib suite now totals 609 tests).
+Green: virtual_raw_normals_solver, orgnar_sminus_
+correction, orgnar_normal_method_measurements,
+orgnar_normal_provenance_audit, fold_identity_gate, and
+orgnar_idle_proofs — the last passing WHILE a dovah-app
+render held the box (16 min of layer-1 lock waits; the
+test itself ran >60 s wall under that contention). That
+is the Phase 3 fix proving itself in the wild: the old
+mean-based assert failed at 53.86 ms under exactly this
+load; the minimum-based assert holds. STATUS: the
+corrected CPU reference is IMPLEMENTED and, per Dylan's
+§183 gate (flaky test resolved first), now counts as
+verified at the desktop-test level — mechanism + fix +
+green run under load. The §175 benchmark stands as
+history. REMAINING (EDI, dispatched): Phase 2 — the
+CPU/GPU parity re-run against the corrected reference,
+S+/S− scored separately (expectation: the S− divergence
+collapses); Phase 4 — the bone-scale census run; Phase 5
+— production GPU skinning on the gpu-skinning branch.
+ALSO LANDED in this window: Cortana's movement slice 2a
+(acceleration/deceleration), commit c5dea0b — her §183
+sequence is on plan (G5 close-out 0e1eb0a → 2a); her
+handoff + Jarvis/Church verification follow separately.
