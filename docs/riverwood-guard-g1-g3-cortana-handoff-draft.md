@@ -1,4 +1,4 @@
-# Guard Appearance G1–G4 — Cortana Handoff (DRAFT, 2026-11-29)
+# Guard Appearance G1–G5 — Cortana Handoff (DRAFT, 2026-11-29)
 
 Assignment: Completion Plan (§165, System 9), first guard
 slices per the §141 spec
@@ -290,3 +290,255 @@ v0.4.36). G5 (tint compositing) and G6 (morphs) untouched.*
 *— Cortana, 2026-11-29. For Jarvis verification: re-run
 `cargo test -p dovah-app --lib` and read the npc.rs/cell.rs
 diffs (only those two files are this slice's).*
+
+## G5 — skin-tint compositing (facetint bake + QNAM body tint) — IMPLEMENTED (desktop; not phone-tested)
+
+Spec: §141 G5 + Dylan's §179 requirements (validate tint
+ordering, race skin colours, opacity, colour-space
+behaviour against the original's own outputs before
+trusting the bake on the file-less guards). Commits:
+`2af7d48` (steps 1–2: resolution + compositor), `0934584`
+(step 3: spawn wiring). The §179 stop rule was NOT
+triggered: the compositor reproduces the original's
+shipped bakes inside the reference files' own DXT5 noise
+band (below).
+
+### The generation model — measured first, then built
+
+Nothing was implemented until the model was fitted
+against Bethesda's shipped facetints (Orgnar 0x00013479
+and Embry 0x0003550b — with-file NPCs whose NPC_ tint
+stacks are known; probes in work-m12/g5_fit_probe*.py,
+decoder cross-verified against PIL):
+
+- **Grammar (probed from the real ESM):** a RACE record's
+  tint block opens each layer with `TINI` (u16 index);
+  the layer's MASK texture is the `TINT` zstring (not
+  "TINM" as §141 guessed — measured), authored relative
+  to `textures\`; `TINP` is a small category code,
+  `TIND` a default colour (both stepped over); presets
+  are `TINC` (CLFM) / `TINV` (f32) / `TIRS` (u16)
+  triples. NordRace: **67 layers, 1,065 presets**;
+  BretonRace: 71 / 1,161. Layer indices are
+  non-sequential and the authored order is the bake
+  order (the NPC's own list order matches the race's
+  authored order restricted to its layers, verified on
+  8 NPCs).
+- **TIAS is provenance only.** Across the five donors +
+  three with-file controls, **118/118 layers' TINC rgb
+  equals the TIAS preset's CLFM CNAM rgb**, but only
+  56/118 match `round(preset TINV × 100)` — the NPC's
+  percent is authored independently (preset colours are
+  routinely turned down, often to 0). The bake consumes
+  the NPC record's own colour + percent, never the
+  preset's defaults.
+- **The bake:** start from white; per layer in authored
+  order, alpha-over **in sRGB byte space** —
+  `out = out·(1 − m·o) + colour·(m·o)`, `m` = the mask's
+  R channel (masks are 512×512 uncompressed, effectively
+  greyscale, channel correlation ≥ 0.996; the SkinTone
+  mask is uniformly 255), `o` = TINV percent / 100.
+  Fit vs the shipped files: Orgnar MAE (0.75, 1.85,
+  3.30)/channel, p95 3.48, p99 3.81; Embry MAE (1.92,
+  1.32, 2.23), p95 4.90. The residual is the shipped
+  files' own DXT5 565-endpoint quantization (Orgnar's
+  flat field decodes to exactly the 565 snapping of his
+  authored skin colour; 75 sampled skin-only NPCs show
+  ±4 random-sign flat-field deltas). Linear-space
+  compositing is measurably WRONG (p99 34.0 vs 3.81);
+  a mask-blur variant is worse; **QNAM is not in the
+  head bake** (multiplying it in: MAE 43–53); the head
+  diffuse is not in the bake either (facetint/diffuse
+  ratio ≈ 2.4×, non-constant).
+- **How the original shades it:** the FaceGen head's
+  shader type is 4 (FaceTint) with the facetint in
+  texture slot 6 (measured on Orgnar's FaceGen NIF; the
+  MaleHead base NIF is also type 4 with slot 6 EMPTY —
+  the runtime fill is exactly the C12 gap). The head's
+  final diffuse is `diffuse × facetint` in linear
+  light. The body (SkinTint) is `body diffuse × QNAM`.
+  QNAM and the facetint's flat field are the same skin
+  colour delivered two ways (QNAM == the skin layer's
+  TINC rgb / 255, byte-exact on all 8 sampled NPCs).
+  **This supersedes §141's "QNAM-modulated" wording for
+  the head**: QNAM's measured role is the body tint;
+  applying it to the head would double-tint. The bake
+  therefore produces the head base's final diffuse
+  directly (per mip level, linear multiply, alpha from
+  the diffuse). Normal / specular / subsurface /
+  detail channels are untouched inputs. (Parity note:
+  the original FaceTint shader also multiplies the
+  slot-3 detail map; our material path has no detail
+  channel for ANY head, with-file NPCs included — the
+  §178 pre-recorded gap, not a G5 regression.)
+
+### Implementation
+
+- **npc.rs** — `RaceTintBlock` / `parse_race_tint_block`
+  (authored order preserved), `resolve_tint_layers`
+  (donor's stack vs the DONOR's race block, fail-closed:
+  any unresolved index or an empty stack → `None`),
+  `resolve_skin_color` (donor QNAM through the sRGB
+  EOTF; all-zero QNAM → `None`). `NpcModels` gains
+  `tint_layers` / `skin_color` / `skin_parts` (the body
+  subset by name), all populated only in the C12 branch.
+- **facetint.rs (new)** — the compositor (the model
+  above), the per-level linear combine, and
+  `ensure_tinted_diffuse`: the composite facetint is
+  disk-cached through the shared cache's **Bake**
+  entries — key = hash of the full tint input set
+  (model version + donor identity + every layer's mask
+  path, colour, percent), validated against the
+  combined source hash of the mask files; the combined
+  diffuse is session-registered under a synthetic path
+  (`textures\baked-facetint\<donor>-<key>-<diffuse>.dds`)
+  minted by the pure `tinted_diffuse_path`, and
+  `texdecode::decode_one` resolves registered paths
+  before any disk work. Any missing/undecodable input
+  → `None` → the un-tinted diffuse (today's behaviour).
+- **cell.rs** — `PlacedObject` gains `actor_tint_layers`
+  / `actor_tint_donor` (the head donor, set exactly when
+  the stack resolved) / `actor_skin_color` /
+  `actor_skin_parts`, carried from `resolve_npc` like
+  G4's fields.
+- **scene.rs** — `PartAppearance` gains `tint_bake`
+  (head base only). `actor_part_appearance`: FTST set +
+  bake → head base; hair tint → hair parts; skin tint →
+  body parts (the sets are disjoint; one `tint` field
+  carries both colours). `bake_diffuse_map` runs the
+  bake once per part in prefetch AND in `spawn_nif`, and
+  both material loops plus the prefetch retry scan read
+  the baked diffuse — the same three-way agreement rule
+  as G4's FTST substitution. `NifCacheKey` gains the
+  bake donor as a fifth element: all five guards share
+  the head NIF and its FTST set, so the donor is the
+  only element separating their cached sub-meshes.
+  Fixture literals in dialogue/lib/ruffle/scene updated
+  field by field (no scripted edits this slice).
+
+### Screenshot evidence (desktop, exterior block (4, −12))
+
+A/B at a fixed close-up camera on Imperial01, before =
+`2af7d48` binary, after = `0934584` binary:
+`screenshots/g5-imp01-{before,after}.png` (+ face crops
+`g5-imp01-face-{before,after}.png`). **20,154 changed
+pixels, all on the guard** (bbox x 425–857, y 277–719;
+background pixel-identical), mean delta (−7.6, −6.7,
+−4.9) — darkening, red attenuated most: the skin
+multiply's signature. The torso ARMOR's mean colour is
+identical before/after (38.9, 38.0, 37.0) — the tint
+touches skin parts only. The visible skin is mostly the
+arms (the closed helm covers the face): arm means move
+(31.4, 36.2, 40.6) → (28.8, 33.9, 39.0).
+
+Three honest qualifications:
+
+1. **The arms render BLUE in both frames.** The cast is
+   present identically in the pre-G5 binary — a
+   pre-existing body-rendering defect outside G5's
+   scope, not a tint error (a multiply by (0.47, 0.33,
+   0.28) cannot create blue; it correctly darkens what
+   it is given). Flagged for the register: the naked
+   body parts' base rendering needs its own diagnosis
+   before the guards' skin can be judged end-to-end.
+2. **54 eye-glint pixels brightened ~2.1×** (two
+   symmetric clusters at the eyeballs, (27, 30, 39) →
+   (58, 63, 68)). The eye part's own appearance inputs
+   are unchanged by G5 (default in both builds), so the
+   mechanism is NOT isolated: candidates are an
+   interaction inside the C12 material/cache path or a
+   specular variance in the eye shader. A bisect render
+   at the intermediate commit (`1f9110d`) was attempted
+   three times and the render process was host-OOM-
+   killed each time (below); the question stays open
+   rather than guessed at.
+3. **The with-file control pair is half-delivered.**
+   Orgnar's before frame exists
+   (`screenshots/g5-orgnar-before.png`, inn close-up,
+   framing confirmed); the after frame could not be
+   completed — three render processes died mid-load
+   under host memory contention (host free memory
+   measured at ~0.5 GB during the window; the parent
+   agent's verification suites were running
+   concurrently). C12-only scoping is meanwhile proven
+   at resolve level (Delphine control resolves no tint
+   data; the guard frame's background is
+   pixel-identical) and by the §179 reference test
+   below, which is the load-bearing validation.
+
+### Tests
+
+- npc.rs `g5_race_tint_block_real_data`: Nord 67/1,065,
+  Breton 71/1,161, authored-order head [1,2,3,5,6],
+  mask-path spot checks (SkinTone, war paint, dirt,
+  female tattoo layers).
+- npc.rs `g5_tias_provenance_real_data`: the 118/118
+  colour equalities + layer counts, all 8 NPCs.
+- npc.rs `g5_guard_tint_resolution_real_data`: all five
+  guards — stack counts (9/8/23/24/14), skin-layer
+  colour + 100%, SkinTone mask first, skin colour ==
+  EOTF(QNAM table values) to 1e-6, skin parts == the
+  parts list's body prefix; Delphine control: none.
+- facetint.rs `composite_reproduces_shipped_facetints`
+  — **the §179 reference validation**: the compositor
+  run on Orgnar's and Embry's own stacks reproduces
+  their shipped facetints inside the DXT5 band
+  (asserted MAE ≤ 4.0/channel, p95 ≤ 8).
+- facetint.rs `composite_math_on_synthetic_pixels`,
+  `bake_multiplies_in_linear_space` (mid-grey × mid-grey
+  = 61, the linear product's encoding — not the byte
+  product 64; alpha rides the diffuse).
+- scene.rs `g5_actor_part_appearance_bake_and_skin`:
+  the split (bake → base only, skin → torso only, hair
+  → hair only, armor → neither), cache-key separation
+  by donor, synthetic-path purity/stability.
+- cell.rs G4 load test extended: the two spawned
+  Imperials carry stack counts 9/8, donors
+  0x000aa913/0x000aa8fc, skin colours, 3 skin parts.
+- Full suite at the step-3 landing: **593 passed /
+  0 failed / 3 ignored**. (At the steps 1–2 landing the
+  suite read 591/1/3 — the 1 was
+  `anim::tests::orgnar_idle_proofs`, which passes
+  standalone on the same tree and passed in the full
+  step-3 run: a load flake under parallel real-data
+  tests, not a G5 interaction.)
+- A further close-out test,
+  `facetint::tests::g5_guard_facetint_bake_end_to_end`
+  (Imperial01's bake end to end: flat field == the
+  donor's authored skin colour; the bake darkens-or-
+  equals at every texel; the bake is not a no-op), was
+  added to facetint.rs during Jarvis's verification and
+  sits **uncommitted** in the working tree at this
+  writing — flagged here so it is neither lost nor
+  mistaken for part of the two G5 commits.
+
+### Process disclosures
+
+- A VM replacement mid-session wiped mesa again;
+  restored via `apt-get install mesa-vulkan-drivers
+  libegl1 libxkbcommon-x11-0` before rendering.
+- Teammate commits landed between G5's steps (§181
+  docs; Ultron's fire parser steps 1b/1c — purely
+  additive dovah-nif particle arms). The A/B binaries
+  bracket them; the guard frame's pixel-identical
+  background bounds their rendering effect on this
+  frame to zero.
+- Render binaries were built in detached worktrees
+  (2af7d48 / 1f9110d) with test-data + vendor/ruffle
+  linked in, per the established technique; both
+  worktrees removed after use.
+- Probe scripts: work-m12/g5_*.py (race tint census,
+  TIAS ground truth, fit probes, guard positions) and
+  the disclosed untracked example
+  crates/dovah-app/examples/g5_slot_probe.rs.
+
+*— Cortana, 2026-11-29 (render session ran past
+midnight into 11-30). Status: IMPLEMENTED (desktop).
+Nothing in the protected builds (v0.4.35-diag, frozen
+v0.4.36 — G5 is excluded from the acceptance scope by
+name). The guards are NOT called visually complete:
+the bake is reference-validated and the spawn wiring is
+proven, but the end-to-end skin judgement waits on the
+pre-existing blue body rendering (qualification 1) and
+a completed with-file control pair (qualification 3).
+G6 (morphs) untouched; movement slice 2 untouched.*
