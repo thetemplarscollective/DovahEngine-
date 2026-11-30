@@ -14077,3 +14077,71 @@ the flaky test; cross-report consistency).
 PENDING VERIFICATIONS at cutoff: G5 (suite re-run +
 close-ups) and fire step 1 — both land as §§183+ when their
 handoffs complete.
+
+## §183 — Dylan's decisions on Report #11 (2026-11-29 ~19:57 EST)
+
+Progress accepted within verified scope; the team continues
+BUILDING Riverwood, no return to open-ended research.
+D1 ANIMATION (EDI): the contained S− CPU-normal correction
+is AUTHORIZED NOW — the reference is proven incorrect for
+meshes without authored normal channels; preserve the
+historical benchmark (§175) but correct the implementation.
+Rerun CPU/GPU comparisons with stored-normal and
+synthesized-normal shapes scored SEPARATELY. Stock Bevy
+skinning stands as suitable for the tested humanoid data;
+NO custom shader without a new demonstrated compatibility
+requirement. Perform a LIMITED bone-scale census across the
+creature skeletons. Continue toward production GPU skinning
+in a SEPARATE IMPLEMENTATION BRANCH. Resolve the flaky
+animation test BEFORE treating the new reference as
+independently verified.
+D2 GUARDS + MOVEMENT (Cortana): complete G5's independent
+test rerun and rendered close-ups; preserve the proven
+facetint-head / QNAM-body distinction; keep G5's cache
+bounded and keyed by the complete appearance inputs. THEN
+movement slice 2 AHEAD of G6, split into SEPARATELY TESTED
+changes: acceleration, slope handling, swimming. After
+slice 2, return to the FaceGen morph implementation (G6).
+D3 LIGHTING + FIRE (Ultron): wiring the verified game-clock
+phase colours into the exterior renderer is AUTHORIZED.
+Intensity constants unchanged for this wiring step;
+nighttime illuminance explicitly labelled PROVISIONAL; no
+authentic-night-lighting claim until directional intensity,
+moon behaviour, and exposure are established. K unchanged,
+provisional. After independent verification of the particle
+parser, proceed to the fire simulation + camera-facing
+particle renderer — authored Riverwood data only, NO
+invented forge flames.
+D4 MENUS (Muse): the main-menu implementation begins NOW
+as Muse's next direct workstream — original StartMenu SWF
+through Ruffle, real save data for Continue/Load, the
+existing Riverwood test start as a CLEARLY LABELLED
+temporary New Game destination; no Helgen or character-
+creation claims. Once the main menu is independently
+verified, continue with container and barter. DELEGATE
+verification work where appropriate so Muse's
+implementation does not continually stall.
+D5 TEST INTEGRITY: investigate the intermittent animation
+test — do not accept "VM flakiness" as an explanation. No
+animation/fire/menu/lighting/movement changes enter
+v0.4.35 or the frozen v0.4.36 source. Independently scoped
+development continues on main. Exact-change records +
+pre-registered acceptance criteria maintained for future
+phone builds.
+NEXT MILESTONES (his list): S− corrected + independently
+verified; G5 fully verified with rendered face comparisons;
+movement slice 2 progress; clock colours actually wired;
+fire simulation visibly demonstrated on desktop; the
+original main menu started and demonstrated; a concrete
+next step toward scalable GPU NPC skinning. Parsers/data
+foundations alone do not mark a feature complete.
+SEQUENCING (Jarvis): EDI — S− fix → parity re-run (S+/S−
+split) → flaky-test root cause → bone-scale census → GPU
+skinning on a dedicated branch (unmerged until reviewed).
+Cortana — G5 close-ups, then slice 2 in three separately
+tested changes (acceleration → slopes → swimming), then G6.
+Ultron — clock wiring now; fire simulation GATED on the
+parser's independent verification. Church — fire parser
+verification now (D4's delegation rule); G5 verification
+follows Cortana's close-out commit. Muse — the main menu,
+starting this turn.
