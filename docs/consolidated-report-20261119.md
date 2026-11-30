@@ -15406,3 +15406,131 @@ Jarvis's final integration review waits on it.
 The lock is now RELEASED; the menu-compile
 supervisor (§205) is in the race for the next
 round.
+
+## §208 — Main menu milestone 1 LANDED and DEMONSTRATED on desktop: the original startmenu.swf boots, drives, and renders; the exact remaining failure is the uninstalled $-token translation (B2) (2026-11-30)
+
+The §201 priority slot was used. Branch `main-menu`
+(worktree `~/workspace/dovah-menu-wt`, base `90c3349`),
+two commits: `5839841` (the milestone) and `899526f`
+(the demonstration fix). NOT merged to main; the
+branch stays isolated for the milestone-2 work.
+
+WHAT WAS BUILT. New module
+`crates/dovah-app/src/ruffle_startmenu.rs` (~950
+lines), cloned in shape from the phone-verified
+dialogue player: a background asset-prep thread
+builds its own AssetProvider from a new `GameDataDir`
+resource and reads `interface/startmenu.swf` +
+`interface/fonts_en.swf` from Dylan's
+`Skyrim - Interface.bsa` via `read_file_latest`,
+synthesizing the fontlib. Drive order:
+InitExtensions → SetPlatform(0.0, false) →
+`sendMenuProperties` with QUIT shown, `saves_exist`
+from the REAL save list, and the engine's real
+version string (`env!("CARGO_PKG_VERSION")`). NEW
+honours the SWF's FadeOutAndCall handshake into
+Loading; CONTINUE feeds the newest save through
+`PendingBootLoad` into the existing `LoadRequested`
+machinery; QUIT exits. LOAD / PopulateCharacterList
+is logged-only in this milestone (milestone 2).
+`AppState::MainMenu` added; Loading stays the
+default state.
+
+COMPILE HISTORY (the §205 starvation arc, closed).
+The first full compile failed with exactly 3 errors,
+all `E0425: cannot find type NextState` in the new
+module; fixed with one import (precedent lib.rs).
+The full dovah-app lib suite then ran 598/32/3 in
+the worktree — 27 of the 32 were environmental (the
+worktree had no `test-data` symlink; every real-data
+test failed `open Skyrim.esm: NotFound`; symlink
+created, they pass). The remaining 5 were REAL and
+mine: the five boot-path integration tests
+(step0_m7, chunked_build_transitions, boundary_hook,
+fire_frame_eviction ×2) all failed "the build did
+not finish within 30 frames". A/B proof: with the
+lib.rs wiring stashed, 5/5 pass in 0.81 s; with it,
+they fail deterministically on a quiet box. Cause:
+the tests build through `build_windowed_app`, and my
+unconditional Startup `boot_to_main_menu` dragged
+every test app into MainMenu, where the
+Loading/Spawning scene build never runs. Fix: the
+boot transition fires only when `run()` inserted a
+new `BootToMainMenu` marker resource; test apps keep
+the historical straight-to-Loading boot. The five
+tests are the regression coverage. Final suite in
+the worktree: **630 passed / 0 failed / 3 ignored**
+(287 s) — the pre-menu baseline composition plus
+the new conversion test, zero regressions.
+
+DEMONSTRATION (Xvfb + lavapipe, real test-data,
+desktop binary). The menu RUNS. Log evidence:
+`boot → MainMenu` (+3.8 s); `entered
+(saves_exist=true)`; `assets prepared (swf 103150
+bytes, fontlib 610201 bytes, 1280x720)` — the real
+startmenu.swf from Dylan's archive; `player built
+on the shared device (1280x720)`; `settled (10
+frames), InitExtensions + SetPlatform +
+sendMenuProperties called (saves_exist=true)`;
+`first frame captured (1280x720)` and uploaded to a
+Bevy image. The parse worker loaded the inn cell
+behind the menu and waited, as designed. Open cost
+measured 18.7 s and 26.1 s across two runs on this
+contended software-rendered 1.5-CPU box — desktop
+numbers only; the phone figure is F-UI-01's to
+measure, not these.
+
+DEFECT FOUND BY THE DEMONSTRATION, FIXED. The first
+screenshot was a composite: the SWF's frame UNDER
+the engine loading screen (Bethesda logo and the
+SWF bottom bar visible around the loading panel),
+because `spawn_loading_screen` is an unconditional
+Startup system and the screen despawns only
+OnEnter(InGame), which the menu boot never reaches —
+it stayed up even after the data was ready. Fix
+(`899526f`): OnEnter(MainMenu) hides the loading
+root, OnExit(MainMenu) restores it; it still
+despawns on arrival. Targeted re-run 6/6 green.
+Screenshots: `~/workspace/menu-demo.png` (the
+composite), `~/workspace/menu-clean.png` (after the
+fix).
+
+THE EXACT REMAINING FAILURE (§201's Report #15
+gate). After the fix, the rendered frame is the
+menu's shell only: dark background, the Bethesda
+Game Studios logo, and the bottom bar reading the
+RAW token `$ChangeUser` beside the version string
+`v 0.4.35`. The central emblem and the menu item
+list (CONTINUE / NEW / LOAD / …) do NOT appear, and
+the frame is static across captures 6 s apart. No
+SWF-side errors in the log. The `$ChangeUser`
+literal is direct on-screen evidence of Church's
+shared blocker **B2**: the shipping game installs a
+string-table translation for $-prefixed tokens and
+this host never has; the CLIK item list's labels
+come from those strings, so the list renders empty.
+The emblem's mechanism is NOT isolated by this
+evidence and is stated as open. Milestone 2
+therefore opens with B2 for the menu (install the
+real string tables — the data is in Dylan's
+archives) alongside the already-scoped
+PopulateCharacterList feed, LoadGame mapping, and
+DELETE + sanity-check answers. The menu is
+IMPLEMENTED and desktop-demonstrated as a running
+original interface; it is NOT complete, and per
+§194 it is not called complete until the original
+interface's supported functions work — the item
+list is the first of them. NOT phone-tested.
+
+ENVIRONMENT NOTES. Two bin-build attempts and one
+test-chain were interrupted by runtime restarts;
+the successful dev-profile bin build took 89m52s
+(cold graph after the §203 clean, churned by the
+interruptions). One verifiably dead build lock
+(empty dir, holder process gone after a restart)
+was removed by hand; the supervisor pattern (§205)
+carried the final build. The staged agent queues
+(EDI branch compile, Church facetint rebuilds,
+Cortana's g6 build, Ultron's audio verification +
+fire pair) dispatch from here in lock order, EDI
+first.
