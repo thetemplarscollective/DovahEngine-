@@ -15294,3 +15294,76 @@ post-clean full rebuild of the dovah-app lib test
 graph — expected slow; its result (pass/fail with
 the exact errors, if any) is the Report #15 gate
 Dylan set.
+
+## §206 — EDI §201 items: render comparison COMPLETE (one bounded S− residual); gpu-skinning branch wired + differential test written, compile queued (2026-11-30)
+
+EDI's final report (commits `ef217c4`, `766c8d4`;
+branch commit `27170b6` — all verified on disk):
+
+- PHASE 2 RENDER COMPARISON — COMPLETE. Session H4
+  was dead (log held only its header; no private
+  binary); she rebuilt the prototype (sources
+  verified byte-identical to main), copied it to a
+  private proto_bin, and re-rendered ONLY the 21
+  missing cells (proto 8, all15 13) — 21/21 after
+  clearing a VM-replacement fault (renders panicked
+  on missing libxkbcommon-x11.so.0; libxkbcommon-x11-0
+  + libegl1 + mesa-vulkan-drivers reinstalled via
+  apt — the standing recovery, needed team-wide).
+  FULL SCORED MATRIX (IoU t0/mid, scores in
+  work-m12/phase2/scoresH6.txt): proto all
+  0.9994/0.9992 (≤16 changed px; motion
+  42,787→42,779) — rendered-exact; proto plus (S+)
+  0.9980/0.9979; proto minus (S−) 0.9995/0.9994;
+  all15 plus 0.9982/0.9979 (≤81 px) — parity holds;
+  all15 all 0.9863/0.9795 (driven by the minus
+  subset); **all15 minus (S−) 0.9204/0.9229 — THE
+  ONE RESIDUAL CELL, reported as measured.** Its
+  changed pixels are 97.8% edge-classified (51–58
+  interior); GPU silhouette ~7.8% smaller. Feeds
+  proven symmetric (same six CORRECTED shapes, 0
+  fallbacks, no UNEXPECTED fallbacks in both logs)
+  and positions proven ≤1e-6 m, so the residual is
+  a shading-threshold effect on the S− shapes the
+  proto pair excludes (hands/feet/head/underlays)
+  at WIDE framing. It BOUNDS the rendered-parity
+  claim: parity is exact at the §175 camera for all
+  classes and for S+ at wide framing; S− wide-
+  framing rendered parity is NOT claimed.
+  Per-shape isolation of the residual not done.
+- PHASE 5 BRANCH — WIRED, TEST WRITTEN, UNCOMPILED.
+  `gpu-skinning` @ `27170b6` (5 files, labelled
+  UNCOMPILED): `mod gpu_skin;` in lib.rs; stand-down
+  atop `setup_orgnar_anim` (pre-latch);
+  OrgnarGpuRig + chained GPU pair registered beside
+  the CPU pair in player.rs + screenshot.rs.
+  CLAIM-PLAN EXTRACTION ON BOTH PATHS:
+  `anim::plan_orgnar_claims` / `gpu_skin::
+  plan_orgnar_claims` return the shared
+  ClaimPlan/ClaimedShape; both setups are now thin
+  executors; gates, skip strings, and log lines
+  byte-preserved (the CPU walk gains its first
+  direct test as a side effect). DYLAN'S
+  DIFFERENTIAL TEST IS WRITTEN
+  (`claiming_paths_select_identical_inputs`):
+  fabricated real-data inputs, three scenarios —
+  clean (identical selections, count = production
+  15), corrupted cache entry (both reject the whole
+  part, "pairing verification failed"), missing
+  entity (both claim 14, same skip) — per-shape
+  skins/alignments/bind matrices compared
+  field-for-field. DEDUP PLAN documented: one
+  shared walk in anim.rs parameterized by log
+  prefix, GPU copy deleted, differential test
+  converts to regression scenarios; rides with the
+  first generalization slice, not this merge (per
+  §201: duplication removed before broad NPC
+  generalization). NOT DONE: compilation + test
+  runs — queued behind Church's probe builds and
+  the menu compile per the slot order; exact
+  commands in the handoff §201 Phase 5 section.
+  The branch stays isolated; Jarvis reviews before
+  any merge, and Dylan's rule stands: no merge of
+  uncompiled or unverified code.
+- PHASE 4: already complete (§199/§206 preamble);
+  no work taken.
