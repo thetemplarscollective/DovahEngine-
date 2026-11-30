@@ -1359,6 +1359,11 @@ pub struct SpawnProgress {
     /// gradient-multiplied one, and those need different
     /// materials. Cutoff bits 0 = no cutoff.
     material_cache: HashMap<MaterialCacheKey, Handle<StandardMaterial>>,
+    /// Fire step 2: resolved particle-system definitions per
+    /// NIF path (parsed once on the parse path, spawned per
+    /// placement on both paths) — the particle sibling of
+    /// `mesh_cache`.
+    particle_cache: HashMap<String, Vec<crate::particles::ParticleDef>>,
     placeholder_mesh_cache: HashMap<([i32; 3], [i32; 3]), Handle<Mesh>>,
     placeholder_mat_cache: HashMap<String, Handle<StandardMaterial>>,
     summary: SceneSummary,
@@ -1703,6 +1708,7 @@ impl SpawnProgress {
             actor_mesh_handles: HashSet::new(),
             no_drawable_cache: HashSet::new(),
             material_cache: HashMap::new(),
+            particle_cache: HashMap::new(),
             placeholder_mesh_cache: HashMap::new(),
             placeholder_mat_cache: HashMap::new(),
             summary: SceneSummary {
@@ -2906,6 +2912,72 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         false
     }
 
+    /// Fire step 2: spawn the particle-system instances for
+    /// one placement of a NIF. The texture loads through the
+    /// same palette-remap helper as the mesh path (E1), gated
+    /// by the system's own palette flags; the placement log
+    /// line reports the parsed pool truth (cap / baked /
+    /// allocated / steady-state alive), per the register's
+    /// §5 acceptance.
+    fn spawn_particles(
+        &mut self,
+        defs: &[crate::particles::ParticleDef],
+        transform: &bevy::transform::components::Transform,
+    ) {
+        for def in defs {
+            let mut texture = None;
+            if let Some(path) = &def.texture {
+                if let Some(bytes) = self.assets.read_file(path) {
+                    let image = match (
+                        def.gradient.as_deref(),
+                        def.palette_color || def.palette_alpha,
+                    ) {
+                        (Some(grad_path), true) => match self.assets.read_file(grad_path) {
+                            Some(grad_bytes) => convert::dds_palette_remap_to_bevy_image(
+                                &bytes,
+                                &grad_bytes,
+                                def.palette_color,
+                                def.palette_alpha,
+                            ),
+                            None => convert::dds_to_bevy_image(&bytes),
+                        },
+                        _ => convert::dds_to_bevy_image(&bytes),
+                    };
+                    if let Some(image) = image {
+                        texture = Some(self.images.add(image));
+                    }
+                }
+            }
+            let seed = crate::particles::instance_seed(&def.name, transform.translation);
+            let (instance, material) = crate::particles::ParticleInstance::new(
+                def.clone(),
+                transform,
+                texture,
+                self.meshes,
+                self.materials,
+                seed,
+            );
+            crate::startup_log::log(&format!(
+                "particles: {} cap {} baked {} pool {} alive {} (pre-rolled) at {:?}",
+                def.name,
+                def.max_particles,
+                def.baked_particles,
+                def.pool_size,
+                instance.sim.alive_count(),
+                instance.origin,
+            ));
+            let mesh_handle = instance.mesh.clone();
+            self.commands.spawn((
+                Mesh3d(mesh_handle),
+                MeshMaterial3d(material),
+                bevy::transform::components::Transform::IDENTITY,
+                instance,
+                SceneEntity,
+                bevy::render::view::NoFrustumCulling,
+            ));
+        }
+    }
+
     fn spawn_nif(
         &mut self,
         nif_path: &str,
@@ -3081,6 +3153,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 self.progress.summary.real_submeshes += 1;
                 spawned += 1;
             }
+            // Fire step 2: this placement's particle
+            // instances, from the per-path cache the parse
+            // path filled.
+            if let Some(defs) = self.progress.particle_cache.get(nif_path).cloned() {
+                self.spawn_particles(&defs, &transform);
+            }
             let swing = if swung {
                 Some(doors::NifSwing {
                     anim: anim.unwrap_or_else(doors::DoorAnim::fallback),
@@ -3107,6 +3185,25 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             self.progress.summary.mesh_parse_failed += 1;
             return (0, None);
         };
+        // Fire step 2: this NIF's particle systems, resolved
+        // once and cached per path; instances spawn per
+        // placement (here, and on the mesh-cache path above).
+        // Spawned here — before the mesh loop — so
+        // particle-only NIFs (the chimney smoke) and the
+        // no-drawable arm are covered identically. Systems
+        // whose birth chain does not resolve are absent from
+        // the defs, never invented (fire step 1's rule).
+        let particle_defs: Vec<crate::particles::ParticleDef> = nif
+            .particle_systems()
+            .iter()
+            .filter_map(crate::particles::ParticleDef::from_system)
+            .collect();
+        if !particle_defs.is_empty() {
+            self.progress
+                .particle_cache
+                .insert(nif_path.to_string(), particle_defs.clone());
+            self.spawn_particles(&particle_defs, &transform);
+        }
                 // Per-object collision: convert the NIF's
                 // Havok shapes once, cache them, rasterize
                 // this placement — BEFORE the mesh loop, so
