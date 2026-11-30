@@ -303,16 +303,33 @@ compile of the full test target in the same step.
   intermittently flaky `orgnar_idle_proofs` passed this run;
   its §183 D5 root-cause investigation remains EDI's.
 - **Desktop renders** (Riverwood exterior, grid (5,−11),
-  `--frames 30`, pinned `--exterior-time` at 07:30 / 12:00 /
-  18:30 / 00:00): **PENDING at this commit** — the first
-  midday run was OOM-killed at the cell memory cap during
-  spawning (RSS 4,255 MB with only ~1.1 GB system-available:
-  two teammates' suite runs were sharing the machine, against
-  the serialize-renders rule). The run's load log line (below)
-  was captured before the kill. The four PNGs + per-time apply
-  lines land in a follow-up commit when the machine is quiet;
-  the render script is `run-clock-renders.sh` (kept with the
-  evidence in ~/workspace/clock-renders/).
+  `--frames 30`, pinned `--exterior-time`): **DONE**
+  2026-11-30, binary built from `ab5c7d6`. All four runs
+  exit 0; each produced BOTH log lines (load "evaluated
+  at" + the apply system's "exterior clock" line) with
+  the evaluated colours:
+  - 07:30 — weights sr 1.00; sun rgb(182,112,95),
+    ambient rgb(162,165,176) (warm dawn).
+  - 12:00 — weights day 1.00; sun rgb(163,150,135),
+    ambient rgb(180,192,197) (the §173 DAY bytes).
+  - 18:30 — weights ss 1.00; sun rgb(160,100,73),
+    ambient rgb(105,105,112) (deep-orange dusk, dimmer
+    ambient).
+  - 00:00 — weights night 1.00; sun rgb(5,94,165),
+    ambient rgb(70,104,134), WITH the PROVISIONAL suffix
+    on the apply line, exactly as designed.
+  PNGs + per-run log extracts in
+  `~/workspace/clock-renders/` (`riverwood-0730/1200/
+  1830/0000.png`, `run-clock-renders.sh`). The midnight
+  frame is visibly suffused with the blue moonlight
+  colour against the neutral midday frame from the same
+  camera — the wiring demonstrated end to end. The sky
+  dome stays pale in both: it is NOT clock-driven (out
+  of this slice's scope), which is one more reason the
+  night read is PROVISIONAL, not authentic night.
+  (Two earlier attempts were OOM-killed under teammate
+  suite contention and three worktrees were lost to VM
+  replacements before this run — recorded, not hidden.)
 - **Startup log evidence** (midday run): `light: exterior
   weather 0x0000081a region 0x0002a72d evaluated at 12:00 —
   sun rgb(163,150,135) ambient rgb(180,192,197)` — the §173
