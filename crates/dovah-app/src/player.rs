@@ -111,6 +111,12 @@ pub struct PlayerPhysics {
     pub vy: f32,
     /// On the ground (feet at the floor height).
     pub grounded: bool,
+    /// Ground-plane velocity, m/s (slice 2a): the
+    /// acceleration step's state — [`approach_velocity`]
+    /// walks it toward the frame's wish velocity, and the
+    /// frame's displacement is `vel * dt`. Zero on spawn
+    /// (the component is built with `Default`).
+    pub vel: Vec3,
 }
 
 /// Stamina (0–[`STAMINA_MAX`]): drains while sprinting, regens
@@ -260,6 +266,71 @@ pub fn wish_velocity(table: &MoveSpeeds, fwd: Vec3, rgt: Vec3, wish: Vec3, analo
     }
     let denom = sum.sqrt();
     (fwd * uf + rgt * ur) * (analog / denom)
+}
+
+/// Acceleration rate toward a faster wish velocity, m/s²
+/// (slice 2a, §183 D2). **Implementation decision — not
+/// record data:** the MOVT records carry no authored
+/// linear acceleration for the player movement types.
+/// Their only other numeric field, INAM (3×f32), is
+/// FLT_MAX-sentinelled (unset) on NPC_Default_MT,
+/// NPC_Sprinting_MT and NPC_Swimming_MT alike, and where
+/// the corpus sets it (Wolf_Default_MT: 0.7854 ≈ π/4,
+/// 100.0; Horse_Sprint_MT: 100.0) the values read as
+/// turning parameters, not m/s² (Cortana's INAM census,
+/// 2026-11-30: 92 MOVTs in Skyrim.esm, 80 with INAM).
+/// The rate is chosen from the engine's observed feel —
+/// the player reaches full stride in roughly two-tenths
+/// of a second, not instantly and not over a long wind-
+/// up: at 30 m/s², run speed (5.29 m/s) arrives in
+/// 0.18 s and sprint (7.14 m/s) in 0.24 s. A tunable
+/// constant, pending a phone-feel comparison.
+pub const MOVE_ACCEL: f32 = 30.0;
+
+/// Deceleration rate toward a slower or zero wish
+/// velocity, m/s² (slice 2a). **Implementation decision**
+/// — same provenance note as [`MOVE_ACCEL`]. Stopping
+/// is a touch snappier than starting, as in the engine:
+/// from run speed the player halts in 5.29 / 45 ≈
+/// 0.12 s.
+pub const MOVE_DECEL: f32 = 45.0;
+
+/// One acceleration step (slice 2a): walk `current`
+/// toward `target` by at most `rate * dt`, where the
+/// rate is [`MOVE_ACCEL`] when the target is faster
+/// than the current speed and [`MOVE_DECEL`] when it is
+/// slower or zero (turning at equal speed counts as
+/// acceleration — it is powered, not a shed). The step
+/// lands exactly on the target when it is within reach:
+/// no overshoot, no oscillation around the target, and
+/// a stop lands on exactly zero. Non-finite input can
+/// never poison the state: a non-finite target returns
+/// `current`, a non-finite `current` recovers to zero,
+/// and a non-positive `dt` changes nothing. Pure —
+/// unit-tested.
+pub fn approach_velocity(current: Vec3, target: Vec3, dt: f32) -> Vec3 {
+    if !current.is_finite() {
+        return Vec3::ZERO;
+    }
+    if !target.is_finite() || !(dt > 0.0) {
+        return current;
+    }
+    let delta = target - current;
+    let dist = delta.length();
+    if dist < 1e-9 {
+        return target;
+    }
+    let rate = if target.length() > current.length() {
+        MOVE_ACCEL
+    } else {
+        MOVE_DECEL
+    };
+    let step = rate * dt;
+    if dist <= step {
+        target
+    } else {
+        current + delta * (step / dist)
+    }
 }
 
 /// Swept, axis-separated horizontal movement of the player
@@ -701,19 +772,27 @@ pub fn keyboard_move(
     // Keyboard input is digital (full speed); a lone joystick is
     // analog, so its deflection sets the speed.
     let analog = if keyboard_moving { 1.0 } else { touch_speed };
-    // §165: the frame's displacement at Skyrim's MOVT speeds,
+    // §165: the frame's wish velocity at Skyrim's MOVT speeds,
     // direction-blended (RUN_SPEEDS / SPRINT_SPEEDS via
     // wish_velocity) — replacing the old 4.0 m/s flat, ×3 sprint.
+    // Slice 2a (§183 D2): the wish velocity is the TARGET, not
+    // the displacement — the player's ground-plane velocity
+    // approaches it through approach_velocity (acceleration /
+    // deceleration), and the frame moves at the approached
+    // velocity. Slice 1's wish_velocity is unchanged; the ramp
+    // wraps it.
     let table = if sprinting {
         &SPRINT_SPEEDS
     } else {
         &RUN_SPEEDS
     };
-    let mut disp = if moving {
-        wish_velocity(table, fwd, rgt, wish, analog) * dt
+    let target_vel = if moving {
+        wish_velocity(table, fwd, rgt, wish, analog)
     } else {
         Vec3::ZERO
     };
+    physics.vel = approach_velocity(physics.vel, target_vel, dt);
+    let mut disp = physics.vel * dt;
 
     // M15: a closed door blocks passage — a move whose segment
     // crosses a closed door's plane is cancelled (horizontal
@@ -888,6 +967,104 @@ mod tests {
         // Analog scaling and the zero wish.
         assert!((mag(wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd, 0.5)) - 0.5 * 370.0 / 70.0).abs() < 0.01);
         assert_eq!(wish_velocity(&RUN_SPEEDS, fwd, rgt, Vec3::ZERO, 1.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn accel_ramps_from_rest_to_run_speed_without_overshoot() {
+        // Slice 2a: from rest toward the run-forward wish
+        // velocity, speed grows monotonically at MOVE_ACCEL
+        // (0.5 m/s per 60 Hz frame) and lands exactly on the
+        // target — 5.29 m/s in 11 frames — then holds.
+        let fwd = Vec3::new(0.0, 0.0, -1.0);
+        let rgt = Vec3::new(1.0, 0.0, 0.0);
+        let target = wish_velocity(&RUN_SPEEDS, fwd, rgt, fwd, 1.0);
+        let dt = 1.0 / 60.0;
+        let mut vel = Vec3::ZERO;
+        let mut prev = 0.0f32;
+        let mut frames = 0;
+        while vel != target && frames < 60 {
+            vel = approach_velocity(vel, target, dt);
+            assert!(vel.length() >= prev, "speed must not fall while accelerating");
+            assert!(vel.length() <= target.length() + 1e-6, "no overshoot");
+            prev = vel.length();
+            frames += 1;
+        }
+        assert_eq!(vel, target, "lands exactly on the wish velocity");
+        assert_eq!(frames, 11, "5.29 m/s at 30 m/s^2, 60 Hz");
+        // Holding: further steps stay exactly on target.
+        assert_eq!(approach_velocity(vel, target, dt), target);
+    }
+
+    #[test]
+    fn decel_stops_from_run_speed_on_exact_zero() {
+        // Slice 2a: releasing the keys (zero target) sheds
+        // speed at MOVE_DECEL (0.75 m/s per 60 Hz frame) and
+        // lands on exactly zero — no residual creep.
+        let target = Vec3::new(0.0, 0.0, -(370.0 / 70.0));
+        let dt = 1.0 / 60.0;
+        let mut vel = target;
+        let mut prev = vel.length();
+        let mut frames = 0;
+        while vel != Vec3::ZERO && frames < 60 {
+            vel = approach_velocity(vel, Vec3::ZERO, dt);
+            assert!(vel.length() <= prev, "speed must not grow while stopping");
+            prev = vel.length();
+            frames += 1;
+        }
+        assert_eq!(vel, Vec3::ZERO);
+        assert_eq!(frames, 8, "5.29 m/s at 45 m/s^2, 60 Hz");
+    }
+
+    #[test]
+    fn accel_reversal_passes_through_low_speed() {
+        // Slice 2a: flipping the wish from full forward to
+        // full back does not snap — the velocity walks
+        // through a near-zero crossing (decelerating while
+        // it sheds speed, then accelerating backward).
+        let dt = 1.0 / 60.0;
+        let mut vel = Vec3::new(0.0, 0.0, -(370.0 / 70.0));
+        let back = Vec3::new(0.0, 0.0, 205.25 / 70.0);
+        let mut min_speed = f32::MAX;
+        for _ in 0..60 {
+            vel = approach_velocity(vel, back, dt);
+            min_speed = min_speed.min(vel.length());
+            if vel == back {
+                break;
+            }
+        }
+        assert_eq!(vel, back, "reversal completes on the backpedal velocity");
+        assert!(min_speed < 0.75, "crossing dips below one frame of decel: {min_speed}");
+    }
+
+    #[test]
+    fn accel_sprint_takes_longer_than_run() {
+        // Slice 2a: the same rates serve both tables — the
+        // sprint target (7.14 m/s) is simply further away:
+        // 15 frames at 60 Hz vs the run target's 11.
+        let dt = 1.0 / 60.0;
+        let sprint = Vec3::new(0.0, 0.0, -(500.0 / 70.0));
+        let mut vel = Vec3::ZERO;
+        let mut frames = 0;
+        while vel != sprint && frames < 60 {
+            vel = approach_velocity(vel, sprint, dt);
+            frames += 1;
+        }
+        assert_eq!(vel, sprint);
+        assert_eq!(frames, 15, "7.14 m/s at 30 m/s^2, 60 Hz");
+    }
+
+    #[test]
+    fn accel_never_propagates_non_finite_state() {
+        // Slice 2a NaN discipline (the slice-1 NaN regression
+        // family): a non-finite target leaves the velocity
+        // untouched, a non-finite current recovers to zero,
+        // and a zero/negative dt changes nothing.
+        let v = Vec3::new(1.0, 0.0, 2.0);
+        assert_eq!(approach_velocity(v, Vec3::NAN, 1.0 / 60.0), v);
+        assert_eq!(approach_velocity(v, Vec3::new(f32::INFINITY, 0.0, 0.0), 1.0 / 60.0), v);
+        assert_eq!(approach_velocity(Vec3::NAN, v, 1.0 / 60.0), Vec3::ZERO);
+        assert_eq!(approach_velocity(v, Vec3::ZERO, 0.0), v);
+        assert_eq!(approach_velocity(v, Vec3::ZERO, -1.0), v);
     }
 
     #[test]
