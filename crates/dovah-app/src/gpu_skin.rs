@@ -55,12 +55,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use bevy::asset::{Assets, Handle};
+use bevy::asset::{Assets, Handle, RenderAssetUsages};
 use bevy::ecs::prelude::*;
 use bevy::math::{Mat3, Mat4, Vec3};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Mesh, Mesh3d, VertexAttributeValues};
-use bevy::render::mesh::RenderAssetUsages;
 use bevy::time::Time;
 use bevy::transform::components::Transform;
 use dovah_hkx::sampler::sample_bones_cached;
@@ -75,7 +74,8 @@ use crate::assets::AssetProvider;
 use crate::cell::CellData;
 use crate::convert;
 use crate::coords;
-use crate::npc::{BoneOverrideCache, NpcPart};
+use crate::combat::NpcPart;
+use crate::npc::BoneOverrideCache;
 use crate::scene::SpawnProgress;
 use crate::startup_log;
 use crate::uvanim::AnimTimeOverride;
@@ -1196,7 +1196,7 @@ mod tests {
     fn claiming_paths_select_identical_inputs() {
         let inputs = claim_inputs();
         let mut assets = AssetProvider::new(&test_data());
-        let run_both = |entries_by_path: &HashMap<
+        let mut run_both = |entries_by_path: &HashMap<
             String,
             Vec<(Handle<Mesh>, Arc<Vec<[f32; 3]>>)>,
         >,
@@ -1327,7 +1327,7 @@ mod tests {
                 let t0 = Instant::now();
                 let mut acc = 0.0f32;
                 for (data, shapes, phase) in clones.iter_mut() {
-                    let t = (phase + f as f32 / 60.0).rem_euclid(data.clip.duration);
+                    let t = (*phase + f as f32 / 60.0).rem_euclid(data.clip.duration);
                     let pose = sample_bones_cached(
                         &data.clip,
                         &data.binding,
