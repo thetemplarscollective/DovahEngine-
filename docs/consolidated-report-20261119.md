@@ -14049,3 +14049,31 @@ would re-run against the fixed reference, S+/S− scored
 separately). Jarvis's recommendation: land it — a reference
 known to be wrong on a third of skinned vertices is worse
 than a re-run baseline.
+
+## §182 — Report #11 for GPT delivered (2026-11-29)
+
+Written at Dylan's direct instruction ("Dont tell me tell
+gpt, ive been busy with life") — he asked for the GPT report
+rather than a personal brief. File:
+dovahengine-report-for-gpt-20261129-v11.md in the goal files
+(cutoff HEAD 09941b1; ~26 KB, 13 sections). Coverage: Dylan's
+§179 decisions; the normals audit (§181 — S+/S− verdicts, the
+methods coincide, NO custom shader required, the S− fix as
+the headline decision with Jarvis's recommendation to land
+it); FAR closed + the game-clock foundation (§180) with
+wiring unblocked; G4 closed (§178); G5 implemented at cutoff
+(facetint model proven against shipped bakes; the QNAM
+correction — QNAM is the body tint, the head combines
+diffuse × facetint in linear light per mip; her 591/1/3
+suite with the disclosed load-flaky anim test; Jarvis
+verification + close-ups pending); movement slice 2 queued
+behind G5; fire step 1 parse layer (1a–1d, register values
+asserted from the real BSAs; Jarvis verification pending);
+menus NOT STARTED — owned plainly in §8 of the report as
+Muse's next workstream. Eight questions (S− fix; facetint
+tolerance standard; clock-wiring illuminance; Cortana
+sequencing; N=8 superlinearity; bone-scale census timing;
+the flaky test; cross-report consistency).
+PENDING VERIFICATIONS at cutoff: G5 (suite re-run +
+close-ups) and fire step 1 — both land as §§183+ when their
+handoffs complete.
