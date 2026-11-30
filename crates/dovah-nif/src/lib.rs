@@ -2494,6 +2494,137 @@ pub struct BoundUpdateModifierBlock {
     pub update_skip: u16,
 }
 
+/// One resolved modifier of a [`ParticleSystem`]: the parsed
+/// block, cloned out of the file's block list in the order the
+/// system references it.
+#[derive(Debug, Clone)]
+pub enum ParticleModifier {
+    AgeDeath(AgeDeathModifierBlock),
+    Lod(LodModifierBlock),
+    CylinderEmitter(CylinderEmitterBlock),
+    Spawn(SpawnModifierBlock),
+    SimpleColor(SimpleColorModifierBlock),
+    Rotation(RotationModifierBlock),
+    Scale(ScaleModifierBlock),
+    Gravity(GravityModifierBlock),
+    Drag(DragModifierBlock),
+    SubTex(SubTexModifierBlock),
+    Position(PositionModifierBlock),
+    BoundUpdate(BoundUpdateModifierBlock),
+}
+
+impl ParticleModifier {
+    /// The shared modifier head (name / order / target /
+    /// active).
+    pub fn head(&self) -> &ParticleModifierHead {
+        match self {
+            ParticleModifier::AgeDeath(m) => &m.head,
+            ParticleModifier::Lod(m) => &m.head,
+            ParticleModifier::CylinderEmitter(m) => &m.head,
+            ParticleModifier::Spawn(m) => &m.head,
+            ParticleModifier::SimpleColor(m) => &m.head,
+            ParticleModifier::Rotation(m) => &m.head,
+            ParticleModifier::Scale(m) => &m.head,
+            ParticleModifier::Gravity(m) => &m.head,
+            ParticleModifier::Drag(m) => &m.head,
+            ParticleModifier::SubTex(m) => &m.head,
+            ParticleModifier::Position(m) => &m.head,
+            ParticleModifier::BoundUpdate(m) => &m.head,
+        }
+    }
+}
+
+/// A particle system with its reference chains resolved: the
+/// composed scene-graph transform, the effect shader and
+/// alpha property, the pool sizing, the emitter controller's
+/// birth rate / phase / cycle and emitter-active keys, the
+/// per-modifier active tracks, and the modifier list itself.
+/// Returned by [`NifFile::particle_systems`]. Anything whose
+/// chain cannot be resolved (a ref to a missing block, or a
+/// block that degraded to Unknown) is absent, never invented
+/// — the same rule as [`DirectController`].
+#[derive(Debug, Clone)]
+pub struct ParticleSystem {
+    /// The system's name (`FlamesSmall01`, `smoke03`, ...).
+    pub name: String,
+    /// Block index of the `NiParticleSystem`.
+    pub block_index: i32,
+    /// Composed scene-graph transform (the walk doctrine of
+    /// `meshes()`: unreachable systems fall back to their
+    /// local transform).
+    pub transform: Transform,
+    /// Particles are birthed into world space when true.
+    pub world_space: bool,
+    /// The system's `BSEffectShaderProperty` (particle
+    /// texture, gradient, emissive, palette flags).
+    pub shader: Option<EffectShaderPropertyBlock>,
+    /// The system's `NiAlphaProperty` (blend/test behaviour).
+    pub alpha_property: Option<AlphaPropertyBlock>,
+    /// Authored pool cap from `NiPSysData` (0 when the data
+    /// block did not resolve).
+    pub max_particles: i32,
+    /// Baked record count from `NiPSysData`.
+    pub baked_particles: usize,
+    /// Birth rate in particles/second from the emitter
+    /// controller's float interpolator, when the chain
+    /// resolves to a constant.
+    pub birth_rate: Option<f32>,
+    /// The emitter controller's phase offset (per-system
+    /// desynchronisation), when an emitter controller is in
+    /// the chain.
+    pub emitter_phase: Option<f32>,
+    /// The emitter controller's stop time — the emission
+    /// cycle length (3.3333 s on the Riverwood systems).
+    pub cycle_stop: Option<f32>,
+    /// The emitter-active bool keys over the cycle, when the
+    /// visibility chain resolves.
+    pub emitter_active_keys: Option<Vec<BoolKey>>,
+    /// Per-modifier active tracks from the chain's
+    /// `NiPSysModifierActiveCtlr`s: (modifier name, keys).
+    pub modifier_active: Vec<(String, Vec<BoolKey>)>,
+    /// The resolved modifiers, in the system's ref order.
+    pub modifiers: Vec<ParticleModifier>,
+}
+
+impl ParticleSystem {
+    /// Pool size to allocate: `max(cap, baked count)` — the
+    /// campfire embers' cap (17) under-counts their baked
+    /// records (64), so the cap alone cannot be trusted
+    /// (register §2.3).
+    pub fn pool_size(&self) -> usize {
+        (self.max_particles.max(0) as usize).max(self.baked_particles)
+    }
+
+    /// The cylinder emitter, when the system has one.
+    pub fn emitter(&self) -> Option<&CylinderEmitterBlock> {
+        self.modifiers.iter().find_map(|m| match m {
+            ParticleModifier::CylinderEmitter(e) => Some(e),
+            _ => None,
+        })
+    }
+
+    /// All gravity modifiers, in ref order (FXSmoke stacks
+    /// three).
+    pub fn gravity_modifiers(&self) -> Vec<&GravityModifierBlock> {
+        self.modifiers
+            .iter()
+            .filter_map(|m| match m {
+                ParticleModifier::Gravity(g) => Some(g),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The scale-over-life keys, when a scale modifier is
+    /// present.
+    pub fn scale_keys(&self) -> Option<&[f32]> {
+        self.modifiers.iter().find_map(|m| match m {
+            ParticleModifier::Scale(s) => Some(s.scales.as_slice()),
+            _ => None,
+        })
+    }
+}
+
 /// A shape's transform (translation, rotation, uniform scale).
 /// On [`Mesh`] this is the COMPOSED scene-graph transform: every
 /// parent `NiNode` (and `BSFadeNode`, which is a node) composed
@@ -3297,6 +3428,210 @@ impl NifFile {
             });
         }
         out
+    }
+
+    /// Resolve every `NiParticleSystem` in the file into a
+    /// [`ParticleSystem`]: composed transform, shader/alpha,
+    /// pool sizing, the controller chain's birth rate / phase /
+    /// active tracks, and the modifier list with refs resolved
+    /// to clones. Systems come back in block order. The
+    /// transform walk mirrors `meshes()` (roots down, active
+    /// switch child only, local-transform fallback for
+    /// unreachable systems).
+    pub fn particle_systems(&self) -> Vec<ParticleSystem> {
+        // Composed transform of everything ABOVE each visited
+        // block, keyed by block index — the walk doctrine of
+        // `meshes_impl`, reduced to what systems need.
+        let mut parent_worlds: HashMap<i32, Transform> = HashMap::new();
+        let mut visited: HashSet<i32> = HashSet::new();
+        let roots: Vec<i32> = if self.root_indices.is_empty() {
+            vec![0]
+        } else {
+            self.root_indices.clone()
+        };
+        let mut stack: Vec<(i32, Transform)> = roots
+            .into_iter()
+            .map(|r| (r, Transform::identity()))
+            .collect();
+        while let Some((idx, parent)) = stack.pop() {
+            if !visited.insert(idx) {
+                continue;
+            }
+            parent_worlds.insert(idx, parent);
+            match self.block(idx) {
+                Some(Block::Node(node)) => {
+                    let composed = parent.compose(&Transform {
+                        translation: node.av.translation,
+                        rotation: node.av.rotation,
+                        scale: node.av.scale,
+                    });
+                    for child in &node.children {
+                        stack.push((*child, composed));
+                    }
+                }
+                Some(Block::SwitchNode(switch)) => {
+                    let composed = parent.compose(&Transform {
+                        translation: switch.node.av.translation,
+                        rotation: switch.node.av.rotation,
+                        scale: switch.node.av.scale,
+                    });
+                    let n = switch.node.children.len();
+                    let active = if switch.active_child >= 0 && (switch.active_child as usize) < n
+                    {
+                        switch.active_child as usize
+                    } else {
+                        0
+                    };
+                    for (i, child) in switch.node.children.iter().enumerate() {
+                        if i == active {
+                            stack.push((*child, composed));
+                        } else {
+                            self.mark_subtree(*child, &mut visited);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut out = Vec::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            let Block::ParticleSystem(sys) = block else {
+                continue;
+            };
+            let block_index = index as i32;
+            let local = Transform {
+                translation: sys.av.translation,
+                rotation: sys.av.rotation,
+                scale: sys.av.scale,
+            };
+            let transform = match parent_worlds.get(&block_index) {
+                Some(parent) => parent.compose(&local),
+                None => local,
+            };
+            let shader = match self.block(sys.shader_property) {
+                Some(Block::EffectShaderProperty(s)) => Some(s.clone()),
+                _ => None,
+            };
+            let alpha_property = match self.block(sys.alpha_property) {
+                Some(Block::AlphaProperty(a)) => Some(a.clone()),
+                _ => None,
+            };
+            let (max_particles, baked_particles) = match self.block(sys.data) {
+                Some(Block::ParticleData(d)) => (d.max_particles, d.baked_records),
+                _ => (0, 0),
+            };
+
+            // The controller chain: walk `next` refs from the
+            // system's controller, collecting the emitter
+            // controller's channels and any per-modifier
+            // active tracks.
+            let mut birth_rate = None;
+            let mut emitter_phase = None;
+            let mut cycle_stop = None;
+            let mut emitter_active_keys = None;
+            let mut modifier_active: Vec<(String, Vec<BoolKey>)> = Vec::new();
+            let mut ctlr_ref = sys.av.net.controller;
+            let mut chain_guard = 0;
+            while ctlr_ref >= 0 && chain_guard < 64 {
+                chain_guard += 1;
+                match self.block(ctlr_ref) {
+                    Some(Block::EmitterController(c)) => {
+                        emitter_phase = Some(c.base.phase);
+                        cycle_stop = Some(c.base.stop_time);
+                        if let Some(Block::FloatInterpolator(f)) =
+                            self.block(c.birth_rate_interpolator)
+                        {
+                            // A constant interpolator (data -1)
+                            // carries the rate directly; a keyed
+                            // one is not a constant and stays
+                            // unresolved rather than invented.
+                            if f.data < 0 {
+                                birth_rate = Some(f.value);
+                            }
+                        }
+                        emitter_active_keys =
+                            self.bool_keys_via_interpolator(c.visibility_interpolator);
+                        ctlr_ref = c.base.next;
+                    }
+                    Some(Block::ModifierActiveController(c)) => {
+                        if let Some(keys) = self.bool_keys_via_interpolator(c.interpolator) {
+                            modifier_active.push((c.modifier_name.clone(), keys));
+                        }
+                        ctlr_ref = c.base.next;
+                    }
+                    Some(Block::UpdateController(c)) => {
+                        ctlr_ref = c.base.next;
+                    }
+                    _ => break,
+                }
+            }
+
+            let mut modifiers = Vec::new();
+            for mref in &sys.modifiers {
+                let modifier = match self.block(*mref) {
+                    Some(Block::AgeDeathModifier(m)) => {
+                        ParticleModifier::AgeDeath(m.clone())
+                    }
+                    Some(Block::LodModifier(m)) => ParticleModifier::Lod(m.clone()),
+                    Some(Block::CylinderEmitter(m)) => {
+                        ParticleModifier::CylinderEmitter(m.clone())
+                    }
+                    Some(Block::SpawnModifier(m)) => ParticleModifier::Spawn(m.clone()),
+                    Some(Block::SimpleColorModifier(m)) => {
+                        ParticleModifier::SimpleColor(m.clone())
+                    }
+                    Some(Block::RotationModifier(m)) => {
+                        ParticleModifier::Rotation(m.clone())
+                    }
+                    Some(Block::ScaleModifier(m)) => ParticleModifier::Scale(m.clone()),
+                    Some(Block::GravityModifier(m)) => {
+                        ParticleModifier::Gravity(m.clone())
+                    }
+                    Some(Block::DragModifier(m)) => ParticleModifier::Drag(m.clone()),
+                    Some(Block::SubTexModifier(m)) => ParticleModifier::SubTex(m.clone()),
+                    Some(Block::PositionModifier(m)) => {
+                        ParticleModifier::Position(m.clone())
+                    }
+                    Some(Block::BoundUpdateModifier(m)) => {
+                        ParticleModifier::BoundUpdate(m.clone())
+                    }
+                    _ => continue,
+                };
+                modifiers.push(modifier);
+            }
+
+            out.push(ParticleSystem {
+                name: sys.av.net.name.clone(),
+                block_index,
+                transform,
+                world_space: sys.world_space,
+                shader,
+                alpha_property,
+                max_particles,
+                baked_particles,
+                birth_rate,
+                emitter_phase,
+                cycle_stop,
+                emitter_active_keys,
+                modifier_active,
+                modifiers,
+            });
+        }
+        out
+    }
+
+    /// Resolve a bool-interpolator ref to its `NiBoolData`
+    /// keys (shared by the emitter-active and modifier-active
+    /// chains).
+    fn bool_keys_via_interpolator(&self, interpolator: i32) -> Option<Vec<BoolKey>> {
+        let Some(Block::BoolInterpolator(b)) = self.block(interpolator) else {
+            return None;
+        };
+        let Some(Block::BoolData(d)) = self.block(b.data) else {
+            return None;
+        };
+        Some(d.keys.clone())
     }
 
     /// Assemble plain mesh data from every shape block in the file:
