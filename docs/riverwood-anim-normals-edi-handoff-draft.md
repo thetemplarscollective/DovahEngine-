@@ -628,3 +628,70 @@ protected build. State:
   Bevy's shader (tangents ride the blended matrix in the
   shader); if the visual comparison shows a normal-map
   seam, that is the first suspect.
+
+## §201 Phase 2 — render comparison COMPLETE (EDI, 2026-11-30)
+
+The re-run landed. The 21 lost PNGs were re-rendered
+(only the missing cells — the five H3 survivors were kept
+and re-scored in place) from a private binary copy
+(`~/workspace/dovah-edi-wt/proto_bin`, built from sources
+byte-identical to main for the prototype + anim/convert/
+assets), after two environment faults were cleared: the
+first re-render attempt failed all 21 at window creation
+— `libxkbcommon-x11.so.0` missing (VM replacement had
+wiped libxkbcommon-x11-0 / libegl1 / mesa-vulkan-drivers;
+reinstalled via apt, the standing recovery) — and the
+second attempt (Session H6) completed 21/21 with
+per-render existence checks. Scoring:
+`work-m12/phase2_score.py`, six runs, raw output in
+`work-m12/phase2/scoresH6.txt`. The §175/§183 method:
+silhouette = any-channel |img − plate| > 10; changed =
+|CPU − GPU| > 8; mid = t 4.5667 s.
+
+| set / class | t | IoU | changed px (% union) | mean \|Δ\| | motion CPU → GPU |
+|---|---|---|---|---|---|
+| proto all | t0 | 0.9994 | 10 (0.0%) | 0.07 | — |
+| proto all | mid | 0.9992 | 16 (0.0%) | 0.08 | 42,787 → 42,779 |
+| proto plus (S+) | t0 | 0.9980 | 4 (0.0%) | 0.21 | — |
+| proto plus (S+) | mid | 0.9979 | 7 (0.1%) | 0.18 | 6,072 → 6,052 |
+| proto minus (S−) | t0 | 0.9995 | 8 (0.0%) | 0.06 | — |
+| proto minus (S−) | mid | 0.9994 | 10 (0.0%) | 0.06 | 39,121 → 39,126 |
+| all15 all | t0 | 0.9863 | 1,538 (3.1%) | 2.20 | — |
+| all15 all | mid | 0.9795 | 1,721 (3.3%) | 2.38 | 29,476 → 28,606 |
+| all15 plus (S+) | t0 | 0.9982 | 81 (0.2%) | 0.15 | — |
+| all15 plus (S+) | mid | 0.9979 | 71 (0.2%) | 0.14 | 19,542 → 19,504 |
+| all15 minus (S−) | t0 | 0.9204 | 2,930 (8.0%) | 5.36 | — |
+| all15 minus (S−) | mid | 0.9229 | 2,862 (7.7%) | 5.08 | 25,567 → 23,538 |
+
+Reading, stated plainly:
+
+- **Proto set (§175 camera): parity is rendered-exact in
+  every class at both times** — worst cell 16 changed px
+  of ~70k, motion counts within 0.3%. Together with check
+  mode (Δv ≤ 1e-6 m on all 51 shape×time checks), the
+  §175 divergence (IoU 0.900) is closed on the set it was
+  measured on.
+- **all15 S+ (nine shapes, wide camera): parity holds**
+  (IoU 0.998, ≤81 changed px).
+- **all15 S− is the one residual cell: IoU 0.920/0.923.**
+  The changed pixels are 97.8% EDGE-classified with only
+  51–58 interior; the GPU silhouette measures ~7.8%
+  smaller (33,678 vs 36,530 px at t0). The feeds are
+  proven symmetric — both paths' logs show the same six
+  CORRECTED shapes, 0 fallbacks, no UNEXPECTED-normal
+  fallbacks — and positions are proven identical to
+  ≤1e-6 m, so the geometric silhouette cannot differ:
+  the mask is shading-defined (|img − plate| > 10), and
+  this cell measures small normal-shading differences on
+  the S− shapes the proto pair does not include (hands,
+  feet, head skin, underlays) shifting edge pixels across
+  the threshold at wide framing, where those shapes are
+  small and plate-similar. It does not contradict the
+  numeric proof; it bounds the rendered-parity claim:
+  per-shape isolation of the contributing S− shape(s)
+  is NOT done, and the Phase 5 feed test's normal bound
+  (worst Δ < 0.5° vs the folded reference) is the
+  quantitative envelope for the shading difference.
+  Dylan's instruction stands: report as measured —
+  Phase 2 is COMPLETE with this cell named, not rounded
+  up to parity.
