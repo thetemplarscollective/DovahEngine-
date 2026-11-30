@@ -14697,3 +14697,97 @@ frees), B4 img:// provider, B6 safeRect values on the
 phone, B8 UpdateItem3D composite, B9 save screenshots,
 F-UI-01 phone open cost (measured by the main-menu
 slice's phone batch).
+
+## §195 — Church's clock/fire verification + flame arbitration landed; menu-slice compile lock-bound (2026-11-30)
+
+Church's verification doc is committed (`d3933d4`,
+`docs/riverwood-clock-fire-verification-church.md`; his
+session ended without a final summary a second time — the
+doc, probe, and suite log survived on disk; §S was
+completed by Jarvis from his retained suite log verbatim,
+marked with an editor's note in the doc).
+
+- CLOCK WIRING: INDEPENDENTLY VERIFIED (desktop). Scope
+  exact on all four commits; the wired-path real-ESM test
+  reproduces the §173 DAY bytes at 12:00 and the authored
+  moonlight bytes at 00:00; the four pinned renders' load
+  and apply lines agree exactly; frame statistics confirm
+  a colour-only change (midnight 0.67× midday luminance,
+  B/R 1.98); intensity constants untouched; the
+  PROVISIONAL night label and the not-clock-driven sky
+  disclosure both honoured in code, log, and frame. His
+  suite (worktree at `3430a74`): game_clock 5/5,
+  exterior_lighting 1/1, particles 6/6, full app --lib
+  612/0/3 (279.18 s). The dovah-esm clock re-run under the
+  corrected filter was still lock-queued at delivery; the
+  foundation stands verified at §180.
+- FIRE SIM: INDEPENDENTLY VERIFIED-WITH-NOTES (desktop).
+  D-P2 (fade percents as durations) is data-supported
+  directly against the authored stops; D-P1 likewise.
+  Notes carried open: D-P3/D-P4's unapplied decay/
+  turbulence/drag are LIVE in FXSmoke via the generic
+  hook (not inn-only); D-P7's SubTex grid is unproven and
+  must be proven against the real atlas at the campfire
+  step (inert in the inn slice). Demonstration vs the
+  §184 register verified — the FXSmoke line is exact
+  (cap 130, pool 130, alive 126 = 8.4 × 15.0). The §191
+  flag-2 registration gap is closed by Cortana's `95274a8`
+  (§192), outside the verified tree.
+- FLAME-COLOUR ARBITRATION — the §191-era leading
+  hypothesis is REFUTED, by the verifier's own deeper
+  probe, withdrawing his earlier headline: under
+  V = 1 − alpha the regenerated alpha is uncorrelated
+  with the source (Pearson −0.08; mean |out − a| 0.66)
+  and floods the atlas background (mass 0.743 vs the
+  source's 0.086 — a solid orange rectangle, not a
+  flame); under the current reading it tracks coherently
+  (Pearson 0.85, mean |out − a| 0.054). DDS row order
+  exonerated (no flip exists or is needed in decode/
+  upload). The palette regeneration applies an AUTHORED
+  S-curve (source alpha ≤ 0.35, ~92% of non-zero texels,
+  regenerates at ~0.3×; cores boost past 1.0) — the
+  gradient doing authored work on the documented axes.
+  Vanilla pairs the same regeneration with HDR emissive
+  presentation (emissive multiple 1.5, parser-proven,
+  plus tonemapping and bloom); our unlit alpha-blended
+  quads render the body pale and the cores white. THE
+  DEFECT IS IN THE PRESENTATION THE REMAP FEEDS, NOT
+  THE REMAP — the §82 flipbook family (R1). Candidate
+  (1) (gradient-by-life-fraction) REJECTED (no data
+  evidence; would double-apply the authored SimpleColor
+  arc). Recommended fix shape: palette semantics
+  untouched; a presentation-side slice (effect-material
+  tonemapping / bloom), gated on vanilla reference
+  frames. Had a flip been applied, the blast radius
+  would have been every palette-remapped texture in the
+  game plus a mandatory texture-cache version bump —
+  avoided. Flame colour stays a recorded, correctly
+  located fidelity defect; fire is NOT phone-verified
+  and is not called finished (§193).
+- Ultron's diagnostic was re-briefed to the presentation
+  side on this verdict (message delivered to his running
+  agent): diagnostic ON = the authored emissive multiple
+  through a tonemapping response on the particle quads,
+  sim and palette untouched, matched OFF/ON pair. In
+  flight. Dylan was given the correction in chat
+  (2026-11-30 ~04:17 EST) — the earlier relay of the
+  vflip headline is corrected on the record here.
+- Menu files: Dylan corrected a mix-up in chat — the
+  original UI/menu files were never missing: all 18
+  Skyrim archives are in his Drive and downloaded +
+  verified locally; `Skyrim - Interface.bsa` carries
+  the 40 menu SWFs + 6 GFX the §194 track runs on. The
+  main-menu slice reads `interface/startmenu.swf` from
+  that data.
+- Main-menu slice (Muse): module + lib.rs wiring are
+  written in `~/workspace/dovah-menu-wt` (branch
+  `main-menu`). Compilation is LOCK-BOUND, not
+  code-bound: two consecutive 30-minute `with_lock.sh`
+  timeouts (the lock held by a long suite run + the G6
+  example link under load ≈ 9.6 on the 1.5-CPU cell).
+  Earlier attempts established the worktree fixes
+  (vendor/ruffle wholesale symlink; shared
+  CARGO_TARGET_DIR; jdk17 on PATH for ruffle_core's
+  playerglobal build). Relaunch at the next lock gap;
+  the desktop demonstration follows the first green
+  compile.
