@@ -15755,3 +15755,110 @@ acceptance ladder working as designed: a
 proven-negative outranks an unproven blend. Next
 in the dispatch order: Ultron's staged queue
 (audio app verification, then the fire pair).
+
+## §212 — Ultron's staged queue EXECUTED: audio slice 1's acceptance test caught a real format error (SNDR ANAM is a file path, not a form ID) — fixed, 15/15 menu sounds resolve and decode; fire gain-4 pair produced, acceptance passes, the orange read is NOT recovered by gain alone (2026-11-30)
+
+Jarvis verified against the branch (`audio-slice1`,
+commits `f933f4f` + `b788d46`) and the stage logs.
+
+STALENESS, REVERSE DIRECTION (§210 rule again).
+The first app build failed E0432 (`could not find
+'sound' in 'dovah_esm'`): cargo had reused a
+sibling checkout's dovah-esm rlib — `strings` over
+every libdovah_esm rlib in the shared target found
+ZERO SoundIndex symbols (no shared-target build
+had ever compiled this branch's esm; the §202
+75/75 was a scratch target). Cured by touching the
+worktree's esm sources. The rule now has catches
+in both directions.
+
+THE ACCEPTANCE TEST FAILED FOR REAL — AND THE
+SLICE WAS WRONG. Index built from the real ESM
+(997 SOUN / 2,453 SNDR / 18 SNCT — the §198 census
+exactly); 3 of 15 names resolved (the SOUN ones);
+all 12 SNDR-named sounds resolved to no file.
+Root cause probed, not guessed (committed probe
+`crates/dovah-esm/examples/sndr_chain_probe.rs`):
+**SNDR `ANAM` is a repeatable file-path string,
+not a SOUN form ID.** Census over all 2,453 SNDRs:
+4,951 ANAM fields, every one a string — the count
+the audit-era draft misread as "4,951 form-ID
+links" (retracted in the module doc). Three
+authored shapes (relative to `Data\Sound\`;
+`Data\Sound\`-prefixed; one leading-backslash);
+none folder-shaped. `CNAM` is a constant
+0x1eef540a naming no record. `GNAM` = category
+confirmed. A descriptor plays its own ANAM paths
+directly. §198's SNDR model is corrected hereby.
+
+THE FIX (`f933f4f`). parse_sndr collects ANAM
+strings normalized to the FNAM convention;
+SndrDef.sounds: Vec<u32> → files: Vec<String>;
+esm tests rewritten to the measured format + a
+normalization test. **dovah-esm 76/76.** The
+acceptance test now PASSES: **all 15 menu sounds
+resolve to real WAVs in Sounds.bsa and decode**
+(AudioCategoryUI, gain 1.00 throughout;
+resolve-and-log on this device-less box, as
+designed) — UIMenuFocus, UIMenuOK, UIMenuCancel,
+UIMenuBladeOpenSD, UIMenuBladeCloseSD,
+UIMenuPrevNext, UIStartNewGame, UIQuestActive,
+UIQuestInactive, UIObjectiveNew, UIObjectiveFade,
+UIMapRollover, UIMapRolloverFlyout, UIJournalTabsSD,
+UIJournalClose (full name → file → duration →
+peak table in his handoff). Data fact stated
+plainly: UIObjectiveFade's only authored target
+is Bethesda's placeholder silence file — it
+resolves and decodes exactly as authored
+(effectively silent because the data says so).
+Unknown-name leg passes. Remaining filters:
+ruffle_dialogue 8/8, assets:: 4/4.
+
+BIN + RUN. Link SIGTERMed once at ~29 min
+(runtime kill, no partial artifact); retry
+finished 19m 29s; freshness verified per §210
+(md5 `25613f68…`, branch-only behaviour markers
+present; the pre-existing binary was the menu
+worktree's and was not used). The verified binary
+booted the default inn load headlessly, rendered
+60 frames, exit 0 — the run doubles as the fire
+OFF arm, as his appendix designed.
+
+FIRE PAIR — PRODUCED, ACCEPTANCE PASSES, VERDICT
+NEGATIVE FOR GAIN ALONE. Placement lines identical
+between arms (8 = 8, diff empty; sim unchanged);
+DIAGNOSTIC line in the ON log only. Pixel diff:
+2,893 px changed (0.314%); the strongest cluster
+sits at the fire-pit wisp — OFF mean RGB
+(50.6, 43.9, 37.6) → ON (70.1, 63.8, 58.7):
+~+40% brighter, hue stays near-neutral (R−B
+spread 13.0 → 11.4, no move toward orange).
+**Gain-4 headroom alone does not recover the
+vanilla orange read at this viewpoint.** Per his
+§8.3 decision tree this points toward bloom/HDR
+accumulation, bounded by weak evidence (0.314%
+particle pixels at this viewpoint — a
+flame-filling viewpoint would make the probe
+decisive). Per §201: no production colour change
+follows; the palette is byte-identical; fire is
+NOT phone-verified and NOT finished. Pair +
+crops at ~/workspace/clock-renders/inn-fire-diag-*.
+
+ENVIRONMENT. The VM replacement had wiped
+mesa-vulkan-drivers again and the OS-intent
+replay held the dpkg lock 45+ min; the runs used
+the replay's cached .deb EXTRACTED (dpkg-deb -x →
+~/workspace/lvp-root) with a hand-written ICD
+manifest — same lavapipe GPU as §7; the route is
+recorded in fire handoff §8.6 for reproducibility.
+
+LADDER. Audio slice 1: IMPLEMENTED + the ESM
+chain corrected and verified against real data;
+app wiring verified at resolve-and-log level on a
+device-less desktop. Playback-with-ears and phone
+remain UNVERIFIED; slice 1 is not called
+phone-verified. Music/voices remain separate
+slices; the FFmpeg production LGPL build has not
+started. This closes the §208 dispatch round:
+menu (§208), EDI (§209), facetint (§210), G6
+(§211), audio + fire (§212). Report #15 follows.
