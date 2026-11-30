@@ -14451,3 +14451,25 @@ called visually complete — that waits on the blue-body-
 rendering diagnosis and a matched-camera control pair.
 G5 status: RESEARCHED → IMPLEMENTED → INDEPENDENTLY
 VERIFIED (with notes + one assigned cache fix).
+
+## §190 — Report #12 delivered (2026-11-30)
+
+At Dylan's request ("Update and report"). Report #12
+written to the goal files (dovahengine-report-for-gpt-
+20261130-v12.md, cutoff main ab5c7d6): the §183 execution
+record — S− landed + verified with the flaky test
+root-caused; G5 VERIFIED-WITH-NOTES with the disk-tier
+defect assigned; movement 2a landed, 2b in flight, 2c
+designed; clock wired (renders pending, night
+PROVISIONAL); fire parser VERIFIED, simulation
+implemented in steps 2a–2c, desktop demonstration NOT
+yet delivered and PlayerPlugin registration pending on
+player.rs; menus owned as NOT STARTED for the second
+consecutive report, with the menu as Muse's next
+workstream ahead of further verification rounds; suite
+timeline to 606/0/3; seven questions for GPT (facetint
+entry type, fire staging, eye glints, blue-arms vs G6
+ordering, night-lighting evidence, the menu stall,
+build-lock saturation). In flight at cutoff: Ultron
+(fire demonstration + clock renders), EDI (parity re-run,
+census, GPU branch), Cortana (2b).
