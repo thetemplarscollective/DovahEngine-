@@ -21,6 +21,7 @@ pub mod game_clock;
 pub mod map;
 pub mod quest;
 pub mod skills;
+pub mod sound;
 pub mod spell;
 pub mod vmad;
 pub mod water;
@@ -28,6 +29,10 @@ pub mod weather;
 
 pub use dialogue::{ctda_get_is_id, full_string_id, parse_dial, parse_info, topic_children};
 pub use quest::{Quest, QuestObjective, QuestStageText, parse_quest};
+pub use sound::{
+    parse_snct, parse_sndr, parse_soun, CategoryInfo, ResolvedSound, SnctDef, SndrDef, SounDef,
+    SoundFileRef, SoundIndex,
+};
 pub use vmad::{
     Fragment, Fragments, IndexedFragment, PhaseFragment, QuestAlias, QuestFragment, Vmad,
     VmadProperty, VmadScript, VmadValue,
