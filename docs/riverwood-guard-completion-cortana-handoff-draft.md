@@ -584,3 +584,70 @@ per Dylan's §193 direction (blue-body and eye-glint
 stay undiagnosed).
 
 *— Cortana, 2026-11-30.*
+
+---
+
+## Addendum — G6 fit verdict: PROVEN NEGATIVE at the stated tolerance (2026-11-30)
+
+The one missing input landed. `g6_dump_head` built
+under the lock (17m 10s; the link is disk-bound at
+~6 MB/s write, linker peak RSS ~2.5 GB — the earlier
+SIGTERM was this same link under contention, not a
+hang) and the binary was freshness-verified per the
+§210 rule before running (mtime seconds old, md5
+`809fb8c6e04c1c0ee3688d54fb15117d`, single artifact,
+no stale sibling). Run: exit 0 in ~2 s, 191 .bin
+dumps under work-m12/g6/ covering malehead,
+femalehead, and all seven FaceGen controls
+(raw/bind/idx/rawnorm per shape). Logs:
+work-m12/g6_build.log, g6_run.log, g6_fit_out.txt.
+
+One probe-script fix before the fit could run: the
+male base shape in malehead.nif is named
+"MaleHeadIMF", not "MaleHead" — g6_fit.py's
+hardcoded diagnostic path updated to the real dump
+name (fit math and tolerance untouched).
+
+Input sanity: the female chargen .tri base is
+byte-for-byte the female base head's raw geometry
+(max diff 0.000003 u). The male chargen .tri base
+differs from MaleHeadIMF raw by up to 0.0552 u — a
+real input discrepancy, noted, but far too small to
+explain the residuals below.
+
+**Verdict — the hypothesis is REFUTED at the
+tolerance stated in advance** (PASS = every control
+RMS ≤ 0.02 u, max ≤ 0.15 u, winner ≥ 5× runner-up):
+
+- Best variant: sign model S2 (|w|·D[dir]), NAMA
+  index base 0, race morph on. Global RMS 0.16690;
+  runner-up 0.21093 → margin **1.3×** (needed 5×).
+- Per-control residuals under the best variant:
+  Orgnar RMS 0.255 / max 1.133; donor_aa913 0.199 /
+  0.871; donor_aa936 0.193 / 0.697; donor_aa8fc
+  0.161 / 0.697; donor_aa932 0.128 / 0.436;
+  donor_aa922 0.090 / 0.446; Delphine 0.085 / 0.361.
+  Every control fails RMS (needed ≤ 0.02) and max
+  (needed ≤ 0.15) by wide margins.
+- The winning assignment is degenerate (NAM9[1] and
+  [2] both → LipMove axis; [15]/[16]/[17] collapse
+  onto Overbite/BrowForward) — the descent is
+  absorbing structure the model lacks, not
+  recovering a true permutation.
+
+So: shipped FaceGen head ≠ chargen .tri base +
+race morph + NAMA type morphs + NAM9-weighted axis
+morphs under any single global assignment/sign/
+index-base variant tried. The dump→observed-delta
+path is trustworthy (vertex counts exact; female
+base identity exact), so the gap is in the morph
+model itself — candidates for a future slice (NOT
+proven, NOT blended): per-part .tri sources beyond
+the head file, additional baked preset morphs, or
+a different NAM9 weight transform. Tolerance was
+not loosened after seeing the numbers. No
+implementation follows from a negative; the
+morphs.rs threading stays unbuilt until a model
+passes. Stopping here per dispatch.
+
+*— Cortana, 2026-11-30.*
