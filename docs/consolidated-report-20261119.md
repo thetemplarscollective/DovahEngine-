@@ -14353,3 +14353,29 @@ disclosed); one self-caught mislabeled binary copy
 deleted in-session before any use; no scene.rs conflicts
 with the clock wiring (her changes touched only
 facetint.rs and player.rs).
+
+## §188 — Full-suite verification at settled HEAD: 606/0/3 (Jarvis, 2026-11-30)
+
+Jarvis's owed quiet-window full re-run of the dovah-app
+--lib suite completed at HEAD d5e70bc: **606 passed /
+0 failed / 3 ignored** (421.9 s, under with_lock, standard
+profile). This is the fresh full number for the combined
+tree — it covers the G5 close-out (incl. the end-to-end
+bake test and g5_tias_provenance), movement 2a, the clock
+wiring steps 1–3 + the fixture fix, and EDI's S−
+correction + flaky-test fix. It discharges: the full-suite
+re-run owed for 2a (whose own run was OOM-killed at
+322/0 — §187), and the fresh full number Cortana declined
+to claim for the G5 tree. Movement 2a and the clock
+wiring are now IMPLEMENTED + full-suite verified at
+desktop level. G5's "independently verified" label still
+awaits Church's verdict (his worktree run at 0e1eb0a +
+probe are his own evidence, in flight). Ultron's clock
+handoff (d5e70bc) records his wiring-tree suite at
+600/0/3 (at the fixture-fix commit 8aa3df5), the
+wired-path real-ESM test, and the midday log line;
+his pinned-time desktop renders are marked PENDING in
+his handoff (first run OOM-killed under suite
+contention; script + evidence dir recorded) — the
+wiring's visual demonstration is still owed, and the
+night-illuminance PROVISIONAL label stands.
