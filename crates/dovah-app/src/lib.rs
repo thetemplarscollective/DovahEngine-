@@ -96,6 +96,7 @@ pub mod doors;
 /// Previous-run termination reasons via ApplicationExitInfo
 /// (Order 2, GPT review): private, `main()` calls the collector.
 mod exit_info;
+mod facetint;
 mod interact;
 mod inventory;
 mod item_model;

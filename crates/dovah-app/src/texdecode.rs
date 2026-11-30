@@ -478,6 +478,14 @@ impl TextureWorkers {
 /// when it is unset (the default), this is exactly today's
 /// decode path.
 fn decode_one(provider: &mut AssetProvider, key: &TextureKey) -> Option<Image> {
+    // G5: a synthetic baked-diffuse path (the facetint
+    // session registry) resolves from memory, never from
+    // disk — checked before any cache or file work.
+    if let TextureKey::Color { diffuse, .. } = key {
+        if let Some(image) = crate::facetint::registered_image(diffuse) {
+            return Some(image);
+        }
+    }
     let cache = crate::diskcache::disk_cache().map(|c| &**c);
     decode_one_with_cache(provider, key, cache)
 }

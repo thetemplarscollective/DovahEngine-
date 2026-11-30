@@ -154,6 +154,31 @@ pub struct NpcModels {
     /// remain parse-only for G5/G6. It never alters `parts` or
     /// `head_parts`.
     pub donor_appearance: Option<DonorAppearance>,
+    /// G5 (§141 §2.2 step 3): the donor's tint layers with
+    /// their mask paths resolved through the donor race's
+    /// tint block — populated ONLY when the head was
+    /// C12-assembled. The scene composites them into the
+    /// head base's baked diffuse (see `facetint`). `None`
+    /// when the donor carries no tint layers, when any
+    /// layer's index has no definition in the race block
+    /// (fail-closed: a partial stack is never baked), and
+    /// for with-file NPCs (their facetint ships baked).
+    pub tint_layers: Option<Vec<ResolvedTintLayer>>,
+    /// G5: the donor's skin colour for the body parts — the
+    /// QNAM "texture lighting" floats (the skin tone in sRGB
+    /// fractions; measured identical to the skin layer's
+    /// TINC rgb / 255 on every sampled record) converted to
+    /// linear light. This is the original's SkinTint
+    /// uniform: the body is tinted by QNAM exactly as the
+    /// head is tinted by its facetint, whose flat field is
+    /// the same colour — the two must agree or the neck
+    /// seam shows it. Populated ONLY for C12-assembled
+    /// actors; applied to `skin_parts`.
+    pub skin_color: Option<[f32; 3]>,
+    /// G5: the subset of `parts` that takes `skin_color`:
+    /// the naked body models (torso / hands / feet) the
+    /// outfit is worn over. Empty unless C12-assembled.
+    pub skin_parts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -709,6 +734,239 @@ fn resolve_hair_color(plugin: &Plugin, clfm_id: u32) -> Option<[f32; 3]> {
         return None;
     }
     Some(srgb8_to_linear([cnam.data[0], cnam.data[1], cnam.data[2]]))
+}
+
+/// One layer definition in a RACE record's tint block (G5,
+/// §141): the layer index an NPC's `TINI` names, and the mask
+/// texture the FaceGen bake composites through it (the
+/// definition's `TINT` path, normalized to the NIF texture
+/// form `textures\…`). Definitions are carried in authored
+/// (record) order — that order is the bake's order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RaceTintLayerDef {
+    pub index: u16,
+    pub mask_path: String,
+}
+
+/// One colour preset in a RACE record's tint block: a
+/// `TINC` (CLFM form ID) / `TINV` (f32 default value) /
+/// `TIRS` (preset ID) triple. Presets are the CK palette an
+/// NPC layer was authored from — the NPC's `TIAS` names one
+/// — but they are NOT a bake input: the NPC record carries
+/// its own final colour and percent (measured: the colour
+/// equals the preset's CLFM colour in 118/118 sampled
+/// layers, the percent is authored independently — many
+/// layers are a preset's colour turned down, often to 0).
+/// Carried for the provenance test, not for rendering.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RaceTintPreset {
+    pub tirs: u16,
+    pub color_form: u32,
+    pub value: Option<f32>,
+}
+
+/// A RACE record's parsed tint block: the layer definitions
+/// and colour presets, each in authored order. Measured on
+/// the real file: NordRace carries 67 definitions and 1,065
+/// presets, BretonRace 71 and 1,161. The block's other
+/// fields (`TINP` category codes, `TIND` default colours)
+/// are stepped over — nothing downstream consumes them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RaceTintBlock {
+    pub layers: Vec<RaceTintLayerDef>,
+    pub presets: Vec<RaceTintPreset>,
+}
+
+impl RaceTintBlock {
+    /// The mask texture for a layer index (first definition
+    /// wins; indices are unique in the measured races).
+    pub fn mask_for(&self, index: u16) -> Option<&str> {
+        self.layers
+            .iter()
+            .find(|def| def.index == index)
+            .map(|def| def.mask_path.as_str())
+    }
+
+    /// The preset a `TIAS` id names, if the block carries it.
+    pub fn preset(&self, tirs: u16) -> Option<&RaceTintPreset> {
+        self.presets.iter().find(|p| p.tirs == tirs)
+    }
+}
+
+/// Parse a RACE record's tint block (see [`RaceTintBlock`]).
+/// Field order is the grammar: `TINI` opens a layer, `TINT`
+/// gives its mask; each `TINC` after the layer's header opens
+/// a preset the following `TINV`/`TIRS` complete. A layer
+/// with no `TINT` mask is dropped (it can never resolve —
+/// downstream fails closed on the missing index); a preset
+/// missing its `TIRS` id is dropped likewise.
+pub fn parse_race_tint_block(record: &Record) -> RaceTintBlock {
+    let mut block = RaceTintBlock::default();
+    let mut open_index: Option<u16> = None;
+    let mut open_mask: Option<String> = None;
+    let mut open_preset: Option<(u32, Option<f32>, Option<u16>)> = None;
+
+    fn close_layer(
+        index: &mut Option<u16>,
+        mask: &mut Option<String>,
+        block: &mut RaceTintBlock,
+    ) {
+        if let (Some(index), Some(mask_path)) = (index.take(), mask.take()) {
+            block.layers.push(RaceTintLayerDef { index, mask_path });
+        } else {
+            *index = None;
+            *mask = None;
+        }
+    }
+    fn close_preset(
+        preset: &mut Option<(u32, Option<f32>, Option<u16>)>,
+        block: &mut RaceTintBlock,
+    ) {
+        if let Some((color_form, value, Some(tirs))) = preset.take() {
+            block.presets.push(RaceTintPreset {
+                tirs,
+                color_form,
+                value,
+            });
+        }
+    }
+
+    for f in &record.fields {
+        match &f.field_type {
+            b"TINI" if f.data.len() >= 2 => {
+                close_preset(&mut open_preset, &mut block);
+                close_layer(&mut open_index, &mut open_mask, &mut block);
+                open_index = Some(u16::from_le_bytes(f.data[0..2].try_into().unwrap()));
+            }
+            b"TINT" => {
+                if open_index.is_some() && open_mask.is_none() {
+                    let authored = f.as_str();
+                    if !authored.is_empty() {
+                        open_mask = Some(
+                            if authored.len() >= 9
+                                && authored[..9].eq_ignore_ascii_case("textures\\")
+                            {
+                                authored.to_string()
+                            } else {
+                                format!("textures\\{authored}")
+                            },
+                        );
+                    }
+                }
+            }
+            b"TINC" if f.data.len() >= 4 => {
+                close_preset(&mut open_preset, &mut block);
+                open_preset = Some((
+                    u32::from_le_bytes(f.data[0..4].try_into().unwrap()),
+                    None,
+                    None,
+                ));
+            }
+            b"TINV" if f.data.len() >= 4 => {
+                if let Some(preset) = &mut open_preset {
+                    preset.1 = Some(f32::from_le_bytes(f.data[0..4].try_into().unwrap()));
+                }
+            }
+            b"TIRS" if f.data.len() >= 2 => {
+                if let Some(preset) = &mut open_preset {
+                    preset.2 = Some(u16::from_le_bytes(f.data[0..2].try_into().unwrap()));
+                }
+            }
+            _ => {}
+        }
+    }
+    close_preset(&mut open_preset, &mut block);
+    close_layer(&mut open_index, &mut open_mask, &mut block);
+    block
+}
+
+/// One donor tint layer ready for the bake (G5): the race
+/// definition's mask texture, the NPC record's own colour
+/// (the `TINC` rgb bytes) and its own opacity (the `TINV`
+/// integer percent). Layers ride in authored order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTintLayer {
+    pub mask_path: String,
+    pub color: [u8; 3],
+    pub opacity_percent: u32,
+}
+
+/// Resolve an appearance block's tint layers against the
+/// tint block of the race they index (the donor's own race —
+/// the layers were authored on the donor, against its race's
+/// definitions). Fail-closed like the rest of this module:
+/// any layer index with no definition in the block resolves
+/// the whole stack to `None` — a partial bake would be a
+/// wrong face, where no bake is today's correct behaviour.
+/// An empty layer list is `None` too (nothing to bake).
+fn resolve_tint_layers(
+    plugin: &Plugin,
+    race_form_id: u32,
+    appearance: &DonorAppearance,
+) -> Option<Vec<ResolvedTintLayer>> {
+    if appearance.tint_layers.is_empty() {
+        return None;
+    }
+    let race = plugin.find(race_form_id)?;
+    if race.type_str() != "RACE" {
+        return None;
+    }
+    let block = parse_race_tint_block(race);
+    let mut resolved = Vec::with_capacity(appearance.tint_layers.len());
+    for layer in &appearance.tint_layers {
+        let mask_path = block.mask_for(layer.index)?.to_string();
+        resolved.push(ResolvedTintLayer {
+            mask_path,
+            color: [layer.color[0], layer.color[1], layer.color[2]],
+            opacity_percent: layer.opacity_percent,
+        });
+    }
+    Some(resolved)
+}
+
+/// One sRGB unit channel to linear light — the scalar form
+/// of [`srgb8_to_linear`]'s EOTF, for colours authored as
+/// fractions (QNAM) rather than bytes.
+fn srgb_unit_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Resolve the donor's skin colour for the body parts (G5):
+/// the QNAM floats are the skin tone as sRGB fractions
+/// (measured byte-identical to the skin tint layer's colour
+/// on every sampled record), so linear light is the EOTF of
+/// the fractions. An all-zero QNAM is unauthored — the
+/// placed guards' own records carry one — and resolves to
+/// `None` rather than blackening the body.
+fn resolve_skin_color(appearance: &DonorAppearance) -> Option<[f32; 3]> {
+    let qnam = appearance.texture_lighting?;
+    if qnam == [0.0, 0.0, 0.0] {
+        return None;
+    }
+    Some([
+        srgb_unit_to_linear(qnam[0]),
+        srgb_unit_to_linear(qnam[1]),
+        srgb_unit_to_linear(qnam[2]),
+    ])
+}
+
+/// Parse an NPC record's appearance block and resolve its
+/// tint stack against a race's tint block — the reference
+/// path for the G5 facetint validation (a with-file NPC's
+/// stack feeds the compositor, whose output is compared
+/// against that NPC's shipped facetint). Production
+/// resolution goes through `resolve_npc`'s C12 branch.
+pub(crate) fn resolved_tint_stack(
+    plugin: &Plugin,
+    race_form_id: u32,
+    record: &Record,
+) -> Option<Vec<ResolvedTintLayer>> {
+    let appearance = parse_donor_appearance(record);
+    resolve_tint_layers(plugin, race_form_id, &appearance)
 }
 
 /// Pick one entry of a leveled NPC list (LVLN), mirroring the
@@ -1320,6 +1578,9 @@ pub fn resolve_npc(
 
     // Body first: always rendered under armor.
     let mut parts = body_parts(index, race, female);
+    // G5: the body subset, kept by name — the C12 branch
+    // below marks exactly these parts as skin-tinted.
+    let body_part_paths = parts.clone();
     // Outfit: effective DOFT (own, else via the template chain)
     // -> OTFT -> INAM array -> ARMO or LVLI -> race-matched
     // ARMA -> MOD2/MOD3 (via `armor_model`, shared with M17).
@@ -1378,6 +1639,10 @@ pub fn resolve_npc(
     let mut head_texture_set: Option<HeadTextureSet> = None;
     let mut hair_color: Option<[f32; 3]> = None;
     let mut hair_parts: Vec<String> = Vec::new();
+    // G5 render inputs — same C12-only rule as G4's.
+    let mut tint_layers: Option<Vec<ResolvedTintLayer>> = None;
+    let mut skin_color: Option<[f32; 3]> = None;
+    let mut skin_parts: Vec<String> = Vec::new();
     if let Some(head) = facegen_path(npc_form_id) {
         if index.facegen_file_exists(npc_form_id) {
             parts.push(head.clone());
@@ -1400,6 +1665,19 @@ pub fn resolve_npc(
                     hair_color = appearance
                         .hair_color
                         .and_then(|id| resolve_hair_color(plugin, id));
+                    // G5: the tint stack resolves against the
+                    // DONOR's race block (the layers were
+                    // authored on the donor, against its own
+                    // race's definitions), and the skin colour
+                    // marks the naked body parts as its
+                    // carriers. A stack that fails to resolve
+                    // stays `None` — the head renders untinted
+                    // rather than partially baked.
+                    tint_layers = resolve_tint_layers(plugin, donor.race, appearance);
+                    skin_color = resolve_skin_color(appearance);
+                    if skin_color.is_some() {
+                        skin_parts = body_part_paths.clone();
+                    }
                 }
             }
         }
@@ -1413,6 +1691,9 @@ pub fn resolve_npc(
         hair_color,
         hair_parts,
         donor_appearance,
+        tint_layers,
+        skin_color,
+        skin_parts,
     })
 }
 
@@ -3101,5 +3382,145 @@ mod tests {
                 "creature {creature:#010x} classified person"
             );
         }
+    }
+
+    /// G5 ground truth (independent extraction,
+    /// work-m12/g5_race_tint_probe.py): the RACE tint block —
+    /// layer definitions in authored order with their mask
+    /// paths, and the preset census, for the two races the
+    /// Riverwood cast uses.
+    #[test]
+    fn g5_race_tint_block_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+
+        let nord = parse_race_tint_block(&plugin.find(0x0001_3746).expect("NordRace"));
+        assert_eq!(nord.layers.len(), 67);
+        assert_eq!(nord.presets.len(), 1065);
+        // Authored order is NOT index order (the block opens
+        // 1, 2, 3, 5, 6 and interleaves the female set later).
+        let first_five: Vec<u16> = nord.layers.iter().take(5).map(|d| d.index).collect();
+        assert_eq!(first_five, vec![1, 2, 3, 5, 6]);
+        let mask = |i: u16| nord.mask_for(i).expect("layer def");
+        assert!(mask(1).ends_with(r"TintMasks\SkinTone.dds"), "{}", mask(1));
+        assert!(mask(2).ends_with(r"TintMasks\MaleUpperEyeSocket.dds"), "{}", mask(2));
+        assert!(mask(21).ends_with(r"TintMasks\MaleHeadWarPaint_01.dds"), "{}", mask(21));
+        // The female skin-tone layer reuses the same mask.
+        assert!(mask(24).ends_with(r"TintMasks\SkinTone.dds"), "{}", mask(24));
+        assert!(mask(25).ends_with(r"TintMasks\MaleHeadDirt_01.dds"), "{}", mask(25));
+        assert!(mask(67).ends_with(r"TintMasks\MaleHeadDirt_02.dds"), "{}", mask(67));
+        assert!(mask(74).ends_with(r"TintMasks\FemaleHeadBlackBloodTattoo_02.dds"), "{}", mask(74));
+        assert!(nord.mask_for(4).is_none(), "index 4 is not a Nord layer");
+
+        let breton = parse_race_tint_block(&plugin.find(0x0001_3741).expect("BretonRace"));
+        assert_eq!(breton.layers.len(), 71);
+        assert_eq!(breton.presets.len(), 1161);
+    }
+
+    /// G5 provenance (independent extraction,
+    /// work-m12/g5_tias_ground_truth.py): every tint layer of
+    /// the five donors + three with-file controls names a
+    /// preset (its TIAS) in its own race's block, and the
+    /// preset's CLFM colour equals the layer's authored rgb —
+    /// 118/118 measured. (The percent is NOT asserted: it is
+    /// authored independently of the preset's default value,
+    /// 56/118 measured.)
+    #[test]
+    fn g5_tias_provenance_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        // (npc, race, layer count)
+        let npcs: [(u32, u32, usize); 8] = [
+            (0x0001_3479, 0x0001_3746, 6),  // Orgnar (Nord)
+            (0x0003_550b, 0x0001_3746, 23), // Embry (Nord)
+            (0x0001_3478, 0x0001_3741, 11), // Delphine (Breton)
+            (0x000a_a913, 0x0001_3746, 9),  // EncGuardImperialM08
+            (0x000a_a8fc, 0x0001_3746, 8),  // EncGuardImperialM05
+            (0x000a_a936, 0x0001_3746, 23), // EncGuardSonsM04
+            (0x000a_a922, 0x0001_3746, 24), // EncGuardSonsF01
+            (0x000a_a932, 0x0001_3746, 14), // EncGuardSonsM01
+        ];
+        let mut checked = 0usize;
+        for (npc_id, race_id, count) in npcs {
+            let record = plugin.find(npc_id).expect("npc record");
+            let appearance = parse_donor_appearance(record);
+            assert_eq!(appearance.tint_layers.len(), count, "npc {npc_id:#010x}");
+            let block = parse_race_tint_block(&plugin.find(race_id).expect("race record"));
+            for layer in &appearance.tint_layers {
+                let preset = block
+                    .preset(layer.tias)
+                    .unwrap_or_else(|| panic!("npc {npc_id:#010x} TIAS {} has no preset", layer.tias));
+                let clfm = plugin.find(preset.color_form).expect("preset CLFM");
+                assert_eq!(clfm.type_str(), "CLFM");
+                let cnam = clfm.field(b"CNAM").expect("CLFM CNAM");
+                assert_eq!(
+                    [cnam.data[0], cnam.data[1], cnam.data[2]],
+                    [layer.color[0], layer.color[1], layer.color[2]],
+                    "npc {npc_id:#010x} layer {} colour vs preset {}",
+                    layer.index,
+                    layer.tias
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 118);
+    }
+
+    /// G5 acceptance: the five placed guards resolve their
+    /// full tint stack (mask paths via NordRace), their skin
+    /// colour, and their skin-part set; the with-file control
+    /// resolves none of it.
+    #[test]
+    fn g5_guard_tint_resolution_real_data() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut index = NpcIndex::build(&plugin);
+        let assets = test_assets();
+        index.set_facegen_files(assets.facegen_form_ids());
+        // (guard, layer count, first layer colour, QNAM)
+        let table: [(u32, usize, [u8; 3], [f32; 3]); 5] = [
+            (0x0002_74ab, 9, [183, 156, 145], [0.7176471, 0.6117647, 0.5686275]),
+            (0x0002_74ad, 8, [130, 109, 91], [0.5098040, 0.4274510, 0.3568628]),
+            (0x0002_74ae, 23, [130, 109, 91], [0.5098040, 0.4274510, 0.3568628]),
+            (0x0002_74af, 24, [185, 179, 170], [0.7254902, 0.7019608, 0.6666667]),
+            (0x0002_74b0, 14, [198, 176, 168], [0.7764707, 0.6901961, 0.6588235]),
+        ];
+        for (guard, count, first_color, qnam) in table {
+            let models = resolve_npc(&plugin, &index, guard)
+                .unwrap_or_else(|| panic!("guard {guard:#010x} did not resolve"));
+            let layers = models
+                .tint_layers
+                .as_ref()
+                .unwrap_or_else(|| panic!("guard {guard:#010x} has no resolved tint stack"));
+            assert_eq!(layers.len(), count, "guard {guard:#010x} layer count");
+            assert_eq!(layers[0].color, first_color, "guard {guard:#010x} skin colour");
+            assert_eq!(layers[0].opacity_percent, 100);
+            assert!(
+                layers[0].mask_path.ends_with(r"TintMasks\SkinTone.dds"),
+                "guard {guard:#010x} first mask {}",
+                layers[0].mask_path
+            );
+            // Skin colour = the EOTF of the donor's QNAM
+            // fractions (ground-truth values in the table).
+            let skin = models.skin_color.expect("skin colour");
+            for (a, q) in skin.iter().zip(qnam.iter()) {
+                let expected = if *q <= 0.04045 {
+                    q / 12.92
+                } else {
+                    ((q + 0.055) / 1.055).powf(2.4)
+                };
+                assert!((a - expected).abs() < 1e-6, "guard {guard:#010x} skin {a} vs {expected}");
+            }
+            // The skin parts are exactly the body models the
+            // parts list opens with (torso / hands / feet).
+            assert_eq!(models.skin_parts.len(), 3, "guard {guard:#010x} skin parts");
+            assert_eq!(&models.parts[..3], &models.skin_parts[..]);
+        }
+        // With-file control: Delphine keeps the shipped bake —
+        // no tint stack, no skin colour, no skin parts.
+        let delphine = resolve_npc(&plugin, &index, 0x0001_3478).expect("Delphine resolves");
+        assert!(delphine.tint_layers.is_none());
+        assert!(delphine.skin_color.is_none());
+        assert!(delphine.skin_parts.is_empty());
     }
 }
