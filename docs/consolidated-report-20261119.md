@@ -13971,3 +13971,81 @@ moon slice decodes it. Status: IMPLEMENTED + INDEPENDENTLY
 VERIFIED (source/desktop). Wiring = step 2, gated on G5
 releasing scene.rs. Ultron's next step meanwhile: fire
 parse arms in dovah-nif (no shared-file conflict).
+
+## §181 — Animation normals audit INDEPENDENTLY VERIFIED: no custom shader required; the CPU reference's S− static hold was the parity divergence (2026-11-29)
+
+EDI under §179.1, commits dee9b47 (anim.rs tests only, +510,
+runtime untouched) + bad1a9f (handoff). JARVIS VERIFICATION:
+scopes exact; app lib suite re-run in a detached worktree at
+HEAD (the main tree carries Cortana's G5 WIP) — 586 passed /
+0 failed / 3 ignored (584 baseline + the 2 audit tests; the
+2 new #[ignore] instruments are the corpus sweep and the
+population bench, run explicitly by EDI, numbers in her
+handoff). Worktree lesson: vendor/ruffle must REPLACE the
+tracked directory (rm -rf + symlink); a bare ln -s nests
+inside it and the build fails on ruffle_core.
+TASK 1 — CPU REFERENCE FAITHFULNESS, per class (classes are
+defined by the skin partition's NORMAL BIT, not the block
+class — correcting the §160/§175 shorthand; most
+BSDynamicTriShape shapes DO carry normals; provenance
+agreement asserted on all 15 Orgnar shapes + all 22,180
+skinned actor shapes corpus-wide, 0 parse failures — there
+is NO parser drop: empty raw_normals = the file has no
+normal channel):
+- S+ (stored normals; Orgnar 9/15 shapes, 5,082/8,615 verts —
+  outfit, hair, FaceGen features): FAITHFUL. apply_pose's
+  rotate_weighted (scale-factored vector blend + renormalize)
+  is the documented formula verbatim.
+- S− (no stored normals; 6/15 shapes, 3,533 verts — naked
+  body/hands/feet, the FaceGen skin, two outfit underlays;
+  exactly the morphable skin surfaces): UNFAITHFUL-with-
+  cause. Bind-time synthesis is correct, but write_pose's
+  skip-on-empty holds those normals STATIC at bind while
+  positions skin. Measured error vs the documented formula
+  over mt_idle: hands max ~55° / mean ~24°; feet ~35°/~16°;
+  body ~31°/~14°; head skin ~15°/~2–3°. The GPU prototype is
+  the MORE faithful path on this axis. Corpus weight: S− =
+  14.7% of skinned shapes but 32.4% of all skinned vertices
+  (3.03M of 9.34M).
+TASK 2 — SKYRIM'S OWN BEHAVIOUR: PRIMARY (NDL Gamebryo 1.1
+NiSkinInstance spec, the contract the SE data still
+implements): normals deformed like positions with scales
+factored out, re-unitized — the CPU formula exactly.
+SECONDARY (Community Shaders' Lighting.hlsl, from SE's
+decompiled shaders): normals from the blended matrix's RS
+part, basis vectors normalized — structurally Bevy's blend.
+MEASURED RECONCILIATION: every palette bone matrix on Orgnar
+(bind + mid-clip) is a pure rotation (scale exactly 1.00000,
+orthogonality defect ≤ 6.1e-7), so the two definitions
+COINCIDE on this data — direct measurement over every stored
+normal/tangent of every S+ shape: max divergence 0.028°
+(the stored normals' own byte-packing quantum), mean
+≤ 0.001°. FINDING (per Dylan's rule — reported, stopped):
+A CUSTOM VERTEX-SHADER EXTENSION IS NOT REQUIRED; stock Bevy
+reproduces the behaviour on this data. §175's pixel
+divergence is RELOCATED: dominated by the S− provenance
+difference (CPU static vs GPU posed in the same screen
+regions, incl. the "hair band" over the S− head skin), NOT
+the blend method. Future parity runs score S+/S− separately.
+Honest remainder: unit scale is measured on the humanoid
+skeleton only — a bone-scale census rides the next
+non-humanoid family's validation.
+TASK 3 — SCALING (synthetic Orgnar clones, landed CPU path,
+medians of 150): N=1 4.40 ms, N=2 9.22, N=4 19.31, N=8 66.09
+(≈linear 4.4–5.0 ms/actor through N=4; N=8 superlinear,
+contention vs cache pressure not separated — caveat stands).
+The ≈2–3 ms population objective remains unreachable on CPU;
+THE GPU ROUTE IS NOW UNBLOCKED ON THE NORMALS AXIS. Stated
+rule for any GPU feed (measurement-backed): S− shapes get
+synthesized bind normals in the NORMAL attribute, skinned
+like stored ones (the §175 prototype's fallback, promoted).
+DECISION FOR DYLAN (next report): EDI designed a contained
+anim.rs-only fix for the S− static hold (rotate the
+synthesized normals per the documented formula) and
+deliberately did NOT land it — the CPU reference is preserved
+per his §179.1 order. Landing it makes the reference faithful
+on S− and invalidates §175's comparison baseline (parity
+would re-run against the fixed reference, S+/S− scored
+separately). Jarvis's recommendation: land it — a reference
+known to be wrong on a third of skinned vertices is worse
+than a re-run baseline.
