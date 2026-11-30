@@ -458,39 +458,153 @@ silhouette IoU cpu-vs-gpu, changed-px, mean |Δ| over the
 union mask, plus t0→mid motion per path, via the §175
 plate/mask method.
 
-NOT YET RUN: four 30-minute build-lock timeouts and one
-SIGTERM'd queue wait across the evening (three co-tenant
-workstreams compiling continuously; a VM restart wiped
-/tmp mid-evening). The runs are queued work for the next
-quiet window; the expectation from the audit stands —
-S− divergence collapses against the corrected reference —
-and will be reported as measured, whatever it is.
+STATUS 2026-11-30 (EDI): the prototype needed one fix
+before it could build at current main — its per-shape flip
+cross-check called `convert::normal_flip_for`, which is
+`pub(crate)` (E0603 from an example). The example now
+replicates the production expression inline (including the
+non-empty-normals guard) and still asserts equality per
+shape. Two measurement traps were caught and are recorded
+so they are not re-stepped-on: (1) a failed build under a
+queued session script silently re-ran the STALE Nov 29
+prototype binary — check output is only trusted with a
+fresh binary timestamp plus the CORRECTED / set-enumeration
+lines in the log; (2) Session F's first census run (below)
+carried a scale-lane artifact, root-caused and fixed before
+any number was quoted. The render matrix (26 renders: proto
+pair + all15, classes all/plus/minus, gpu/cpu, t=0 +
+mid-clip 4.5667 s, plus empty-scene plates via a new
+EDI_CLASS=none arm; scoring script
+`work-m12/phase2_score.py`) is built and queued; the box
+has been at load 9–22 with four consecutive 30-minute
+build-lock timeouts on 2026-11-30, so the scored results
+append here when the runs land. The audit expectation
+stands — S− divergence collapses toward the S+ band
+against the corrected reference — and will be reported as
+measured, whatever it is. §175's numbers (IoU 0.900 at t=0
+and mid; motion 61,458 px GPU vs 58,983 px CPU) remain
+labelled history: they were measured against the
+UNCORRECTED reference.
 
-## §183 Phase 4 — bone-scale census: TOOL WRITTEN, run blocked on the build lock (EDI, 2026-11-29)
+## §183 Phase 4 — bone-scale census: RUN COMPLETE (EDI, 2026-11-30)
 
-`examples/edi_bone_scale_census.rs` (scratch): per family
-(the §167/§175 set, discovery/gates copied from the §155 D4
-families tool) — (a) HKX reference scale triples raw: max
-|s−1| over all bones/components + max non-uniformity
-|s_i − s_j| (the engine's transform keeps only component 0,
-so authored non-uniform scale would be silently flattened —
-a finding if present); (b) the composed BIND palette of the
-family's validated shapes (alignment ∘ ref world ∘
-bone-skin): max |scale−1| + max ortho defect, the §181
-metric. Families over 1e-3 on any channel are FLAGGED in the
-output; a global summary closes the run. Not yet executed
-(same lock saturation as Phase 2). Posed-clip extension is
-bounded by a decoder fact, stated plainly: HKX scale TRACKS
-in clips are among the unproven channel types (§143–144),
-so a posed census through the current sampler could not see
-clip-authored scale even if a family used it; the bind
-census covers authored scale, which is where the two normal
-methods' divergence would enter.
+`examples/edi_bone_scale_census.rs`: per family — (a) HKX
+reference scale triples raw: max |s−1| over all bones +
+max non-uniformity |s_i − s_j| (the engine's transform
+keeps only component 0, so authored non-uniform scale
+would be silently flattened — a finding if present);
+(b) the composed BIND palette of the family's validated
+shapes (alignment ∘ ref world ∘ bone-skin): max
+|scale−1| + max ortho defect, the §181 metric. Families
+over 1e-3 on any channel are FLAGGED, with the offending
+bones named.
 
-## §183 Phase 5 — GPU branch: NOT STARTED
+**First-run artifact, root-caused before quoting:**
+`QsTransform.scale` is `[f32; 4]` whose 4th lane is padding
+(0.0 even in `QsTransform::IDENTITY`); the first version
+iterated all four lanes, pegging max|s−1| at exactly 1.00e0
+for every family. Fixed to XYZ only (the non-uniformity
+channel was XYZ-only all along and unaffected). The fixed
+run is the record: full output in
+`work-m12/phase2/census_fixed.txt`.
 
-Gated on Phases 1–2 landing (Dylan's sequence). The branch
-`gpu-skinning` will be cut from main once the Phase 1
-commits land; the Phase 2 prototype changes above are its
-direct input (per-shape feeds with the §181 S− rule, class
-tags proving which shapes carry the virtual field).
+**Scope as run:** discovery enumerated every skeleton in
+the meshes BSA — 300 families / 307 skeleton files,
+broader than the creature set §183 named. Results split
+exactly along that line:
+
+- **Creature/actor families (the §183 scope): NO flags.**
+  Every family's HKX reference scale is unit to float
+  noise (worst: atronachfrost 2.15e-6; character 8.94e-7;
+  dragon 1.55e-6; all others ≤ ~1.8e-6), non-uniformity the
+  same order. All 39 families with a validated bind
+  palette: palette max |scale−1| **exactly 0.00e0**, ortho
+  defect ≤ 1.67e-6. **The §181 normal-method equivalence
+  therefore extends from the humanoid skeleton to every
+  creature family at the authored/bind level: the two
+  methods diverge only under non-unit bone scale, and no
+  creature family carries any.**
+- **The wider sweep's only flags (13) are animated
+  clutter/trap/FX skeletons, none a skinned-creature rig,
+  none with a validated bind palette in scope:** riften
+  mausoleum Button (0.314, 0.296, 0.296); sarcophagus
+  deadbolt RightRibSpike04 (0.524, 1.061, 1.061); coffin
+  puzzle FXSoulCairnBeam (0.25 uniform); caveworm
+  GlowMesh01 (0.0586 uniform) and cavewormgroup lip bones
+  (~0.47–0.55 uniform); dwemer control cube Gear04 (1.5
+  uniform); temple entrance puzzle rings/glows
+  (1.064, 1.064, 1.0) / (0.940, 0.940, 1.0); bone alarms
+  (uniform 0.74–1.33); bowtrap BowStringRight01/02
+  (−1, 1, 1) — an authored MIRROR, not an error; dwemer
+  fire pillar Frames (1.5, 1.5, 2.0) and Fire bones (4.666
+  uniform); oil lamp trap glows (1.018 uniform). Mostly
+  uniform scale on FX/glow bones; four genuinely
+  non-uniform cases (deadbolt spike, mausoleum button,
+  temple rings, fire-pillar frames) plus the one mirror.
+  Meaning, stated plainly: if/when these animated objects
+  get skinned rendering, the engine's component-0-only
+  scale handling would flatten the non-uniform bones and
+  drop the mirror's reflection — a bounded caveat for
+  object animation, NOT a creature-animation risk, and it
+  does not reopen the normals verdict for actors.
+
+**Proven scope, plainly:** authored reference pose +
+composed bind palettes only. HKX scale TRACKS in clips
+remain an unproven decoder channel (§143–144), so a posed
+census through the current sampler could not see
+clip-authored scale even if a family used it; the census
+covers the level at which the two normal methods'
+divergence would enter.
+
+## §183 Phase 5 — GPU skinning branch: IN PROGRESS (EDI, 2026-11-30)
+
+Branch **`gpu-skinning`** cut from main @ `ab5c7d6`
+(2026-11-30). NOT merged; nothing here touches main or any
+protected build. State:
+
+- `crates/dovah-app/src/gpu_skin.rs` DRAFTED (~41 KB,
+  uncompiled — written in a detached worktree so it cannot
+  disturb other builds): `GpuShapeFeed`/`build_gpu_feed`
+  implementing the §181/§186 feed rule (pre-skinned bind
+  positions; bind normals from the corrected reference —
+  S− shapes feed their virtual field exactly like stored
+  normals); `evaluate_gpu_pose`, a CPU mirror of Bevy
+  0.20.1's skinning shader (blended matrix Σ w·(JW∘IBM);
+  normals by the blended matrix's inverse-transpose,
+  normalized — verified against the vendored skinning.wesl
+  / skin.rs source: uploaded joint matrix = joint
+  GlobalTransform affine × IBM with NO mesh-transform
+  factor, hence joint entities are spawned as CHILDREN of
+  the part entity so placement applies exactly once);
+  `setup_orgnar_gpu` mirroring the CPU claiming gates
+  (pairing, palette gate, alignment, S− correction, bind
+  self-check at 0.01) behind env `DOVAH_GPU_SKINNING=1`;
+  `drive_orgnar_gpu` with the CPU path's clock rule.
+- Tests drafted with it: `gpu_feed_matches_corrected_reference`
+  (all 15 shapes × bind/t0/mid vs the corrected CPU
+  reference; asserts worst Δv < 1e-3 m and worst normal
+  Δ < 0.5°, per-class worsts printed — correctness evidence,
+  kept separate from any cost figure) and an `#[ignore]`d
+  `gpu_drive_cost_curve` (N=1/2/4/8 synthetic phase-offset
+  clones, medians of 150, scope = sample+compose+joint
+  worlds — the GPU path's CPU cost, for juxtaposition with
+  the §176 CPU curve, NOT a benchmark of the correctness
+  tests).
+- Remaining to land on the branch: wire `mod gpu_skin;`
+  (lib.rs), the 3-line stand-down at the top of
+  `setup_orgnar_anim` (anim.rs), registration next to the
+  CPU pair (player.rs ~515/551, screenshot.rs ~96/99 at
+  committed HEAD); compile; run both tests; build the app
+  and take the §149-camera visual comparison (CPU vs GPU ×
+  t0/mid, scored changed-px + per-path motion; §149's CPU
+  pair changed 13,063 px t0→mid).
+- Known merge debt, declared up front: the claiming loop
+  duplicates `setup_orgnar_anim`'s gates (kept separate so
+  the CPU path stays byte-untouched while the GPU path is
+  experimental); a merge decision should weigh factoring
+  the shared gates. One divergence candidate to check at
+  first compile/run: tangent `w` (handedness) handling
+  differs structurally between the CPU reference and
+  Bevy's shader (tangents ride the blended matrix in the
+  shader); if the visual comparison shows a normal-map
+  seam, that is the first suspect.
