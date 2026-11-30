@@ -471,20 +471,40 @@ prototype binary — check output is only trusted with a
 fresh binary timestamp plus the CORRECTED / set-enumeration
 lines in the log; (2) Session F's first census run (below)
 carried a scale-lane artifact, root-caused and fixed before
-any number was quoted. The render matrix (26 renders: proto
-pair + all15, classes all/plus/minus, gpu/cpu, t=0 +
-mid-clip 4.5667 s, plus empty-scene plates via a new
-EDI_CLASS=none arm; scoring script
-`work-m12/phase2_score.py`) is built and queued; the box
-has been at load 9–22 with four consecutive 30-minute
-build-lock timeouts on 2026-11-30, so the scored results
-append here when the runs land. The audit expectation
-stands — S− divergence collapses toward the S+ band
-against the corrected reference — and will be reported as
-measured, whatever it is. §175's numbers (IoU 0.900 at t=0
-and mid; motion 61,458 px GPU vs 58,983 px CPU) remain
-labelled history: they were measured against the
-UNCORRECTED reference.
+any number was quoted.
+
+**Measured so far (fresh build, binary timestamp
+2026-11-30 12:23 UTC, Session H3 log):**
+
+- **Check mode (numeric, all shapes):** CORRECTED lines
+  for exactly the six audited S− shapes, 0 fallback
+  vertices each; set line "all15 set: 15 shapes (S+ 9,
+  S- 6)". GPU-arrangement vs corrected CPU reference max
+  Δv over bind / t=0 / mid-clip: **≤ 1e-6 m on every one of
+  the 51 shape×time checks** (proto pair + all 15) — the
+  GPU feed's positions ARE the corrected reference's
+  positions to float precision, both classes.
+- **First scored render cell (proto pair, class=all —
+  the S− torso + S+ hair together, t=0, §175 camera):**
+  silhouette IoU **0.9994** (CPU area 72,473 px, GPU
+  72,466 px); changed px **10** (0.01% of the union
+  silhouette), all 10 interior shading, zero edge, zero
+  outside; mean |Δ| over the union 0.071 LSB. Against
+  §175's history (IoU 0.900, measured against the
+  UNCORRECTED reference), the t=0 divergence has collapsed
+  by ~two orders of magnitude in changed-px terms.
+- The remaining matrix (per-class plus/minus cells, the
+  mid-clip cells + t0→mid motion, and the all15 wide-camera
+  set) is RE-RUNNING: the first render pass lost 21 of 26
+  PNGs when a co-tenant build removed the shared-target
+  example binary mid-sequence (renders after 12:27 UTC hit
+  "binary not found"; the five surviving PNGs are the cell
+  scored above). The re-run renders from a private copy of
+  the binary (`~/workspace/dovah-edi-wt/proto_bin`) with
+  per-render existence checks; scored results append here
+  when it lands. §175's numbers (IoU 0.900 at t=0 and mid;
+  motion 61,458 px GPU vs 58,983 px CPU) remain labelled
+  history: measured against the UNCORRECTED reference.
 
 ## §183 Phase 4 — bone-scale census: RUN COMPLETE (EDI, 2026-11-30)
 
