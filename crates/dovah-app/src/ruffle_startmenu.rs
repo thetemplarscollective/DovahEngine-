@@ -1,0 +1,1004 @@
+//! The original Skyrim main menu (menus track, Muse slice 1):
+//! `interface/startmenu.swf`, unmodified, rendered inside the
+//! engine on Bevy's wgpu device and composited over black,
+//! driven by the host bridge `StartMenu.as` specifies.
+//!
+//! Dylan's standing requirement (2026-11-30, record §194):
+//! every menu is the ORIGINAL SWF/GFX through Ruffle — Bevy
+//! stand-ins are temporary and never count as finished. This
+//! module is the main menu's implementation; the design is
+//! Church's audit §3 (`docs/riverwood-menus-church-handoff-
+//! draft.md`), the pattern is the phone-verified dialogue
+//! player (`ruffle_dialogue.rs`), cloned and adapted.
+//!
+//! Boot flow: the windowed app boots into `AppState::MainMenu`
+//! (a Startup transition in `build_windowed_app`). The ESM
+//! parse worker already runs from app build, so the first
+//! load's data is usually ready before the player chooses;
+//! `poll_load` only runs in `Loading`, so nothing builds a
+//! scene while the menu is up. NEW / CONTINUE / LOAD set the
+//! state back to `Loading` and the existing first-load path
+//! runs untouched. Screenshot/headless paths never add this
+//! plugin and never enter MainMenu.
+//!
+//! Drive protocol (from `StartMenu.as`, read in full by
+//! Church; re-verified against the export this session):
+//!
+//! * On settle: `InitExtensions` (root call — registers every
+//!   GameDelegate callback), `SetPlatform(0)` (root call, the
+//!   dialogue-proven two-arg form), then `sendMenuProperties`
+//!   (a registered callback → `harness.call`) with the seven
+//!   arguments `setupMainMenu` reads: show-QUIT = true,
+//!   saves-exist = real (`list_saves` non-empty), version =
+//!   the engine's real version (NOT Bethesda's "1.5.97.0" —
+//!   the string is host-owned data and printing theirs would
+//!   claim a binary we are not), PressStart = false, DLC =
+//!   false, HELP = false, MODS = false (absent entries are
+//!   the truthful state; Church §3.2, Dylan may overrule).
+//! * NEW: the SWF shows its own confirm screen, plays
+//!   `UIStartNewGame`, fades out, and only THEN calls
+//!   `StartNewGame` (the `FadeOutAndCall` handshake — the
+//!   host waits for that call, never acts on the press).
+//!   The consumer drops to `Loading`: the existing first
+//!   load IS the new-game start (the Riverwood slice start,
+//!   Church §3.4). Helgen + character creation are named
+//!   follow-ons, not faked here.
+//! * CONTINUE: `ContinueLastSavedGame` after the same fade
+//!   handshake → the newest save (by `saved_at_unix`) is
+//!   recorded in [`PendingBootLoad`] and the state goes to
+//!   `Loading`; on the first InGame frame with the parsed
+//!   plugin present, the applier sets `LoadRequested` and
+//!   the proven save-load machinery takes over.
+//! * LOAD: `LoadGame([selectedIndex])` after the fade. The
+//!   index refers to the save list the host feeds via
+//!   `PopulateCharacterList` — that feed is MILESTONE 2 (the
+//!   holder-shape shaping from `SaveInfo`); until it lands,
+//!   a `PopulateCharacterList` request is logged and the
+//!   panel stays empty (a disclosed, visible gap — never a
+//!   silent one). `LoadGame` indices are likewise logged
+//!   until the feed exists to resolve them.
+//! * DELETE (in the load panel): real file deletion +
+//!   `OnDeleteSaveUISanityCheck` answer — milestone 2, with
+//!   the list feed it operates on.
+//! * QUIT: `QuitToDesktop` (no fade) → `AppExit::Success`,
+//!   exactly what the pause stand-in's Quit does.
+//! * `PlaySound([name])` → logged no-op (UI sounds are a
+//!   separate audio workstream; names known: UIMenuOK,
+//!   UIMenuCancel, UIMenuFocus, UIStartNewGame).
+//!   `fadeOutStarted` → acknowledged, no action.
+//!   `OpenCreditsMenu` → declined-with-log in this slice
+//!   (creditsmenu.swf is a near-zero-bridge follow-on).
+//!
+//! Assets: the SWF + fonts are read on a BACKGROUND thread
+//! (the menu cannot use the load worker's `AssetProvider` —
+//! it is built for the scene, and the menu must be able to
+//! appear before any load). The thread builds its own
+//! provider from [`GameDataDir`], reads both files, and
+//! synthesizes the fontlib. If preparation fails, the app
+//! logs the failure and falls through to `Loading` (the
+//! pre-menu boot behaviour) — a missing menu must never
+//! strand the app on a black screen.
+//!
+//! Disclosed deviations in this slice (visible, temporary):
+//! no save screenshots (the B9/B4 `img://` chain is
+//! unbuilt — the panel's screenshot pane stays blank); no
+//! character name / playtime on save entries (SaveData has
+//! neither field — a save-format v3 decision for Dylan);
+//! HELP entry absent (§3.2 flags). The player uses the
+//! dialogue's CPU-readback composite for this slice; the
+//! GPU-composite path is later optimization, not a
+//! fidelity difference.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use bevy::app::{App, AppExit, Plugin, PostUpdate, Update};
+use bevy::asset::{Assets, Handle, RenderAssetUsages};
+use bevy::camera::visibility::Visibility;
+use bevy::ecs::prelude::*;
+use bevy::prelude::NextState;
+use bevy::image::Image;
+use bevy::input::keyboard::KeyCode;
+use bevy::input::mouse::MouseButton;
+use bevy::input::touch::Touches;
+use bevy::input::ButtonInput;
+use bevy::picking::Pickable;
+use bevy::prelude::{in_state, OnEnter};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
+use bevy::time::Time;
+use bevy::ui::widget::ImageNode;
+use bevy::ui::{Node, Val};
+use bevy::window::{PrimaryWindow, Window};
+use image::RgbaImage;
+use ruffle_harness::{synthesize_fontlib, Harness, MenuKey, SharedWgpu, Value, SETTLE_FRAMES};
+
+use crate::assets::AssetProvider;
+use crate::ruffle::{movie_steps_due, HUD_MAX_HEIGHT, HUD_MAX_WIDTH};
+use crate::ruffle_dialogue::stage_coords_for_tap;
+use crate::save::{list_saves, LoadRequested, SaveDir};
+use crate::{AppState, SharedPlugin};
+
+/// The game path of the main-menu SWF (Interface.bsa's copy,
+/// or Patch.bsa's — `read_file_latest` decides, as for the
+/// fonts file).
+const STARTMENU_SWF_PATH: &str = "interface/startmenu.swf";
+/// The game path of the fonts file (same file the HUD and
+/// dialogue use).
+const FONTS_SWF_PATH: &str = "interface/fonts_en.swf";
+
+/// The game's data directory, inserted by `run()` before the
+/// app branches. The start menu's asset thread builds its own
+/// `AssetProvider` from it (see the module docs for why the
+/// load worker's provider cannot serve the boot menu).
+#[derive(Debug, Clone, Resource)]
+pub struct GameDataDir(pub PathBuf);
+
+/// The prepared start-menu inputs: SWF + synthesized fontlib
+/// bytes, render size, data dir (the movie's base URL for
+/// relative imports), safe-area insets. Prepared once per app
+/// run on a background thread; the byte vectors are `Arc`d so
+/// the render world holds them by refcount.
+#[derive(Debug, Clone)]
+pub struct StartMenuAssets {
+    pub width: u32,
+    pub height: u32,
+    pub startmenu_swf: Arc<Vec<u8>>,
+    pub fontlib: Arc<Vec<u8>>,
+    pub base_path: PathBuf,
+    /// Safe-area insets in pixels: (left, top, right, bottom).
+    /// Zero on desktop; the phone fills these from the Android
+    /// safe-area API later (patch 0007 / B6).
+    pub safe_insets: (u32, u32, u32, u32),
+}
+
+/// The asset thread's delivery slot: `None` while preparing,
+/// `Some(Ok(..))` when ready, `Some(Err(..))` on failure (the
+/// main world then falls through to `Loading`). One shared
+/// `Arc`, read by the render system (build gate) and the
+/// main-world drive (failure gate).
+#[derive(Debug, Clone, Resource, Default)]
+pub struct StartMenuAssetsSlot(pub Arc<Mutex<Option<Result<StartMenuAssets, String>>>>);
+
+/// The live menu state the render world needs, snapshotted
+/// every MainMenu frame in the main world and extracted to
+/// the render world (the dialogue pattern). `saves_exist` is
+/// refreshed on menu entry and after any delete, and is what
+/// `sendMenuProperties` arg1 reports — real data, no stub.
+#[derive(Debug, Clone, PartialEq, Resource)]
+pub struct StartMenuState {
+    pub open: bool,
+    pub saves_exist: bool,
+    pub delta_secs: f32,
+}
+
+impl Default for StartMenuState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            saves_exist: false,
+            delta_secs: 0.0,
+        }
+    }
+}
+
+/// One SWF→game call from the main menu, converted from the
+/// provider log in the render world and consumed in the main
+/// world. The conversion reads args[1..], not args[0]:
+/// `GameDelegate.call` passes the call's UID as args[0] and
+/// the method's parameters start at args[1] (see
+/// `ruffle_harness::provider::CallRecord`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartMenuCall {
+    /// NEW confirmed in the SWF, its fade finished: start the
+    /// game (the existing first load).
+    StartNewGame,
+    /// CONTINUE chosen, fade finished: load the newest save.
+    ContinueLastSavedGame,
+    /// LOAD panel: a save was chosen (index into the
+    /// host-fed list — milestone 2 resolves indices).
+    LoadGame(usize),
+    /// QUIT chosen: exit the app.
+    QuitToDesktop,
+    /// A UI sound was requested (logged no-op in this slice).
+    PlaySound(String),
+    /// The SWF's fade-out began (informational).
+    FadeOutStarted,
+    /// CREDITS chosen (declined-with-log in this slice).
+    OpenCreditsMenu,
+    /// The SWF asked the host to fill the character/save
+    /// list (milestone 2 — logged until the feed lands).
+    PopulateCharacterList,
+}
+
+impl StartMenuCall {
+    /// Convert one provider-log record to a menu call.
+    /// Returns `None` for unknown method names — the caller
+    /// logs those as unexpected rather than crashing.
+    pub fn from_record(name: &str, args: &[Value]) -> Option<Self> {
+        match name {
+            "StartNewGame" => Some(StartMenuCall::StartNewGame),
+            "ContinueLastSavedGame" => Some(StartMenuCall::ContinueLastSavedGame),
+            "LoadGame" => match args.get(1) {
+                Some(Value::Number(n)) => Some(StartMenuCall::LoadGame(*n as usize)),
+                _ => None,
+            },
+            "QuitToDesktop" => Some(StartMenuCall::QuitToDesktop),
+            "PlaySound" => match args.get(1) {
+                Some(Value::String(s)) => Some(StartMenuCall::PlaySound(s.clone())),
+                _ => None,
+            },
+            "fadeOutStarted" => Some(StartMenuCall::FadeOutStarted),
+            "OpenCreditsMenu" => Some(StartMenuCall::OpenCreditsMenu),
+            "PopulateCharacterList" => Some(StartMenuCall::PopulateCharacterList),
+            _ => None,
+        }
+    }
+}
+
+/// One host input event for the menu player: a tap at stage
+/// coordinates, or a menu-navigation key press. Queued in the
+/// main world, drained by the render system before the step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StartMenuInputEvent {
+    Tap { x: f32, y: f32 },
+    Key(MenuKey),
+}
+
+/// The render→main frame mailbox (the dialogue pattern).
+#[derive(Debug, Clone, Resource, Default)]
+pub struct StartMenuFrameMailbox(pub Arc<Mutex<Option<RgbaImage>>>);
+
+/// The render→main call mailbox.
+#[derive(Debug, Clone, Resource, Default)]
+pub struct StartMenuCalls(pub Arc<Mutex<Vec<StartMenuCall>>>);
+
+/// The main→render input mailbox.
+#[derive(Debug, Clone, Resource, Default)]
+pub struct StartMenuInputMailbox(pub Arc<Mutex<Vec<StartMenuInputEvent>>>);
+
+/// The Bevy `Image` asset the menu pixels are written into,
+/// created lazily on the first captured frame.
+#[derive(Debug, Resource)]
+struct StartMenuTexture {
+    handle: Handle<Image>,
+}
+
+/// Whether a start-menu frame has ever arrived (the node
+/// shows only once this is true).
+#[derive(Debug, Default, Resource)]
+pub struct StartMenuActive(pub bool);
+
+/// A boot-menu load waiting for the first scene: set by the
+/// CONTINUE consumer, applied by
+/// `apply_pending_boot_load` on the first InGame frame with
+/// the parsed plugin present (the save loader needs
+/// `SharedPlugin`/`SharedIndexes`, which only exist after
+/// the first load lands).
+#[derive(Debug, Default, Resource)]
+pub struct PendingBootLoad(pub Option<PathBuf>);
+
+/// Marker for the fullscreen UI node showing the menu texture.
+#[derive(Component)]
+struct StartMenuRoot;
+
+/// The Ruffle start-menu plugin. Registered ONLY on the
+/// windowed path (`build_windowed_app`); the screenshot and
+/// headless paths never see it. If `GameDataDir` is absent
+/// (a test app), the plugin registers its systems but no
+/// asset thread runs and the failure gate falls through to
+/// `Loading`.
+pub struct RuffleStartMenuPlugin;
+
+impl Plugin for RuffleStartMenuPlugin {
+    fn build(&self, app: &mut App) {
+        let assets_slot = StartMenuAssetsSlot::default();
+        let frame_mailbox = StartMenuFrameMailbox::default();
+        let calls_mailbox = StartMenuCalls::default();
+        let input_mailbox = StartMenuInputMailbox::default();
+        // Kick off the asset preparation on a background
+        // thread: BSA indexing + two file reads + the fontlib
+        // synthesis must not stall the first frame.
+        if let Some(data_dir) = app
+            .world()
+            .get_resource::<GameDataDir>()
+            .map(|d| d.0.clone())
+        {
+            let slot = assets_slot.0.clone();
+            std::thread::spawn(move || {
+                let result = prepare_startmenu_assets(&data_dir);
+                match &result {
+                    Ok(assets) => crate::startup_log::log(&format!(
+                        "ruffle start menu: assets prepared (swf {} bytes, fontlib {} bytes, {}x{})",
+                        assets.startmenu_swf.len(),
+                        assets.fontlib.len(),
+                        assets.width,
+                        assets.height
+                    )),
+                    Err(e) => crate::startup_log::log(&format!(
+                        "ruffle start menu: FAILED — asset preparation: {e} (falling through to the load)"
+                    )),
+                }
+                *slot.lock().expect("start menu assets slot lock") = Some(result);
+            });
+        } else {
+            *assets_slot.0.lock().expect("start menu assets slot lock") =
+                Some(Err("no GameDataDir resource".to_string()));
+        }
+        app.init_resource::<StartMenuState>()
+            .init_resource::<StartMenuActive>()
+            .init_resource::<PendingBootLoad>()
+            .insert_resource(assets_slot.clone())
+            .insert_resource(frame_mailbox.clone())
+            .insert_resource(calls_mailbox.clone())
+            .insert_resource(input_mailbox.clone())
+            .add_systems(OnEnter(AppState::MainMenu), refresh_startmenu_saves)
+            .add_systems(
+                Update,
+                drive_startmenu_state.run_if(in_state(AppState::MainMenu)),
+            )
+            .add_systems(
+                Update,
+                route_startmenu_input.run_if(in_state(AppState::MainMenu)),
+            )
+            .add_systems(
+                Update,
+                consume_startmenu_calls.run_if(in_state(AppState::MainMenu)),
+            )
+            .add_systems(
+                Update,
+                upload_startmenu_frame.run_if(in_state(AppState::MainMenu)),
+            )
+            .add_systems(
+                PostUpdate,
+                update_startmenu_visibility.run_if(in_state(AppState::MainMenu)),
+            )
+            // The boot-load applier runs in InGame (not gated
+            // on MainMenu): it fires once, on the first InGame
+            // frame after a CONTINUE, then clears itself.
+            .add_systems(
+                Update,
+                apply_pending_boot_load.run_if(in_state(AppState::InGame)),
+            );
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app
+                .insert_resource(assets_slot)
+                .insert_resource(frame_mailbox)
+                .insert_resource(calls_mailbox)
+                .insert_resource(input_mailbox)
+                .add_systems(ExtractSchedule, extract_startmenu)
+                .add_systems(
+                    Render,
+                    ruffle_startmenu_render_system.in_set(RenderSystems::PrepareAssets),
+                );
+            render_app
+                .world_mut()
+                .insert_non_send(RuffleStartMenuPlayer::default());
+        }
+    }
+}
+
+/// Read the start-menu SWF + fonts from the game's data and
+/// synthesize the fontlib (background thread — see the
+/// plugin). The render size is the SWF's design size capped
+/// like the HUD's: the window size is not known on this
+/// thread, and the texture is stretched to the window by the
+/// UI node, so the design size is the honest render target
+/// for the slice (the dialogue sizes from the window at
+/// InGame; the boot menu has no window-size snapshot yet —
+/// a sizing refinement rides with the phone batch).
+fn prepare_startmenu_assets(data_dir: &std::path::Path) -> Result<StartMenuAssets, String> {
+    let mut provider = AssetProvider::new(data_dir);
+    let startmenu_swf = provider
+        .read_file_latest(STARTMENU_SWF_PATH)
+        .ok_or_else(|| format!("{STARTMENU_SWF_PATH} not found in the game data"))?;
+    let fonts_swf = provider
+        .read_file_latest(FONTS_SWF_PATH)
+        .ok_or_else(|| format!("{FONTS_SWF_PATH} not found in the game data"))?;
+    let fontlib = synthesize_fontlib(&fonts_swf).map_err(|e| format!("fontlib synthesis: {e}"))?;
+    Ok(StartMenuAssets {
+        width: HUD_MAX_WIDTH,
+        height: HUD_MAX_HEIGHT,
+        startmenu_swf: Arc::new(startmenu_swf),
+        fontlib: Arc::new(fontlib),
+        base_path: data_dir.to_path_buf(),
+        safe_insets: (0, 0, 0, 0),
+    })
+}
+
+/// Refresh the saves-exist flag from the real save directory
+/// (menu entry; also the post-delete refresh point for
+/// milestone 2).
+fn refresh_startmenu_saves(
+    save_dir: Option<Res<SaveDir>>,
+    mut state: ResMut<StartMenuState>,
+) {
+    state.saves_exist = save_dir
+        .as_deref()
+        .map(|dir| !list_saves(&dir.0).is_empty())
+        .unwrap_or(false);
+    crate::startup_log::log(&format!(
+        "ruffle start menu: entered (saves_exist={})",
+        state.saves_exist
+    ));
+}
+
+/// Per-frame main-world drive: mark the menu open, carry the
+/// frame delta for the movie clock, and apply the failure
+/// gate (assets failed → fall through to `Loading` so the
+/// app still boots).
+fn drive_startmenu_state(
+    time: Res<Time>,
+    slot: Res<StartMenuAssetsSlot>,
+    mut state: ResMut<StartMenuState>,
+    mut next_state: ResMut<NextState<AppState>>,
+    mut fell_through: Local<bool>,
+) {
+    state.open = true;
+    state.delta_secs = time.delta_secs();
+    if !*fell_through {
+        let failed = matches!(
+            slot.0.lock().expect("start menu assets slot lock").as_ref(),
+            Some(Err(_))
+        );
+        if failed {
+            *fell_through = true;
+            crate::startup_log::log(
+                "ruffle start menu: assets unavailable — falling through to Loading",
+            );
+            next_state.set(AppState::Loading);
+        }
+    }
+}
+
+/// Route taps and keys to the menu player while the menu is
+/// open and has delivered a frame. Taps become stage-
+/// coordinate mouse events; keys become [`MenuKey`] presses
+/// (the SWF's CLIK focus handler navigates natively). Escape
+/// translates to TAB at this boundary (the dialogue rule).
+fn route_startmenu_input(
+    touches: Res<Touches>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    state: Res<StartMenuState>,
+    active: Res<StartMenuActive>,
+    slot: Res<StartMenuAssetsSlot>,
+    input: Res<StartMenuInputMailbox>,
+) {
+    if !state.open || !active.0 {
+        return;
+    }
+    let (width, height) = {
+        let guard = slot.0.lock().expect("start menu assets slot lock");
+        match guard.as_ref() {
+            Some(Ok(assets)) => (assets.width, assets.height),
+            _ => return,
+        }
+    };
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let window_size = (window.width(), window.height());
+    let texture_size = (width, height);
+    let mut events = input.0.lock().expect("start menu input mailbox lock");
+    for touch in touches.iter_just_pressed() {
+        let pos = touch.position();
+        let (x, y) = stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+        events.push(StartMenuInputEvent::Tap { x, y });
+    }
+    if mouse.just_pressed(MouseButton::Left) {
+        if let Some(pos) = window.cursor_position() {
+            let (x, y) = stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+            events.push(StartMenuInputEvent::Tap { x, y });
+        }
+    }
+    if keyboard.just_pressed(KeyCode::Tab) || keyboard.just_pressed(KeyCode::Escape) {
+        events.push(StartMenuInputEvent::Key(MenuKey::Tab));
+    } else if keyboard.just_pressed(KeyCode::ArrowUp) {
+        events.push(StartMenuInputEvent::Key(MenuKey::Up));
+    } else if keyboard.just_pressed(KeyCode::ArrowDown) {
+        events.push(StartMenuInputEvent::Key(MenuKey::Down));
+    } else if keyboard.just_pressed(KeyCode::Enter) {
+        events.push(StartMenuInputEvent::Key(MenuKey::Enter));
+    }
+}
+
+/// Consume the SWF→game calls. NEW / CONTINUE / LOAD act
+/// only on the SWF's post-fade calls (the `FadeOutAndCall`
+/// handshake — see the module docs), so by the time a call
+/// arrives here the menu has finished its own transition
+/// and dropping the player is correct.
+fn consume_startmenu_calls(
+    calls: Res<StartMenuCalls>,
+    save_dir: Option<Res<SaveDir>>,
+    mut pending_boot_load: ResMut<PendingBootLoad>,
+    mut next_state: ResMut<NextState<AppState>>,
+    mut exit: MessageWriter<AppExit>,
+    mut state: ResMut<StartMenuState>,
+) {
+    let pending = {
+        let mut guard = calls.0.lock().expect("start menu calls mailbox lock");
+        std::mem::take(&mut *guard)
+    };
+    for call in pending {
+        match call {
+            StartMenuCall::StartNewGame => {
+                crate::startup_log::log(
+                    "ruffle start menu: StartNewGame — entering the first load",
+                );
+                state.open = false;
+                next_state.set(AppState::Loading);
+            }
+            StartMenuCall::ContinueLastSavedGame => {
+                let newest = save_dir.as_deref().and_then(|dir| {
+                    list_saves(&dir.0)
+                        .into_iter()
+                        .max_by_key(|s| s.saved_at_unix)
+                });
+                match newest {
+                    Some(save) => {
+                        crate::startup_log::log(&format!(
+                            "ruffle start menu: ContinueLastSavedGame — newest save {} ({}) queued for boot load",
+                            save.path.display(),
+                            save.saved_at_display
+                        ));
+                        pending_boot_load.0 = Some(save.path);
+                        state.open = false;
+                        next_state.set(AppState::Loading);
+                    }
+                    None => {
+                        // The SWF only shows CONTINUE when
+                        // arg1 said saves exist; a race (the
+                        // save deleted between) lands here.
+                        crate::startup_log::log(
+                            "ruffle start menu: ContinueLastSavedGame but no saves exist — ignored",
+                        );
+                    }
+                }
+            }
+            StartMenuCall::LoadGame(index) => {
+                // Milestone 2 resolves the index against the
+                // host-fed list. Logged, never faked.
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: LoadGame({index}) — the save-list feed is milestone 2; not resolved yet"
+                ));
+            }
+            StartMenuCall::QuitToDesktop => {
+                crate::startup_log::log("ruffle start menu: QuitToDesktop — exiting");
+                exit.write(AppExit::Success);
+            }
+            StartMenuCall::PlaySound(name) => {
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: PlaySound({name}) — logged no-op (audio workstream)"
+                ));
+            }
+            StartMenuCall::FadeOutStarted => {
+                crate::startup_log::log("ruffle start menu: fadeOutStarted");
+            }
+            StartMenuCall::OpenCreditsMenu => {
+                crate::startup_log::log(
+                    "ruffle start menu: OpenCreditsMenu — declined in this slice (follow-on)",
+                );
+            }
+            StartMenuCall::PopulateCharacterList => {
+                crate::startup_log::log(
+                    "ruffle start menu: PopulateCharacterList requested — the save-list feed is milestone 2",
+                );
+            }
+        }
+    }
+}
+
+/// Apply a queued boot load: on the first InGame frame with
+/// the parsed plugin present, hand the path to the proven
+/// save loader (`LoadRequested`). Runs every InGame frame
+/// but is a no-op unless a boot load is pending; clears
+/// itself when it fires. (The first load builds the default
+/// scene, then the save load replaces it with the save's
+/// cell — correct via the existing machinery; seeding the
+/// first load with the save's target is a later
+/// optimization, not this slice.)
+fn apply_pending_boot_load(
+    mut pending: ResMut<PendingBootLoad>,
+    plugin: Option<Res<SharedPlugin>>,
+    mut requested: ResMut<LoadRequested>,
+) {
+    if pending.0.is_none() || plugin.is_none() {
+        return;
+    }
+    let path = pending.0.take().expect("checked above");
+    crate::startup_log::log(&format!(
+        "ruffle start menu: applying boot load {}",
+        path.display()
+    ));
+    requested.0 = Some(path);
+}
+
+/// Take the latest captured menu frame and write it into the
+/// Bevy `Image` asset (creating the asset + the fullscreen
+/// UI node on the first frame). `Rgba8Unorm`, NOT sRGB (the
+/// dialogue rule — Ruffle renders in sRGB space already).
+/// The node is a passive display: taps pass through to the
+/// input router, which reads raw touches.
+fn upload_startmenu_frame(
+    mailbox: Res<StartMenuFrameMailbox>,
+    mut images: ResMut<Assets<Image>>,
+    mut commands: Commands,
+    texture: Option<Res<StartMenuTexture>>,
+    mut active: ResMut<StartMenuActive>,
+) {
+    let Some(frame) = mailbox.0.lock().expect("mailbox lock").take() else {
+        return;
+    };
+    let (width, height) = (frame.width(), frame.height());
+    let pixels = frame.into_raw();
+    match texture {
+        Some(texture) => {
+            if let Some(mut image) = images.get_mut(&texture.handle) {
+                image.data = Some(pixels);
+            }
+        }
+        None => {
+            let image = Image::new(
+                Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                TextureDimension::D2,
+                pixels,
+                TextureFormat::Rgba8Unorm,
+                RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            );
+            let handle = images.add(image);
+            commands.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    position_type: bevy::ui::PositionType::Absolute,
+                    ..Default::default()
+                },
+                ImageNode::new(handle.clone()),
+                Pickable {
+                    should_block_lower: false,
+                    is_hoverable: false,
+                },
+                StartMenuRoot,
+            ));
+            commands.insert_resource(StartMenuTexture { handle });
+            crate::startup_log::log(&format!(
+                "ruffle start menu: first frame uploaded to Bevy image ({width}x{height})"
+            ));
+        }
+    }
+    active.0 = true;
+}
+
+/// Show the menu node while the menu is open and a frame has
+/// arrived; hide it otherwise (the state gate already limits
+/// this system to MainMenu frames — the node must also hide
+/// on the exit frame, which `state.open` covers because the
+/// consumer clears it before the transition).
+fn update_startmenu_visibility(
+    state: Res<StartMenuState>,
+    active: Res<StartMenuActive>,
+    mut nodes: Query<&mut Visibility, With<StartMenuRoot>>,
+) {
+    let visibility = if state.open && active.0 {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    for mut v in &mut nodes {
+        *v = visibility;
+    }
+}
+
+/// Copy the main world's menu state into the render world
+/// every frame (the dialogue pattern — `Extract` is
+/// load-bearing: plain `Res` would read the render world's
+/// absent copy).
+fn extract_startmenu(mut commands: Commands, state: Extract<Option<Res<StartMenuState>>>) {
+    if let Some(state) = state.as_deref() {
+        commands.insert_resource(state.clone());
+    }
+}
+
+/// The Ruffle start-menu player, held in the render world.
+/// `Harness` contains a `Player`, which is `!Send` — hence a
+/// `NonSend` resource (the dialogue pattern). Built when the
+/// menu opens and assets are ready; DROPPED when the menu
+/// closes (rebuild-on-open, like dialogue — the closed SWF
+/// sits faded-out, so a keep-alive player would need state
+/// surgery on reopen).
+#[derive(Default)]
+struct RuffleStartMenuPlayer {
+    harness: Option<Harness>,
+    settled_frames: u32,
+    initialized: bool,
+    time_accum: f32,
+    first_frame_logged: bool,
+    slow_step_logged: bool,
+    capture_none_logged: bool,
+    build_started: Option<Instant>,
+}
+
+fn ruffle_startmenu_render_system(
+    mut player: NonSendMut<RuffleStartMenuPlayer>,
+    slot: Option<Res<StartMenuAssetsSlot>>,
+    state: Option<Res<StartMenuState>>,
+    mailbox: Res<StartMenuFrameMailbox>,
+    calls: Res<StartMenuCalls>,
+    input: Res<StartMenuInputMailbox>,
+    render_device: Option<Res<RenderDevice>>,
+    render_queue: Option<Res<RenderQueue>>,
+    render_adapter: Option<Res<RenderAdapter>>,
+    render_instance: Option<Res<RenderInstance>>,
+) {
+    let (Some(slot), Some(state)) = (slot.as_deref(), state.as_deref()) else {
+        return;
+    };
+    // State gate: nothing builds, steps, or captures unless
+    // the menu is open. On close the player is DROPPED.
+    if !state.open {
+        if player.harness.is_some() {
+            *player = RuffleStartMenuPlayer::default();
+            crate::startup_log::log("ruffle start menu: player dropped (menu closed)");
+        }
+        return;
+    }
+    let assets = {
+        let guard = slot.0.lock().expect("start menu assets slot lock");
+        match guard.as_ref() {
+            Some(Ok(assets)) => assets.clone(),
+            _ => return, // still preparing, or failed (the main world falls through)
+        }
+    };
+    let RuffleStartMenuPlayer {
+        harness,
+        settled_frames,
+        initialized,
+        time_accum,
+        first_frame_logged,
+        slow_step_logged,
+        capture_none_logged,
+        build_started,
+    } = &mut *player;
+    if harness.is_none() {
+        let (Some(device), Some(queue), Some(adapter), Some(instance)) = (
+            render_device.as_deref(),
+            render_queue.as_deref(),
+            render_adapter.as_deref(),
+            render_instance.as_deref(),
+        ) else {
+            return;
+        };
+        let shared = SharedWgpu {
+            instance: (**instance).clone(),
+            adapter: (**adapter).clone(),
+            device: device.wgpu_device().clone(),
+            queue: (**queue).clone(),
+        };
+        *build_started = Some(Instant::now());
+        match Harness::new_shared(
+            shared,
+            &assets.startmenu_swf,
+            &assets.fontlib,
+            "startmenu.swf",
+            assets.base_path.clone(),
+            assets.width,
+            assets.height,
+            30.0,
+        ) {
+            Ok(mut built) => {
+                built.set_transparent();
+                let (left, top, right, bottom) = assets.safe_insets;
+                built.set_safe_area_insets(left, top, right, bottom);
+                *harness = Some(built);
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: player built on the shared device ({}x{})",
+                    assets.width, assets.height
+                ));
+            }
+            Err(e) => {
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: FAILED — player build: {e}"
+                ));
+                return;
+            }
+        }
+    }
+    let Some(harness) = harness.as_mut() else {
+        return;
+    };
+    // Settle: step logic-only frames until the movie's
+    // frame-1 scripts have run and the fontlib import has
+    // completed, then run the host drive in StartMenu.as's
+    // order: InitExtensions (registers the callbacks) →
+    // SetPlatform(0) → sendMenuProperties (the registered
+    // callback setupMainMenu reads).
+    if !*initialized {
+        let timing = harness.step_logic();
+        *settled_frames += 1;
+        if timing.preload_run_ms > 100.0 && !*slow_step_logged {
+            *slow_step_logged = true;
+            crate::startup_log::log(&format!(
+                "ruffle start menu: slow settle step ({:.1}ms preload+run)",
+                timing.preload_run_ms
+            ));
+        }
+        if *settled_frames >= SETTLE_FRAMES {
+            harness.call_root_function("InitExtensions", vec![]);
+            harness.call_root_function(
+                "SetPlatform",
+                vec![Value::Number(0.0), Value::Bool(false)],
+            );
+            harness.call(
+                "sendMenuProperties",
+                vec![
+                    Value::Bool(true), // arg0: show QUIT entry
+                    Value::Bool(state.saves_exist), // arg1: saves exist → CONTINUE + LOAD
+                    Value::String(env!("CARGO_PKG_VERSION").to_string()), // arg2: version
+                    Value::Bool(false), // arg3: PressStart (console flow) off
+                    Value::Bool(false), // arg4: DLC entry off
+                    Value::Bool(false), // arg5: HELP entry off (slice)
+                    Value::Bool(false), // arg6: MOD MANAGER entry off
+                ],
+            );
+            *initialized = true;
+            let open_ms = build_started
+                .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+                .unwrap_or(0.0);
+            crate::startup_log::log(&format!(
+                "ruffle start menu: settled ({SETTLE_FRAMES} frames), InitExtensions + SetPlatform + sendMenuProperties called (saves_exist={}) — open cost {open_ms:.0}ms (build + settle)",
+                state.saves_exist
+            ));
+        }
+        return;
+    }
+    // Inject the queued input, step the movie on its 30 fps
+    // clock, capture the frame, drain the SWF→game calls.
+    let pending_input = {
+        let mut guard = input.0.lock().expect("start menu input mailbox lock");
+        std::mem::take(&mut *guard)
+    };
+    for event in pending_input {
+        match event {
+            StartMenuInputEvent::Tap { x, y } => harness.click(x as f64, y as f64),
+            StartMenuInputEvent::Key(key) => harness.press_key(key),
+        }
+    }
+    let force_first = !*first_frame_logged;
+    let (steps, new_accum) = movie_steps_due(*time_accum, state.delta_secs, force_first);
+    *time_accum = new_accum;
+    if steps == 0 {
+        return;
+    }
+    let timing = harness.step();
+    if !*first_frame_logged {
+        crate::startup_log::log(&format!(
+            "ruffle start menu: first movie step (delta={:.3}s, accum={:.3}s, preload+run={:.1}ms, render={:.1}ms)",
+            state.delta_secs, *time_accum, timing.preload_run_ms, timing.render_ms
+        ));
+    }
+    let total = timing.preload_run_ms + timing.render_ms;
+    if total > 100.0 && !*slow_step_logged {
+        *slow_step_logged = true;
+        crate::startup_log::log(&format!(
+            "ruffle start menu: slow movie step ({total:.1}ms: preload+run={:.1}ms, render={:.1}ms)",
+            timing.preload_run_ms, timing.render_ms
+        ));
+    }
+    match harness.capture() {
+        Some(frame) => {
+            if !*first_frame_logged {
+                *first_frame_logged = true;
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: first frame captured ({}x{})",
+                    frame.width(),
+                    frame.height()
+                ));
+            }
+            *mailbox.0.lock().expect("mailbox lock") = Some(frame);
+        }
+        None => {
+            if !*capture_none_logged {
+                *capture_none_logged = true;
+                crate::startup_log::log("ruffle start menu: capture returned None after step");
+            }
+        }
+    }
+    // Drain the SWF→game calls that fired during the step and
+    // push the converted calls to the main world. Unknown
+    // method names are logged, not crashed on.
+    let records = {
+        let provider = harness.provider_state();
+        let mut guard = provider.lock().expect("provider state lock");
+        std::mem::take(&mut guard.calls)
+    };
+    if !records.is_empty() {
+        let mut out = calls.0.lock().expect("start menu calls mailbox lock");
+        for record in records {
+            match StartMenuCall::from_record(&record.name, &record.args) {
+                Some(call) => out.push(call),
+                None => {
+                    crate::startup_log::log(&format!(
+                        "ruffle start menu: unexpected SWF→game call {}({} args) — ignored",
+                        record.name,
+                        record.args.len()
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Marker inserted only by the binary entry point
+/// (`run()`): the windowed app boots into the main menu
+/// only when the real entry point asked for it. Test apps
+/// built through `build_windowed_app` do not insert it and
+/// keep the historical boot (straight into `Loading`) —
+/// without this gate the boot transition drags every test
+/// app into `MainMenu`, where the Loading/Spawning scene
+/// build never runs (the five boot-path integration tests
+/// are the regression coverage).
+#[derive(Resource)]
+pub struct BootToMainMenu;
+
+/// Boot transition for the windowed app: enter the main menu
+/// at startup (registered as a Startup system by
+/// `build_windowed_app`). The parse worker is already
+/// running; `poll_load` waits in `Loading` until the menu
+/// hands over.
+pub fn boot_to_main_menu(
+    marker: Option<Res<BootToMainMenu>>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
+    if marker.is_none() {
+        return;
+    }
+    next_state.set(AppState::MainMenu);
+    crate::startup_log::log("ruffle start menu: boot → MainMenu");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_conversion_reads_args_after_uid() {
+        // GameDelegate passes the UID as args[0]; parameters
+        // start at args[1].
+        assert_eq!(
+            StartMenuCall::from_record(
+                "LoadGame",
+                &[Value::Number(99.0), Value::Number(3.0)]
+            ),
+            Some(StartMenuCall::LoadGame(3))
+        );
+        assert_eq!(
+            StartMenuCall::from_record(
+                "PlaySound",
+                &[Value::Number(1.0), Value::String("UIMenuOK".to_string())]
+            ),
+            Some(StartMenuCall::PlaySound("UIMenuOK".to_string()))
+        );
+        assert_eq!(
+            StartMenuCall::from_record("StartNewGame", &[Value::Number(1.0)]),
+            Some(StartMenuCall::StartNewGame)
+        );
+        assert_eq!(
+            StartMenuCall::from_record("SomethingElse", &[Value::Number(1.0)]),
+            None
+        );
+        // A LoadGame without its index is malformed, not a
+        // panic.
+        assert_eq!(
+            StartMenuCall::from_record("LoadGame", &[Value::Number(1.0)]),
+            None
+        );
+    }
+}

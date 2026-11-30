@@ -130,6 +130,7 @@ mod ruffle;
 /// registered by `ruffle_dialogue::RuffleDialoguePlugin`, which
 /// is added on both app paths (same shape as `ruffle`).
 mod ruffle_dialogue;
+mod ruffle_startmenu;
 mod save;
 /// Sawmill blade: the blade spins through its authored
 /// keyframed performance from its NIF's direct
@@ -210,6 +211,11 @@ pub const UPLOAD_BUDGET_BYTES_PER_FRAME: usize = 16 * 1024 * 1024;
 /// spawns when the data arrives.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, States)]
 pub(crate) enum AppState {
+    /// The original main menu (`ruffle_startmenu`): the
+    /// windowed app boots here and waits; the first load
+    /// starts only when the menu hands over (NEW / CONTINUE /
+    /// LOAD). Never entered on the screenshot/headless paths.
+    MainMenu,
     #[default]
     Loading,
     /// The chunked scene build (the ANR fix): the loading screen
@@ -1205,6 +1211,16 @@ fn run() -> Result<(), String> {
     if let Some(workers) = texdecode::TextureWorkers::new(&args.data) {
         app.insert_resource(workers);
     }
+    // The start menu's asset thread builds its own provider
+    // from the data dir (the boot menu cannot wait for the
+    // load worker's provider). Inserted on both paths; only
+    // the windowed path's menu plugin reads it.
+    app.insert_resource(ruffle_startmenu::GameDataDir(args.data.clone()));
+    // Only the real entry point boots into the main menu;
+    // test apps built through build_windowed_app keep the
+    // historical straight-to-Loading boot (see
+    // ruffle_startmenu::BootToMainMenu).
+    app.insert_resource(ruffle_startmenu::BootToMainMenu);
     // Fix 1b (§L): the cache budget comes from dovahengine.cfg
     // (texture_cache_budget_mb; default 4096, baseline 1024) —
     // the same `cfg` binding E2 reads for anisotropy (one
@@ -1744,7 +1760,12 @@ fn build_windowed_app(
         // at runtime by the `ruffle_dialogue` setting (default
         // on); the Bevy dialogue stays as the fallback when it
         // is off or fails to build.
-        .add_plugins(ruffle_dialogue::RuffleDialoguePlugin);
+        .add_plugins(ruffle_dialogue::RuffleDialoguePlugin)
+        // The original Skyrim main menu (Ruffle): the windowed
+        // app boots into AppState::MainMenu and waits there;
+        // the first load starts when the menu hands over.
+        .add_plugins(ruffle_startmenu::RuffleStartMenuPlugin)
+        .add_systems(Startup, ruffle_startmenu::boot_to_main_menu);
     startup_log::log("main app: DefaultPlugins + PlayerPlugin added");
     // M8: touch controls (Android only) — Dylan's own button
     // art, virtual joystick + drag-to-look. Desktop is
