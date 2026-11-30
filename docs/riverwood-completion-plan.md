@@ -221,14 +221,55 @@ Acceptance: every Riverwood interior enterable both directions
 
 ### 11. Dialogue + voices (owner: Muse)
 Status: dialogue IMPLEMENTED + PHONE-VERIFIED (g9rs); voices
-NOT STARTED (xWMA has no mature clean-room decoder — a
-separate Dylan decision; not silently scoped in).
+moved to System 13 (§197, 2026-11-30): Dylan has now made
+the decision that was pending — original voice playback is
+required, with subtitles and lip synchronization. The
+dialogue system keeps the text/subtitle side; System 13
+owns the audio side and the lip sync.
 
 ### 12. Save system (owner: Muse)
 Status: IMPLEMENTED (v2 + autosave); one LATENT GAP recorded:
 autosave freshness marker (§§85–87 TransitionRecord never
 built) — small fix, own authorization noted in plan; scheduled
 with System 8's CONTINUE/LOAD work.
+
+### 13. Audio and sound (owner: Ultron; audit: Church)
+Status: NOT STARTED — audit dispatched (§197, 2026-11-30,
+Dylan's mandatory addition). Dylan's requirement, verbatim
+on file (`dylan-audio-requirement-20261130.md`): the
+ORIGINAL Skyrim SE sound system — soundtrack, NPC voices,
+menu sounds, footsteps, ambience, water, fire, weather,
+interactions, spatial audio — from his legally owned
+assets. No generic substitutes for missing original audio.
+Combat and forge gameplay stay paused; their audio
+requirements are retained here for when they resume.
+Slices, in Dylan's order: (1) original UI sounds —
+every SWF menu's PlaySound calls wired to real interface
+sounds (today they are logged no-ops in the HUD, dialogue,
+and start-menu bridges); (2) environment and music —
+original tracks, transitions, location ambience;
+(3) NPC voices — playback + subtitles + lip sync
+(absorbs System 11's voice portion); (4) full spatial and
+gameplay integration — positional audio, distance
+falloff, categories, volume controls, interior/exterior
+behaviour, event hookups (movement, footsteps, doors,
+water, weather, fire, inventory, interactions).
+Per-feature ladder (all RESEARCHED-pending until the
+audit reports): UI sounds; music + transitions; location
+ambience; NPC voices; lip sync; footsteps + movement;
+doors + interactions; water/fire/weather event sounds;
+spatial model (position/falloff/categories/interior-
+exterior); volume controls; combat/forge audio (retained,
+blocked on the gameplay pause). Assets on hand:
+`Skyrim - Sounds.bsa` (1.54 GB) and
+`Skyrim - Voices_en0.bsa` (1.81 GB), downloaded + verified.
+The audit's first question is the decode route: SE voice
+and much music/SFX data is xWMA, which has no mature
+clean-room decoder — the audit establishes the actual
+format census from the archives and the ESM sound records
+(SOUN/SNDR/SNCT/MUSC) before any slice is scoped. Final
+rung is Dylan's: audio quality, synchronization,
+buffering, and sustained playback on the S25 Ultra.
 
 ## Sequencing (from 2026-11-29)
 

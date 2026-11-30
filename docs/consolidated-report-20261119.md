@@ -14815,3 +14815,48 @@ in-tree uncommitted at cutoff (Cortana); independent
 verification still owed. Questions to GPT: presentation-
 slice gating, build-lock priority policy, facetint
 verifier assignment.
+
+## §197 — Dylan: AUDIO AND SOUND added as tracked System 13 (2026-11-30)
+
+Dylan's mandatory addition (verbatim on file:
+`dylan-audio-requirement-20261130.md`): the ORIGINAL
+Skyrim SE sound system is required — soundtrack, NPC
+voices, menu sounds, footsteps, environmental ambience,
+water, fire, weather, interactions, spatial audio — from
+his legally owned assets. No generic substitutes for
+missing original audio. Combat/forge gameplay stays
+paused; their audio requirements are retained for when
+they resume. Both protected APKs unchanged.
+
+Recorded in the Riverwood Completion Plan as System 13:
+- Owner (implementation): ULTRON. Audit: CHURCH
+  (dispatched — existing-implementation audit first,
+  then the format/record census).
+- Slice order (Dylan's): (1) original UI sounds — every
+  SWF menu's PlaySound calls wired to real interface
+  sounds (today logged no-ops in the HUD, dialogue, and
+  start-menu bridges); (2) environment and music, with
+  original transitions and location ambience; (3) NPC
+  voices + subtitles + lip sync (absorbs System 11's
+  voice portion; System 11 keeps dialogue text);
+  (4) full spatial + gameplay integration (positional
+  audio, distance falloff, categories, volume controls,
+  interior/exterior behaviour; event hookups: movement,
+  footsteps, doors, water, weather, fire, inventory,
+  interactions).
+- Every feature tracked on the ladder individually
+  (listed in the plan); all RESEARCHED-pending until
+  the audit reports.
+- Assets on hand: Skyrim - Sounds.bsa (1.54 GB),
+  Skyrim - Voices_en0.bsa (1.81 GB), downloaded +
+  verified. The audit's first question is the decode
+  route: SE voice (and much music/SFX) data is xWMA,
+  which has no mature clean-room decoder — the prior
+  "separate Dylan decision" deferral on voices is now
+  superseded by this requirement; the audit establishes
+  the actual format census (archives + ESM SOUN/SNDR/
+  SNCT/MUSC records + playback conditions) before any
+  slice is scoped.
+- Final rung is Dylan's phone: audio quality,
+  synchronization, buffering, sustained playback on
+  the S25 Ultra.
