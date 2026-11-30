@@ -227,7 +227,7 @@ impl RuffleDialogueState {
 /// `GameDelegate.call` passes the call's UID as args[0] and the
 /// method's parameters start at args[1] (see
 /// `ruffle_harness::provider::CallRecord`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogueCall {
     /// The player picked a topic (its index in the list).
     TopicClicked(usize),
@@ -240,6 +240,11 @@ pub enum DialogueCall {
     /// The menu's fade-out finished (informational — the player
     /// is already dropped by then under rebuild-on-open).
     FadeDone,
+    /// The menu asked for a sound by name (System 13, slice
+    /// 1): the consumer plays the ORIGINAL sound through
+    /// `crate::ui_sound::play_ui_sound`. (Not `Copy` any more:
+    /// this variant carries the name.)
+    PlaySound(String),
 }
 
 impl DialogueCall {
@@ -256,6 +261,13 @@ impl DialogueCall {
             "SkipText" => Some(DialogueCall::SkipText),
             "CloseMenu" => Some(DialogueCall::CloseMenu),
             "FadeDone" => Some(DialogueCall::FadeDone),
+            // System 13, slice 1: the sound name rides at
+            // args[1] as a string. A PlaySound without one is
+            // unconvertible (the caller logs it as unexpected).
+            "PlaySound" => match args.get(1) {
+                Some(Value::String(name)) => Some(DialogueCall::PlaySound(name.clone())),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -616,6 +628,7 @@ fn route_dialogue_input(
 /// `SkipText` bumps the re-show counter (the drive then calls
 /// `ShowDialogueList`); `CloseMenu` closes the conversation.
 /// `FadeDone` is informational (the player is already dropped).
+/// `PlaySound` plays the original UI sound (System 13, slice 1).
 fn consume_ruffle_dialogue_calls(
     mut commands: Commands,
     calls: Res<RuffleDialogueCalls>,
@@ -623,6 +636,12 @@ fn consume_ruffle_dialogue_calls(
     mut dialogue: ResMut<DialogueState>,
     mut ruffle_state: ResMut<RuffleDialogueState>,
     ui_roots: Query<Entity, With<DialogueUiRoot>>,
+    // System 13, slice 1: the UI-sound consumer's data.
+    // Optional: a path without the sound plugin (or without
+    // the ESM loaded yet) drops PlaySound calls silently.
+    mut sound_player: Option<ResMut<crate::ui_sound::UiSoundPlayer>>,
+    shared_plugin: Option<Res<crate::SharedPlugin>>,
+    mut provider: Option<ResMut<AssetProvider>>,
 ) {
     let pending = {
         let mut guard = calls.0.lock().expect("dialogue calls mailbox lock");
@@ -669,6 +688,18 @@ fn consume_ruffle_dialogue_calls(
             }
             DialogueCall::FadeDone => {
                 crate::startup_log::log("ruffle dialogue: FadeDone");
+            }
+            DialogueCall::PlaySound(name) => {
+                // System 13, slice 1: play the original sound
+                // through the one shared entry point (which
+                // resolves + logs the chain itself).
+                if let (Some(player), Some(shared), Some(provider)) = (
+                    sound_player.as_deref_mut(),
+                    shared_plugin.as_deref(),
+                    provider.as_deref_mut(),
+                ) {
+                    crate::ui_sound::play_ui_sound(player, &shared.0, provider, &name);
+                }
             }
         }
     }
@@ -1043,7 +1074,8 @@ fn ruffle_dialogue_render_system(
             }
         }
         // Drain the SWF→game calls that fired during the step
-        // (TopicClicked / SkipText / CloseMenu / FadeDone) and
+        // (TopicClicked / SkipText / CloseMenu / FadeDone /
+        // PlaySound) and
         // push the converted calls to the main world. The drain
         // takes the log — calls must not be re-processed.
         // Unknown method names are logged, not crashed on.
@@ -1423,8 +1455,30 @@ mod tests {
             DialogueCall::from_record("FadeDone", &[Value::Number(10.0)]),
             Some(DialogueCall::FadeDone)
         );
+        // PIN CHANGED (System 13, slice 1): PlaySound used to
+        // convert to None unconditionally — the name was
+        // discarded and no sound played (the audit's finding).
+        // It now converts when args[1] carries the sound name,
+        // and the consumer plays the original sound. The
+        // UID-only call stays unconvertible (there is no name
+        // to play).
         assert_eq!(
             DialogueCall::from_record("PlaySound", &[Value::Number(11.0)]),
+            None
+        );
+        assert_eq!(
+            DialogueCall::from_record(
+                "PlaySound",
+                &[Value::Number(11.0), Value::String("UIMenuOK".to_string())]
+            ),
+            Some(DialogueCall::PlaySound("UIMenuOK".to_string()))
+        );
+        // A non-string name is unconvertible.
+        assert_eq!(
+            DialogueCall::from_record(
+                "PlaySound",
+                &[Value::Number(11.0), Value::Number(3.0)]
+            ),
             None
         );
     }
