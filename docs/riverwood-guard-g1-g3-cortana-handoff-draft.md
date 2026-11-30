@@ -542,3 +542,138 @@ proven, but the end-to-end skin judgement waits on the
 pre-existing blue body rendering (qualification 1) and
 a completed with-file control pair (qualification 3).
 G6 (morphs) untouched; movement slice 2 untouched.*
+
+---
+
+## G5 CLOSE-OUT (Cortana, 2026-11-30) — for Church's independent verification
+
+**G5-final implementation commit: `0934584`** (step 3;
+steps 1–2 are `2af7d48`). Everything committed after it
+is other workstreams (fire parse arms, the §182/§183
+records, Ultron's clock wiring) or this close-out. The
+close-out commit itself adds exactly two things: the
+end-to-end test in facetint.rs (below) and this section.
+That resolves the flag in the step-3 Tests list: the
+test is now committed, as close-out evidence — it is
+not part of the two G5 implementation commits.
+
+### (a) Rendered evidence
+
+- **Guard pair (the step-3 A/B stands).** before =
+  `2af7d48` binary, after = `0934584` binary, fixed
+  close-up camera on Imperial01, exterior block
+  (4, −12): `screenshots/g5-imp01-{before,after}.png` +
+  face crops. In this close-out session the pair's
+  numbers were **re-measured from the files on disk**:
+  20,154 changed pixels, changed bbox x 425–857 /
+  y 277–719, background pixel-identical — the step-3
+  record reproduces exactly. The guard's face is
+  occluded by the closed helm in every framing; the
+  visible bake effect is the skin through the visor
+  slit and the QNAM-tinted arms, and it is labelled
+  as such — no face claim is made from these frames.
+- **Fresh re-render attempt (disclosed).** A HEAD-tree
+  binary was built in a detached worktree this session
+  (saved as `work-m12/dovah-bin-after`) and a fresh
+  guard pair at a documented camera (guard REFR
+  0x0001b743, camera 264.34,-1.05,671.39 →
+  265.60,-0.95,673.20) was attempted four times; all
+  four exterior renders were host-OOM-killed under
+  shared-box contention (teammates' suite/build/render
+  jobs resident each time; one attempt reached the
+  render phase at +385 s). The step-3 pair above is
+  therefore the rendered record; its two binaries are
+  exactly the two G5 commits and are rebuildable from
+  the repo for Church's diff.
+- **Texture-level face comparison (new).**
+  `facetint::tests::g5_guard_facetint_bake_end_to_end`
+  (this close-out) resolves Imperial01 end to end and
+  pins: the composite's flat field is
+  **[183.0, 156.0, 145.0] — exactly the donor's
+  authored skin colour** (flattest 32×32 patch,
+  std 0.00; composite mean [174.4, 145.1, 135.0]); the
+  baked head diffuse (MaleHead.dds, 1024×1024) differs
+  from the un-tinted base by **MAE [27.2, 33.9, 34.9]
+  per channel, max delta 67, 94.7% of texels
+  changed**; and the bake darkens-or-equals the base
+  at every texel (asserted — a ≤ 1 linear tint can
+  only multiply down). Measured on the current tree:
+  the test passes.
+- **With-file control (Orgnar).** Rendered this
+  session with the HEAD-tree binary at a fixed camera
+  from his REFR (0x00013486; camera
+  -17.78,1.52,-0.05 → -18.75,1.50,-0.26,
+  `--anim-time 0`): `screenshots/g5-closeout-orgnar-control.png`.
+  His shipped bake renders in place (beard/jaw
+  shading, eye-socket layers visible) — the G5
+  pipeline leaves a with-file NPC on its shipped
+  textures. The resolve-level control is asserted in
+  the committed npc test (Delphine resolves no tint
+  stack, no skin colour, no skin parts). Stated
+  plainly: a matched-camera pre-G5 Orgnar frame could
+  not be produced this session (the step-3 before
+  frame used a different, unrecorded camera — a pixel
+  diff against it is meaningless, 99.1% of pixels
+  differ by framing alone), so the control rests on
+  the resolve-level assertion + this render + the
+  §179 shipped-facetint reference test, not on a
+  pixel diff.
+- **Open items carried, not hidden.** The 54
+  eye-glint pixels (step-3 qualification 2) remain
+  unisolated — the bisect render is still owed. The
+  blue arms (qualification 1) are pre-existing body
+  rendering, present identically in the pre-G5
+  binary; their diagnosis belongs to the body-render
+  register, not G5.
+
+### (b) Cache statement (for the record)
+
+G5's bakes are bounded and keyed by the complete
+appearance inputs. The composite facetint is stored
+as an `EntryType::Bake` entry in the shared
+`DiskCache` (diskcache.rs): a hard byte budget
+(production: `persistent_cache_budget_mb`, 8192 on
+the phone config), reservation-before-write, LRU
+eviction — a bake can never grow storage past the
+budget. The entry's identity (`facetint.rs`
+`tint_key_bytes`, hashed via `diskcache::key_hash`)
+is BAKE_MODEL_VERSION (u8 = 1) + the donor's form ID
++ the layer count + per layer, in authored order:
+mask path, colour RGB, opacity percent — the
+complete tint stack. A read must additionally match
+`combined_source_hash` of the actual mask file bytes
+(`ensure_tinted_diffuse`), so changed game data
+misses and re-bakes rather than serving a stale
+composite. The baked diffuse's synthetic path
+(`tinted_diffuse_path`) binds the same key hash plus
+a hash of the base diffuse's path, so two bases can
+never share a bake. The in-session registry is a Vec
+bounded by the donor-guard population. Desktop
+caveat: the persistent cache is off by default on
+desktop (no cfg in test-data), so desktop bakes are
+session-only; the budget bound applies wherever the
+cache is enabled.
+
+### (c) Suite state
+
+- Step-3 landing tree (`0934584`): **593 passed /
+  0 failed / 3 ignored** (committed record, step-3
+  Tests list above).
+- This close-out: the new end-to-end test passes on
+  the current tree (run 2026-11-30 in a detached
+  worktree at the then-HEAD; 597 lib tests total on
+  that tree = 596 + this test). A fresh full-suite
+  re-run on the close-out tree was attempted twice
+  and killed both times by shared-box contention
+  (a 30-minute build-lock timeout behind another
+  workstream's build; then SIGTERM at 32 minutes
+  under parallel builds) — no G5 failure was observed
+  in either attempt, but neither produced a result
+  line, so no fresh full-suite number is claimed.
+  Church's verification run is the fresh full-suite
+  measurement.
+
+*— Cortana, 2026-11-30. G5 status: IMPLEMENTED +
+close-out evidence landed; independent verification
+passes to Church (§183 D2/D4). G6 (morphs) NOT
+started — movement slice 2 goes first (§183 D2).*

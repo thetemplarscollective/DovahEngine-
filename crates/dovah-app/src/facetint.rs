@@ -617,4 +617,152 @@ mod tests {
             assert!(p95 <= 8, "npc {npc_id:#010x} p95 {p95} exceeds the band");
         }
     }
+
+    /// G5 close-out evidence (Cortana): the file-less
+    /// Imperial01's bake, end to end — resolve the guard
+    /// through the C12 donor chain, composite the donor's
+    /// stack, bake the head base's diffuse, and pin the
+    /// invariants the close-out cites:
+    ///
+    /// - the composite's flat field (the flattest 32x32
+    ///   patch's mean — the fitting probes' estimator) is
+    ///   the donor's authored skin colour — the skin-tone
+    ///   layer runs first at 100% through a uniformly white
+    ///   mask, so untouched texels carry exactly that colour;
+    /// - the bake darkens-or-equals the base at every texel
+    ///   (a tint map ≤ 1 in linear light can only multiply
+    ///   down; +1 LSB for the sRGB round-trip);
+    /// - the baked diffuse differs from the base materially —
+    ///   the bake is not a no-op for this donor.
+    ///
+    /// Prints the texture-level statistics the G5 handoff
+    /// quotes (run with `-- --nocapture`).
+    #[test]
+    fn g5_guard_facetint_bake_end_to_end() {
+        let test_data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-data");
+        let plugin = dovah_esm::Plugin::open(&test_data.join("Skyrim.esm")).expect("open Skyrim.esm");
+        let mut assets = AssetProvider::new(&test_data);
+        let mut index = crate::npc::NpcIndex::build(&plugin);
+        index.set_facegen_files(assets.facegen_form_ids());
+        let models = crate::npc::resolve_npc(&plugin, &index, 0x0002_74ab)
+            .expect("Imperial01 resolves");
+        assert_eq!(models.head_donor, Some(0x000a_a913), "Imperial01 donor");
+        let layers = models.tint_layers.as_ref().expect("tint stack resolves");
+        assert_eq!(layers.len(), 9, "Imperial01 layer count");
+
+        let mut masks: Vec<RgbaPixels> = Vec::new();
+        for layer in layers {
+            let bytes = assets
+                .read_file(&layer.mask_path)
+                .unwrap_or_else(|| panic!("mask {} readable", layer.mask_path));
+            masks.push(decode_dds_level0(&bytes).expect("mask decodes"));
+        }
+        let refs: Vec<(&RgbaPixels, [u8; 3], u32)> = masks
+            .iter()
+            .zip(layers.iter())
+            .map(|(m, l)| (m, l.color, l.opacity_percent))
+            .collect();
+        let composed = composite_facetint(&refs).expect("composite");
+        assert_eq!((composed.width, composed.height), (512, 512));
+
+        // Flat field: the mean of the flattest 32x32 patch
+        // (the estimator the fitting probes used — a whole-
+        // texture median is not a flat-field texel for this
+        // donor: nine layers, several of them wide-area, move
+        // the median off the field by a few LSB).
+        let n = (composed.width * composed.height) as usize;
+        let (mut best_std, mut best_mean, mut best_at) = (f64::MAX, [0f64; 3], (0u32, 0u32));
+        for gy in (0..composed.height - 31).step_by(32) {
+            for gx in (0..composed.width - 31).step_by(32) {
+                let mut sum = [0f64; 3];
+                let mut sq = [0f64; 3];
+                for y in gy..gy + 32 {
+                    for x in gx..gx + 32 {
+                        let p = ((y * composed.width + x) * 4) as usize;
+                        for ch in 0..3 {
+                            let v = composed.data[p + ch] as f64;
+                            sum[ch] += v;
+                            sq[ch] += v * v;
+                        }
+                    }
+                }
+                let cnt = 1024.0;
+                let mean = sum.map(|s| s / cnt);
+                let std: f64 = (0..3)
+                    .map(|ch| (sq[ch] / cnt - mean[ch] * mean[ch]).max(0.0).sqrt())
+                    .sum::<f64>()
+                    / 3.0;
+                if std < best_std {
+                    best_std = std;
+                    best_mean = mean;
+                    best_at = (gx, gy);
+                }
+            }
+        }
+        let skin = layers[0].color;
+        for ch in 0..3 {
+            assert!(
+                (best_mean[ch] - skin[ch] as f64).abs() <= 4.0,
+                "flat field {best_mean:?} vs authored skin {skin:?}"
+            );
+        }
+        let mut mean = [0f64; 3];
+        for p in 0..n {
+            for ch in 0..3 {
+                mean[ch] += composed.data[p * 4 + ch] as f64;
+            }
+        }
+        println!(
+            "G5 Imperial01 facetint: flat field {:?} at {:?} (std {:.2}), mean {:?} (authored skin {skin:?})",
+            best_mean.map(|m| (m * 10.0).round() / 10.0),
+            best_at,
+            best_std,
+            mean.map(|m| (m / n as f64 * 10.0).round() / 10.0)
+        );
+
+        // Bake the head base's diffuse (the donor FTST's TX00 —
+        // the same path the scene substitutes at spawn).
+        let diffuse_path = models
+            .head_texture_set
+            .as_ref()
+            .and_then(|s| s.slots[0].clone())
+            .expect("donor FTST TX00");
+        let diffuse_bytes = assets.read_file(&diffuse_path).expect("head diffuse readable");
+        let levels = decode_dds_levels(&diffuse_bytes).expect("head diffuse decodes");
+        let baked = bake_tinted_diffuse(&levels, &composed);
+        let (base, out) = (&levels[0], &baked[0]);
+        assert_eq!((out.width, out.height), (base.width, base.height));
+        let npix = (base.width * base.height) as usize;
+        let mut sum = [0u64; 3];
+        let mut changed = 0usize;
+        let mut max_delta = 0u32;
+        for p in 0..npix {
+            let mut px_changed = false;
+            for ch in 0..3 {
+                let (b, o) = (base.data[p * 4 + ch] as i32, out.data[p * 4 + ch] as i32);
+                assert!(
+                    o <= b + 1,
+                    "bake brightened texel {p} channel {ch}: {b} -> {o}"
+                );
+                let d = (b - o).unsigned_abs();
+                sum[ch] += d as u64;
+                max_delta = max_delta.max(d);
+                px_changed |= d > 0;
+            }
+            changed += px_changed as usize;
+        }
+        let mae = sum.map(|s| s as f64 / npix as f64);
+        println!(
+            "G5 Imperial01 baked diffuse ({diffuse_path}, {}x{}): MAE {:?} max {} changed {:.1}%",
+            base.width,
+            base.height,
+            mae.map(|m| (m * 100.0).round() / 100.0),
+            max_delta,
+            changed as f64 / npix as f64 * 100.0
+        );
+        assert!(
+            mae.iter().all(|m| *m > 0.5),
+            "bake is a near-no-op for Imperial01: MAE {mae:?}"
+        );
+    }
 }
