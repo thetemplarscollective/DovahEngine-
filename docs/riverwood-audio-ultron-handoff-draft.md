@@ -143,6 +143,109 @@ as recorded in the fire handoff §8.4, run from this
 worktree (same shared target dir, so the binary path
 is identical). Results appended when run.
 
+**§201 update (2026-11-30):** Dylan's Report #14
+decisions — finish this gain-4 pair (still the plan);
+an authentic HDR emissive presentation may be
+PROTOTYPED separately, but production colour
+correction is NOT approved (it requires original
+Skyrim reference comparison first). No palette flips,
+no replacement flame colours. The pair remains queued
+behind the reserved main-menu compile (below).
+
+## §201 update — build slot, xWMA prototype, licensing
+
+### Build slot (Dylan's reservation, honoured)
+
+The next priority build slot is RESERVED for the
+main-menu compile. My queued app verification sequence
+(ui_sound test + dialogue/assets tests + bin build)
+had acquired the team lock via the stale rule and sat
+blocked on cargo's own build-directory lock behind
+EDI's example build; on the §201 order I WITHDREW the
+whole chain (cargo, script, lock wrapper, plus one
+orphaned follow-up cargo) — the lock was released and
+the menu compile (`cargo test -p dovah-app --lib
+ruffle_startmenu`, dovah-menu-wt) is queued in its
+place. EDI's active build was not interrupted. My app
+verification is code-complete and runs immediately
+after the menu compile — exact commands in the
+appendix; nothing about the slice changed.
+
+### xWMA desktop decoding prototype — VERIFIED
+
+§201 sequence step 2, run with the system FFmpeg CLI
+(no build slot consumed). Samples are Church's
+extractions from Dylan's own archives
+(`~/workspace/audio-audit/`, mirrored at
+`~/workspace/audio-prototype/` with a README):
+
+- **FUZ container** (voice sample
+  `malenord/dgintimidatequest__0003ff66_1.fuz`,
+  33,358 B): `FUZE` magic, version 1, lip_size 7,944 —
+  byte-identical to the audit's §2.3 facts. Split:
+  LIP block = bytes 12..7,956 (7,944 B, retained as
+  `voice.lip`); the XWM begins at exactly 12+lip_size
+  with `RIFF`/`XWMA`. Embedded fmt: tag 0x0161,
+  **1 channel (mono)**, 44,100 Hz.
+- **Music sample** (1,112,586 B): `RIFF`/`XWMA`,
+  fmt tag 0x0161, **2 channels**, 44,100 Hz.
+- **Decode** (FFmpeg 8.1.2, `-c:a pcm_s16le`):
+  music → 44,100 Hz stereo WAV, **184.97 s**,
+  peak 0.579; voice → 44,100 Hz mono WAV, **5.11 s**,
+  peak 0.769. Both non-silent, durations plausible
+  (a full music track; a single spoken line), rates
+  and channels exactly as the containers declare.
+  ffprobe reports both streams as `wmav2` — FFmpeg
+  routes RIFF tag 0x0161 to that decoder internally;
+  the measured output is what the route decision
+  needed: **FFmpeg decodes real Skyrim xWMA (music)
+  and FUZ-carried xWMA (voice) correctly on desktop.**
+- Scale note for the runtime design: the music track
+  decodes 1.1 MB → 32.6 MB PCM (~30×) — the concrete
+  reason §201 keeps the original compressed assets
+  and decodes at runtime with bounded caching rather
+  than converting the library.
+
+Music and voices remain SEPARATE slices (§201): this
+prototype verifies the shared decoder route only; no
+music-system or voice-system implementation is
+implied or bundled into the UI slice.
+
+### FFmpeg licensing posture (the §201 obligation)
+
+- The system FFmpeg 8.1.2 used for this prototype is
+  Ubuntu's full distro build: `--enable-gpl` plus a
+  long list of external libraries. It is suitable for
+  decode VERIFICATION on Dylan's own machine and
+  files. It is **NOT** the production configuration,
+  and nothing from this build ships in the engine.
+- The production route (§201: "minimal LGPL-configured
+  FFmpeg decoder") means a from-source FFmpeg build
+  with, in substance: `--disable-gpl --disable-nonfree
+  --disable-programs --disable-doc --disable-everything`
+  and then enabling ONLY what the audio system needs —
+  the RIFF/WAV demuxer path that carries XWMA, the
+  XMA/WMA decoder(s) the prototype exercised, PCM
+  output/resampling support (libswresample), and
+  libavutil/libavcodec/libavformat as the linking set.
+  Exact flag list to be pinned in the build script
+  when the music slice is briefed, and re-verified
+  against the built libraries' license headers.
+- LGPL-2.1-or-later obligations that configuration
+  carries (documented here per §201): (i) link
+  dynamically where the platform allows, or otherwise
+  preserve the user's ability to relink against a
+  modified FFmpeg; (ii) ship FFmpeg's license text
+  and a notice that the engine uses it; (iii) provide
+  the corresponding FFmpeg source (as configured) or a
+  written offer for it; (iv) no GPL-only components
+  in the build (the `--enable-gpl` set stays out —
+  that is what keeps the combination LGPL rather
+  than GPL); (v) FFmpeg's own trademark is not used
+  to brand the engine. Android ARM64 (the §201 step 3)
+  inherits exactly this posture; its build comes
+  after this desktop verification, per the sequence.
+
 ## Appendix — exact commands
 
 ```bash
