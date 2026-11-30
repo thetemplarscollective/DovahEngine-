@@ -494,3 +494,61 @@ Gated on Phases 1–2 landing (Dylan's sequence). The branch
 commits land; the Phase 2 prototype changes above are its
 direct input (per-shape feeds with the §181 S− rule, class
 tags proving which shapes carry the virtual field).
+
+## §201 Phase 5 — branch compile + test outcome (EDI, 2026-11-30, post-menu-slot session)
+
+The §208 dispatch ran: branch `gpu-skinning` compiled and
+tested for the first time (worktree ~/workspace/dovah-edi-wt;
+logs gpu_skin-test-run1.log / gpu_skin-test-run2.log /
+anim-test-run1.log in the worktree root).
+
+FIRST COMPILE (27170b6 as written): 4 errors, all in
+gpu_skin.rs, all mechanical — E0432 NpcPart is
+crate::combat (not crate::npc); E0603 RenderAssetUsages
+private at bevy::render::mesh (use bevy::asset, as
+anim.rs does); E0369 missing *deref in a test; E0596
+missing `mut` on the differential test's closure.
+Fixed in f6429bf (imports/deref/mut only; no claiming
+logic, plan extraction, or test expectations touched).
+
+RUN 1 — `cargo test -p dovah-app --lib gpu_skin`:
+1 passed / 1 FAILED / 1 ignored.
+- claiming_paths_select_identical_inputs (§201
+  differential test): **PASS** — all three scenarios
+  (clean 15-shape selection identical field-for-field;
+  corrupted cache entry rejected by both with "pairing
+  verification failed"; missing entity → both claim 14
+  with the same skip).
+- gpu_drive_cost_curve: ignored (benchmark, by design).
+- gpu_feed_matches_corrected_reference: **FAIL** —
+  positions exact (worst Δv 0.000001 m over all 15
+  shapes × 3 times, S+ 0.000000 / S- 0.000001, bound
+  1e-3 m), but the NORMAL bound (worst < 0.5°) measured
+  **3.1653297°**, panic at gpu_skin.rs:1030. Worst
+  offender: BarkeepBody [S+] — 3.0871° AT BIND, 3.1653°
+  posed. FaceGen head shapes ~0.61° at bind;
+  HandMaleBig3rd [S-] worst S- at 1.6057° posed. Several
+  body shapes sit at the familiar 0.0280° bind figure.
+  The divergence is present at bind pose, i.e. in the
+  feed's static normal content for those shapes, not
+  in pose evaluation. NOT fixed here: the bound and the
+  feed are semantics — Jarvis's call whether this is a
+  feed defect (bind normals for BarkeepBody/FaceGen
+  shapes taking a different conversion path) or a bound
+  set from the Phase 2 prototype's shapes that the
+  production claimed set doesn't uniformly meet.
+
+RUN 2 — `cargo test -p dovah-app --lib anim::`:
+**15 passed / 0 failed / 2 ignored** (anim::tests
+proper: 8 passed incl. orgnar_sminus_correction,
+orgnar_normal_provenance_audit, orgnar_idle_proofs;
+ignored = corpus sweep + population benchmark; the
+filter also caught emissive_anim/uvanim, all green).
+The CPU claiming path's regression coverage is intact
+against the extracted plan.
+
+State: branch stays isolated and DISABLED behind
+DOVAH_GPU_SKINNING=1; nothing merged. Open item for
+Jarvis's review: the gpu_feed normals failure above —
+it bounds any "production feed == corrected
+reference" claim to POSITIONS until resolved.
