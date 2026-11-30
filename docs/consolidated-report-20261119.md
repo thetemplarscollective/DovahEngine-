@@ -15266,3 +15266,31 @@ build, not interrupted, per Dylan's rule). EDI
 notified: no further long builds until the menu
 compile takes its reserved slot; the compile is
 relaunched and queued behind her build's finish.
+
+## §205 — Menu compile starved three times by lock races; now relaunched under a retry supervisor (2026-11-30)
+
+The reserved slot keeps losing the with_lock race,
+which is FIFO-by-mkdir with a 30-min wait cap and no
+priority concept: attempt 2 (08:58) waited behind
+EDI's prototype build (lock 08:57, ~30 min, link
+phase — legitimate, uninterrupted) and timed out;
+attempt 3 (09:28) waited through EDI's finish and
+then Church's resumed session won the 09:38 round
+with a CHAINED two-build hold (baseline probe +
+HEAD probe under one lock acquisition) and timed
+out at 09:58. No agent violated an instruction —
+each was told to queue via with_lock, and the queue
+has no memory of the reservation. Corrective
+measures (Jarvis): (1) the menu compile is
+relaunched under a supervisor that re-invokes
+with_lock up to 4 times on timeout, keeping it in
+every race round until it wins — no preemption of
+any active build, per Dylan's rule; (2) EDI and
+Church both notified directly: no further long
+builds until the menu compile has run, and one
+build per lock hold going forward (no chained
+holds). The compile itself, once it starts, is a
+post-clean full rebuild of the dovah-app lib test
+graph — expected slow; its result (pass/fail with
+the exact errors, if any) is the Report #15 gate
+Dylan set.
