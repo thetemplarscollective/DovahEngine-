@@ -1293,6 +1293,30 @@ pub enum Block {
     BoolInterpolator(BoolInterpolatorBlock),
     /// Parsed `NiBoolData` (fire slice): bool key group.
     BoolData(BoolDataBlock),
+    /// Parsed `NiPSysCylinderEmitter` (fire slice).
+    CylinderEmitter(CylinderEmitterBlock),
+    /// Parsed `NiPSysAgeDeathModifier` (fire slice).
+    AgeDeathModifier(AgeDeathModifierBlock),
+    /// Parsed `NiPSysSpawnModifier` (fire slice).
+    SpawnModifier(SpawnModifierBlock),
+    /// Parsed `BSPSysLODModifier` (fire slice).
+    LodModifier(LodModifierBlock),
+    /// Parsed `BSPSysSimpleColorModifier` (fire slice).
+    SimpleColorModifier(SimpleColorModifierBlock),
+    /// Parsed `NiPSysRotationModifier` (fire slice).
+    RotationModifier(RotationModifierBlock),
+    /// Parsed `BSPSysScaleModifier` (fire slice).
+    ScaleModifier(ScaleModifierBlock),
+    /// Parsed `NiPSysGravityModifier` (fire slice).
+    GravityModifier(GravityModifierBlock),
+    /// Parsed `NiPSysDragModifier` (fire slice).
+    DragModifier(DragModifierBlock),
+    /// Parsed `BSPSysSubTexModifier` (fire slice).
+    SubTexModifier(SubTexModifierBlock),
+    /// Parsed `NiPSysPositionModifier` (fire slice).
+    PositionModifier(PositionModifierBlock),
+    /// Parsed `NiPSysBoundUpdateModifier` (fire slice).
+    BoundUpdateModifier(BoundUpdateModifierBlock),
     /// Parsed `bhkCollisionObject`: node -> rigid body link.
     CollisionObject(CollisionObjectBlock),
     /// Parsed `bhkRigidBody` / `bhkRigidBodyT`.
@@ -1386,6 +1410,18 @@ impl Block {
                 }
             }
             Block::BoolData(_) => "NiBoolData",
+            Block::CylinderEmitter(_) => "NiPSysCylinderEmitter",
+            Block::AgeDeathModifier(_) => "NiPSysAgeDeathModifier",
+            Block::SpawnModifier(_) => "NiPSysSpawnModifier",
+            Block::LodModifier(_) => "BSPSysLODModifier",
+            Block::SimpleColorModifier(_) => "BSPSysSimpleColorModifier",
+            Block::RotationModifier(_) => "NiPSysRotationModifier",
+            Block::ScaleModifier(_) => "BSPSysScaleModifier",
+            Block::GravityModifier(_) => "NiPSysGravityModifier",
+            Block::DragModifier(_) => "NiPSysDragModifier",
+            Block::SubTexModifier(_) => "BSPSysSubTexModifier",
+            Block::PositionModifier(_) => "NiPSysPositionModifier",
+            Block::BoundUpdateModifier(_) => "NiPSysBoundUpdateModifier",
             Block::CollisionObject(_) => "bhkCollisionObject",
             // A T body always carries its transform (a bad quat
             // degrades the whole block to Unknown at parse time),
@@ -2178,6 +2214,284 @@ pub struct BoolDataBlock {
     /// Raw key-group interpolation type word.
     pub key_type: u32,
     pub keys: Vec<BoolKey>,
+}
+
+/// The `NiPSysEmitter` field group shared by the volume
+/// emitters (nif.xml's field order): the six direction/speed
+/// floats, the initial colour, the initial radius ("size" in
+/// the register's wording) and its variation, and the particle
+/// life span and its variation. LIFE SPAN LIVES HERE — on the
+/// emitter, not on the AgeDeath modifier (see
+/// [`AgeDeathModifierBlock`]).
+///
+/// Proven by four independent checks on the sampled systems:
+/// the byte arithmetic (the cylinder emitter's 81 bytes admit
+/// exactly this decomposition plus one i32 and the cylinder
+/// pair); the pool-sizing identity (FXSmoke: birth 8.4 × life
+/// 15.0 = 126 ≈ cap 130; fireplace flames 15.0 × 0.4 = 6 ≤ 7;
+/// embers 7.5 × 1.0 ≤ 17); the spawn modifier carrying the
+/// same life values as its emitter in both fireplace systems;
+/// and nif.xml's field order. nif.xml also lists two trailing
+/// "Unknown QQSpeed" floats — they are ABSENT in the SSE
+/// serialization (the arithmetic leaves no room for them).
+#[derive(Debug, Clone)]
+pub struct ParticleEmitterFields {
+    /// Initial speed (Skyrim units/s; 45 flames, 60 smoke).
+    pub speed: f32,
+    /// Speed randomness (±40.5 flames, ±12 smoke).
+    pub speed_variation: f32,
+    /// Declination from the emitter axis, radians (0 = a
+    /// vertical jet on the hearth systems).
+    pub declination: f32,
+    pub declination_variation: f32,
+    /// Planar (azimuth) angle, radians.
+    pub planar_angle: f32,
+    pub planar_angle_variation: f32,
+    /// Colour of a birthed particle (1,1,1,1 in the samples).
+    pub initial_color: Color4,
+    /// Size of a birthed particle (16 flames, 75 FXSmoke).
+    pub initial_radius: f32,
+    /// Radius randomness (1.92 flames, 12 FXSmoke).
+    pub radius_variation: f32,
+    /// Particle life span in seconds (0.4 fireplace flames,
+    /// 2.0 fireplace smoke, 15.0 FXSmoke).
+    pub life_span: f32,
+    /// Life span randomness (seconds).
+    pub life_span_variation: f32,
+}
+
+/// A parsed `NiPSysCylinderEmitter` block (81 bytes in all
+/// 369 corpus samples): the modifier head, the emitter field
+/// group, the emitter-object ref (`NiPSysVolumeEmitter`), and
+/// the cylinder's radius + height (the register's "length").
+/// Particles spawn uniformly in the cylinder at the emitter
+/// origin: fireplace flames radius 20 / height 0.07 (a disc
+/// on the logs), FXSmoke radius 70 / height 6.08.
+#[derive(Debug, Clone)]
+pub struct CylinderEmitterBlock {
+    pub head: ParticleModifierHead,
+    pub emitter: ParticleEmitterFields,
+    /// Block index of the node the emitter volume hangs on
+    /// (the file's rootward nodes in the samples), or -1.
+    pub emitter_object: i32,
+    /// Cylinder radius (Skyrim units).
+    pub radius: f32,
+    /// Cylinder height (Skyrim units).
+    pub height: f32,
+}
+
+/// A parsed `NiPSysAgeDeathModifier` block (18 bytes in all
+/// 1,570 corpus samples): the head, a spawn-on-death bool, and
+/// a ref to the `NiPSysSpawnModifier` that runs on death.
+///
+/// REGISTER CORRECTION (fire handoff §2.5): the register read
+/// the ref's low byte as an unresolved lifespan value "NN"
+/// and hunted for a unit that fit all eight samples. There is
+/// no such unit because there is no lifespan here: the four
+/// bytes are a block index, and in EVERY one of the 1,570
+/// corpus samples the ref resolves to the file's
+/// `NiPSysSpawnModifier` block (in the fireplace file, refs
+/// 18 and 52 are exactly the two spawn-modifier blocks). The
+/// lifespan itself is the emitter's `life_span` (see
+/// [`ParticleEmitterFields`]). Spawn on death is false (0)
+/// in all 1,570 samples.
+#[derive(Debug, Clone)]
+pub struct AgeDeathModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Respawn particles through the spawn modifier when
+    /// they die (false in every corpus sample).
+    pub spawn_on_death: bool,
+    /// Block index of the `NiPSysSpawnModifier`.
+    pub spawn_modifier: i32,
+}
+
+/// A parsed `NiPSysSpawnModifier` block (39 bytes in all
+/// 1,570 corpus samples): multi-generation spawning. Layout
+/// is nif.xml's field order, corroborated by the defaults
+/// landing on their documented values (generations 0,
+/// percentage 1.0, min/max 1) and by the life fields equalling
+/// the owning emitter's in both fireplace systems.
+#[derive(Debug, Clone)]
+pub struct SpawnModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Particles at or beyond this generation do not spawn.
+    pub num_generations: u16,
+    /// Likelihood a dying particle spawns (0.0–1.0).
+    pub percentage_spawned: f32,
+    pub min_num_to_spawn: u16,
+    pub max_num_to_spawn: u16,
+    /// Speed randomness for spawned particles.
+    pub spawn_speed_variation: f32,
+    /// Direction randomness for spawned particles.
+    pub spawn_dir_variation: f32,
+    /// Life span assigned to spawned particles.
+    pub life_span: f32,
+    pub life_span_variation: f32,
+}
+
+/// A parsed `BSPSysLODModifier` block (29 bytes in all 1,570
+/// corpus samples): four distance-fade floats (nif.xml
+/// names). The fireplace values are (0.0333, 0.0667, 0.0, 1.0).
+#[derive(Debug, Clone)]
+pub struct LodModifierBlock {
+    pub head: ParticleModifierHead,
+    pub lod_begin_distance: f32,
+    pub lod_end_distance: f32,
+    /// Emission scale at the end distance.
+    pub end_emit_scale: f32,
+    /// Size scale at the end distance.
+    pub end_size: f32,
+}
+
+/// A parsed `BSPSysSimpleColorModifier` block (85 bytes in
+/// all 1,532 corpus samples): the colour/alpha-over-life
+/// channel. The grouping is nif.xml's — six life-fraction
+/// percents followed by three RGBA stops — corroborated by
+/// the documented defaults landing on the measured values
+/// (fade-in 0.1 on the fireplace flames, colour-2 start 1.0
+/// on the smoke and embers) and by the alpha pattern
+/// (stop alphas 0 / peak / 0 = fade in, hold, fade out).
+/// This settles the register's second unresolved field
+/// (handoff §2.4: "the exact stop/time grouping is
+/// UNRESOLVED").
+#[derive(Debug, Clone)]
+pub struct SimpleColorModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Life fraction over which alpha fades in.
+    pub fade_in_percent: f32,
+    /// Life fraction at which alpha starts fading out.
+    pub fade_out_percent: f32,
+    pub color_1_end_percent: f32,
+    pub color_1_start_percent: f32,
+    pub color_2_end_percent: f32,
+    pub color_2_start_percent: f32,
+    /// The three colour stops (RGBA).
+    pub colors: [Color4; 3],
+}
+
+/// A parsed `NiPSysRotationModifier` block (43 bytes in all
+/// 886 corpus samples): initial spin. Layout is nif.xml's
+/// (the FO76-only unknown vector/byte are absent in SSE).
+/// The fireplace systems carry rotation speed 0.2618 ± 0.2618
+/// rad/s with zero initial angle — the register's "initial
+/// angle 0.2618" was these speed fields (its own "spin fields
+/// partially assigned" caveat noted).
+#[derive(Debug, Clone)]
+pub struct RotationModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Initial rotation speed, radians/s.
+    pub rotation_speed: f32,
+    pub rotation_speed_variation: f32,
+    /// Initial rotation angle, radians.
+    pub rotation_angle: f32,
+    pub rotation_angle_variation: f32,
+    /// Randomly negate the initial rotation speed.
+    pub random_rot_speed_sign: bool,
+    /// Assign a random rotation axis to new particles.
+    pub random_axis: bool,
+    /// Initial rotation axis ((1,0,0) in the samples).
+    pub axis: Vec3,
+}
+
+/// A parsed `BSPSysScaleModifier` block: a u32 key count +
+/// that many f32 keys, sampled uniformly over the particle's
+/// life (the register's solved layout — flames 24 keys
+/// 1.0 → 0.5, fireplace smoke 120 keys 1.0 → 2.0, FXSmoke 900
+/// keys 0.3 → 4.0). This is the flame/smoke silhouette curve.
+#[derive(Debug, Clone)]
+pub struct ScaleModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Scale keys over life fraction [0, 1], uniformly spaced.
+    pub scales: Vec<f32>,
+}
+
+/// A parsed `NiPSysGravityModifier` block (50 bytes in all
+/// 1,289 corpus samples): a directional acceleration field
+/// anchored on a scene object. Layout is nif.xml's field
+/// order, corroborated by turbulence scale landing on its
+/// documented default (1.0) and the strengths matching the
+/// register's cross-system identification (+112.5 fireplace
+/// flames buoyant, +7.2 smoke, 180/72/162 on FXSmoke's
+/// three-modifier wind-shaped stack).
+#[derive(Debug, Clone)]
+pub struct GravityModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Block index of the object the field is anchored on.
+    pub gravity_object: i32,
+    /// Field direction ((0,0,1) — upward — in the samples).
+    pub gravity_axis: Vec3,
+    /// How the force diminishes by distance.
+    pub decay: f32,
+    /// The acceleration (Skyrim units/s²).
+    pub strength: f32,
+    /// Raw force-type word (0 or 1 in the samples).
+    pub force_type: i32,
+    /// Randomness added to the force.
+    pub turbulence: f32,
+    pub turbulence_scale: f32,
+    /// World-aligned flag (false in the samples).
+    pub world_aligned: bool,
+}
+
+/// A parsed `NiPSysDragModifier` block (41 bytes in all
+/// 2,187 corpus samples): linear drag along one axis,
+/// anchored on a scene object. FXSmoke carries three (X, Y,
+/// Z at 7% each, ranges at FLT_MAX = nif.xml's defaults) —
+/// together with its gravity stack they shape the chimney
+/// plume.
+#[derive(Debug, Clone)]
+pub struct DragModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Block index of the object the drag is anchored on.
+    pub drag_object: i32,
+    /// The drag axis.
+    pub drag_axis: Vec3,
+    /// The amount of drag (0.07 on FXSmoke's three).
+    pub percentage: f32,
+    /// Distance up to which particles are fully affected.
+    pub range: f32,
+    /// Distance at which particles cease to be affected.
+    pub range_falloff: f32,
+}
+
+/// A parsed `BSPSysSubTexModifier` block (41 bytes in all
+/// 570 corpus samples): the flipbook (texture-atlas) channel
+/// — seven floats in nif.xml's order, corroborated by the
+/// documented defaults landing on the campfire embers'
+/// measured values (start-frame fudge 64, end frame 63; the
+/// embers run 128 frames).
+#[derive(Debug, Clone)]
+pub struct SubTexModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Starting frame/position on the atlas.
+    pub start_frame: f32,
+    pub start_frame_fudge: f32,
+    /// Ending frame/position on the atlas.
+    pub end_frame: f32,
+    /// Frame to start looping.
+    pub loop_start_frame: f32,
+    pub loop_start_frame_fudge: f32,
+    pub frame_count: f32,
+    pub frame_count_fudge: f32,
+}
+
+/// A parsed `NiPSysPositionModifier` block (13 bytes in all
+/// 1,567 corpus samples): the head only — the position
+/// integrator carries no payload.
+#[derive(Debug, Clone)]
+pub struct PositionModifierBlock {
+    pub head: ParticleModifierHead,
+}
+
+/// A parsed `NiPSysBoundUpdateModifier` block (15 bytes in
+/// all 1,567 corpus samples): the head + the bound-update
+/// skip count.
+#[derive(Debug, Clone)]
+pub struct BoundUpdateModifierBlock {
+    pub head: ParticleModifierHead,
+    /// Compute the bound of (1 / update_skip) of the
+    /// particles each frame.
+    pub update_skip: u16,
 }
 
 /// A shape's transform (translation, rotation, uniform scale).
@@ -5744,6 +6058,71 @@ fn parse_block(
             .unwrap_or(Block::Unknown {
                 type_name: type_name.to_string(),
             }),
+        // Particle modifiers + the cylinder emitter (fire
+        // slice). Same degrade-to-Unknown rule. Other emitter
+        // shapes (box/sphere/mesh) and the remaining modifier
+        // classes stay Unknown until a consumer needs them —
+        // they are absent from the Riverwood fire files.
+        "NiPSysCylinderEmitter" => parse_cylinder_emitter(&mut reader, strings)
+            .map(Block::CylinderEmitter)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysAgeDeathModifier" => parse_age_death_modifier(&mut reader, strings)
+            .map(Block::AgeDeathModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysSpawnModifier" => parse_spawn_modifier(&mut reader, strings)
+            .map(Block::SpawnModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "BSPSysLODModifier" => parse_lod_modifier(&mut reader, strings)
+            .map(Block::LodModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "BSPSysSimpleColorModifier" => parse_simple_color_modifier(&mut reader, strings)
+            .map(Block::SimpleColorModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysRotationModifier" => parse_rotation_modifier(&mut reader, strings)
+            .map(Block::RotationModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "BSPSysScaleModifier" => parse_scale_modifier(&mut reader, strings)
+            .map(Block::ScaleModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysGravityModifier" => parse_gravity_modifier(&mut reader, strings)
+            .map(Block::GravityModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysDragModifier" => parse_drag_modifier(&mut reader, strings)
+            .map(Block::DragModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "BSPSysSubTexModifier" => parse_subtex_modifier(&mut reader, strings)
+            .map(Block::SubTexModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysPositionModifier" => parse_position_modifier(&mut reader, strings)
+            .map(Block::PositionModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
+        "NiPSysBoundUpdateModifier" => parse_bound_update_modifier(&mut reader, strings)
+            .map(Block::BoundUpdateModifier)
+            .unwrap_or(Block::Unknown {
+                type_name: type_name.to_string(),
+            }),
         // Havok collision (per-object collision milestone): every
         // arm degrades to Unknown on a parse failure — collision
         // is never load-bearing for rendering, and a layout this
@@ -6427,6 +6806,297 @@ fn parse_bool_data(reader: &mut Reader) -> Result<BoolDataBlock> {
         return Err(NifError::InvalidData("NiBoolData has trailing bytes"));
     }
     Ok(BoolDataBlock { key_type, keys })
+}
+
+/// The shared `NiPSysModifier` head (13 bytes): name, order,
+/// target, active.
+fn parse_particle_modifier_head(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<ParticleModifierHead> {
+    let name = reader.string(strings, "modifier name")?;
+    let order = reader.i32("modifier order")?;
+    let target = reader.i32("modifier target")?;
+    let active = reader.bool("modifier active")?;
+    Ok(ParticleModifierHead {
+        name,
+        order,
+        target,
+        active,
+    })
+}
+
+/// The exact-consumption check every particle parser ends
+/// with (the crate's house rule for these blocks).
+fn particle_trailing_check(reader: &Reader, what: &'static str) -> Result<()> {
+    if reader.remaining() != 0 {
+        return Err(NifError::InvalidData(what));
+    }
+    Ok(())
+}
+
+/// Parse a `NiPSysCylinderEmitter` block (81 bytes): head,
+/// the emitter field group, the emitter-object ref, and the
+/// cylinder radius + height.
+fn parse_cylinder_emitter(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<CylinderEmitterBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let emitter = ParticleEmitterFields {
+        speed: reader.f32("emitter speed")?,
+        speed_variation: reader.f32("emitter speed variation")?,
+        declination: reader.f32("emitter declination")?,
+        declination_variation: reader.f32("emitter declination variation")?,
+        planar_angle: reader.f32("emitter planar angle")?,
+        planar_angle_variation: reader.f32("emitter planar angle variation")?,
+        initial_color: reader.vec4("emitter initial color")?,
+        initial_radius: reader.f32("emitter initial radius")?,
+        radius_variation: reader.f32("emitter radius variation")?,
+        life_span: reader.f32("emitter life span")?,
+        life_span_variation: reader.f32("emitter life span variation")?,
+    };
+    let emitter_object = reader.i32("emitter object ref")?;
+    let radius = reader.f32("cylinder radius")?;
+    let height = reader.f32("cylinder height")?;
+    particle_trailing_check(reader, "NiPSysCylinderEmitter has trailing bytes")?;
+    Ok(CylinderEmitterBlock {
+        head,
+        emitter,
+        emitter_object,
+        radius,
+        height,
+    })
+}
+
+/// Parse a `NiPSysAgeDeathModifier` block (18 bytes): head +
+/// spawn-on-death bool + spawn-modifier ref.
+fn parse_age_death_modifier(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<AgeDeathModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let spawn_on_death = reader.bool("spawn on death")?;
+    let spawn_modifier = reader.i32("spawn modifier ref")?;
+    particle_trailing_check(reader, "NiPSysAgeDeathModifier has trailing bytes")?;
+    Ok(AgeDeathModifierBlock {
+        head,
+        spawn_on_death,
+        spawn_modifier,
+    })
+}
+
+/// Parse a `NiPSysSpawnModifier` block (39 bytes): head +
+/// the generation/percentage/count fields + the two variation
+/// floats + the spawned-particle life fields.
+fn parse_spawn_modifier(reader: &mut Reader, strings: &[String]) -> Result<SpawnModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let num_generations = reader.u16("num spawn generations")?;
+    let percentage_spawned = reader.f32("percentage spawned")?;
+    let min_num_to_spawn = reader.u16("min num to spawn")?;
+    let max_num_to_spawn = reader.u16("max num to spawn")?;
+    let spawn_speed_variation = reader.f32("spawn speed variation")?;
+    let spawn_dir_variation = reader.f32("spawn dir variation")?;
+    let life_span = reader.f32("spawn life span")?;
+    let life_span_variation = reader.f32("spawn life span variation")?;
+    particle_trailing_check(reader, "NiPSysSpawnModifier has trailing bytes")?;
+    Ok(SpawnModifierBlock {
+        head,
+        num_generations,
+        percentage_spawned,
+        min_num_to_spawn,
+        max_num_to_spawn,
+        spawn_speed_variation,
+        spawn_dir_variation,
+        life_span,
+        life_span_variation,
+    })
+}
+
+/// Parse a `BSPSysLODModifier` block (29 bytes): head + the
+/// four distance-fade floats.
+fn parse_lod_modifier(reader: &mut Reader, strings: &[String]) -> Result<LodModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let lod_begin_distance = reader.f32("lod begin distance")?;
+    let lod_end_distance = reader.f32("lod end distance")?;
+    let end_emit_scale = reader.f32("end emit scale")?;
+    let end_size = reader.f32("end size")?;
+    particle_trailing_check(reader, "BSPSysLODModifier has trailing bytes")?;
+    Ok(LodModifierBlock {
+        head,
+        lod_begin_distance,
+        lod_end_distance,
+        end_emit_scale,
+        end_size,
+    })
+}
+
+/// Parse a `BSPSysSimpleColorModifier` block (85 bytes): head
+/// + the six life-fraction percents + the three RGBA stops.
+fn parse_simple_color_modifier(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<SimpleColorModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let fade_in_percent = reader.f32("fade in percent")?;
+    let fade_out_percent = reader.f32("fade out percent")?;
+    let color_1_end_percent = reader.f32("color 1 end percent")?;
+    let color_1_start_percent = reader.f32("color 1 start percent")?;
+    let color_2_end_percent = reader.f32("color 2 end percent")?;
+    let color_2_start_percent = reader.f32("color 2 start percent")?;
+    let colors = [
+        reader.vec4("color stop 1")?,
+        reader.vec4("color stop 2")?,
+        reader.vec4("color stop 3")?,
+    ];
+    particle_trailing_check(reader, "BSPSysSimpleColorModifier has trailing bytes")?;
+    Ok(SimpleColorModifierBlock {
+        head,
+        fade_in_percent,
+        fade_out_percent,
+        color_1_end_percent,
+        color_1_start_percent,
+        color_2_end_percent,
+        color_2_start_percent,
+        colors,
+    })
+}
+
+/// Parse a `NiPSysRotationModifier` block (43 bytes): head +
+/// speed/angle pairs + the two random flags + the axis.
+fn parse_rotation_modifier(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<RotationModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let rotation_speed = reader.f32("rotation speed")?;
+    let rotation_speed_variation = reader.f32("rotation speed variation")?;
+    let rotation_angle = reader.f32("rotation angle")?;
+    let rotation_angle_variation = reader.f32("rotation angle variation")?;
+    let random_rot_speed_sign = reader.bool("random rot speed sign")?;
+    let random_axis = reader.bool("random axis")?;
+    let axis = reader.vec3("rotation axis")?;
+    particle_trailing_check(reader, "NiPSysRotationModifier has trailing bytes")?;
+    Ok(RotationModifierBlock {
+        head,
+        rotation_speed,
+        rotation_speed_variation,
+        rotation_angle,
+        rotation_angle_variation,
+        random_rot_speed_sign,
+        random_axis,
+        axis,
+    })
+}
+
+/// Parse a `BSPSysScaleModifier` block: head + u32 key count
+/// + that many f32 keys.
+fn parse_scale_modifier(reader: &mut Reader, strings: &[String]) -> Result<ScaleModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let num_scales = reader.u32("num scale keys")? as usize;
+    if num_scales > 100_000 {
+        return Err(NifError::InvalidData("scale key count too large"));
+    }
+    let mut scales = Vec::with_capacity(num_scales);
+    for _ in 0..num_scales {
+        scales.push(reader.f32("scale key")?);
+    }
+    particle_trailing_check(reader, "BSPSysScaleModifier has trailing bytes")?;
+    Ok(ScaleModifierBlock { head, scales })
+}
+
+/// Parse a `NiPSysGravityModifier` block (50 bytes): head +
+/// the anchored field (object, axis, decay, strength, force
+/// type, turbulence pair, world-aligned flag).
+fn parse_gravity_modifier(reader: &mut Reader, strings: &[String]) -> Result<GravityModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let gravity_object = reader.i32("gravity object ref")?;
+    let gravity_axis = reader.vec3("gravity axis")?;
+    let decay = reader.f32("gravity decay")?;
+    let strength = reader.f32("gravity strength")?;
+    let force_type = reader.i32("gravity force type")?;
+    let turbulence = reader.f32("gravity turbulence")?;
+    let turbulence_scale = reader.f32("gravity turbulence scale")?;
+    let world_aligned = reader.bool("gravity world aligned")?;
+    particle_trailing_check(reader, "NiPSysGravityModifier has trailing bytes")?;
+    Ok(GravityModifierBlock {
+        head,
+        gravity_object,
+        gravity_axis,
+        decay,
+        strength,
+        force_type,
+        turbulence,
+        turbulence_scale,
+        world_aligned,
+    })
+}
+
+/// Parse a `NiPSysDragModifier` block (41 bytes): head + the
+/// anchored drag (object, axis, percentage, range pair).
+fn parse_drag_modifier(reader: &mut Reader, strings: &[String]) -> Result<DragModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let drag_object = reader.i32("drag object ref")?;
+    let drag_axis = reader.vec3("drag axis")?;
+    let percentage = reader.f32("drag percentage")?;
+    let range = reader.f32("drag range")?;
+    let range_falloff = reader.f32("drag range falloff")?;
+    particle_trailing_check(reader, "NiPSysDragModifier has trailing bytes")?;
+    Ok(DragModifierBlock {
+        head,
+        drag_object,
+        drag_axis,
+        percentage,
+        range,
+        range_falloff,
+    })
+}
+
+/// Parse a `BSPSysSubTexModifier` block (41 bytes): head +
+/// the seven flipbook floats.
+fn parse_subtex_modifier(reader: &mut Reader, strings: &[String]) -> Result<SubTexModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let start_frame = reader.f32("start frame")?;
+    let start_frame_fudge = reader.f32("start frame fudge")?;
+    let end_frame = reader.f32("end frame")?;
+    let loop_start_frame = reader.f32("loop start frame")?;
+    let loop_start_frame_fudge = reader.f32("loop start frame fudge")?;
+    let frame_count = reader.f32("frame count")?;
+    let frame_count_fudge = reader.f32("frame count fudge")?;
+    particle_trailing_check(reader, "BSPSysSubTexModifier has trailing bytes")?;
+    Ok(SubTexModifierBlock {
+        head,
+        start_frame,
+        start_frame_fudge,
+        end_frame,
+        loop_start_frame,
+        loop_start_frame_fudge,
+        frame_count,
+        frame_count_fudge,
+    })
+}
+
+/// Parse a `NiPSysPositionModifier` block (13 bytes): the
+/// head only, exactly consumed.
+fn parse_position_modifier(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<PositionModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    particle_trailing_check(reader, "NiPSysPositionModifier has trailing bytes")?;
+    Ok(PositionModifierBlock { head })
+}
+
+/// Parse a `NiPSysBoundUpdateModifier` block (15 bytes):
+/// head + update skip.
+fn parse_bound_update_modifier(
+    reader: &mut Reader,
+    strings: &[String],
+) -> Result<BoundUpdateModifierBlock> {
+    let head = parse_particle_modifier_head(reader, strings)?;
+    let update_skip = reader.u16("update skip")?;
+    particle_trailing_check(reader, "NiPSysBoundUpdateModifier has trailing bytes")?;
+    Ok(BoundUpdateModifierBlock { head, update_skip })
 }
 
 /// Parse a `NiSkinInstance` / `BSDismemberSkinInstance` (Skyrim SE
