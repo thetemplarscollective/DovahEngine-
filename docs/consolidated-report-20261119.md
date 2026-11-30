@@ -15033,3 +15033,71 @@ after the disk finding; facetint verifier (carried);
 GPU-skinning merge debt. Dylan's outstanding items
 unchanged: v0.4.35 trials (zero run), K captures,
 xWMA decision, menu-default overrules.
+
+## §201 — Dylan's decisions on Report #14: FFmpeg route authorized; menu compile takes the priority slot; facetint verifier = Church; GPU duplication conditionally accepted (2026-11-30)
+
+Verbatim at
+~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dylan-decisions-report14-20261130.md.
+The decisions, by question:
+
+- AUDIO (GPT Q1 answered by Dylan): minimal
+  LGPL-configured FFmpeg decoder is the PREFERRED
+  route, subject to successful tests on real Skyrim
+  xWMA and FUZ samples. Offline conversion of all
+  original audio is NOT required. Original compressed
+  assets, FUZ lip data, and runtime loading from
+  Dylan's legally owned files are preserved.
+  Prototype DESKTOP decoding first, then Android
+  ARM64 playback with bounded caching and correct
+  licensing. Ultron continues WAV UI sounds
+  immediately; music and voices follow as separately
+  verified slices. Full-system scope restated:
+  soundtrack transitions, ambience, NPC voices, lip
+  sync, positional audio, footsteps, interactions,
+  menu sounds.
+- FIRE (GPT Q2 answered): Ultron finishes the gain-4
+  diagnostic comparison. Authentic HDR emissive
+  presentation may be PROTOTYPED separately;
+  production colour correction is NOT approved
+  without original Skyrim reference comparison. No
+  arbitrary palette flips or replacement flame
+  colours.
+- BUILD ENVIRONMENT (GPT Q3 answered): the original
+  main-menu compile takes the NEXT AVAILABLE
+  PRIORITY BUILD SLOT — no interruption of an active
+  build, but no routine agent compilation takes the
+  reserved slot. Selective cache cleanup,
+  memory-aware scheduling, and safe preservation of
+  build/screenshot artifacts are standing practice.
+  Dylan's expectation: Report #15 demonstrates the
+  original StartMenu running or identifies the exact
+  remaining compile/runtime failure.
+- FACETINT (GPT Q4 answered): Cortana finishes the
+  dedicated cache entry type. CHURCH independently
+  verifies: persistence across sessions, valid
+  payloads, cache hits, failure behaviour, and
+  unchanged C1 terrain caching. JARVIS performs the
+  final integration review.
+- GPU SKINNING (GPT Q5 answered): EDI completes the
+  corrected GPU/CPU render comparison; compiles and
+  tests the isolated production branch. Temporary
+  claiming-loop duplication is ACCEPTABLE behind a
+  DISABLED experimental path IF differential tests
+  prove equivalent input selection. No merge of
+  uncompiled or unverified animation code.
+  Architectural duplication must be removed before
+  broad NPC generalization.
+- INTERFACES restated (§194 stands in full): all
+  original menus mandatory — main menu, inventory,
+  magic, spells, skills, perks, map, pause, journal,
+  tween navigation, containers, barter, favorites,
+  and associated interfaces. Original sounds must
+  work through their SWF calls, not remain logged
+  no-ops.
+- PROTECTED BUILDS restated: v0.4.35-diag and the
+  frozen v0.4.36 manifest untouched; independently
+  scoped work continues on all thirteen Riverwood
+  systems; phone verification mandatory for final
+  acceptance. Target unchanged: complete original
+  Skyrim behaviour on the S25 Ultra, not desktop
+  prototypes.
