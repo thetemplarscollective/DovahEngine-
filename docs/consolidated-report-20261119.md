@@ -15234,3 +15234,35 @@ worktree; prototype record ~/workspace/audio-prototype/):
   RELAUNCHED into the clear field (same command:
   dovah-menu-wt, cargo test -p dovah-app --lib
   ruffle_startmenu, shared target, -j 1).
+
+## §204 — Church's verification session lost to a runtime error; apparatus + draft recovered intact; resumed (2026-11-30)
+
+Church's facetint-verification session errored at
+09:29 EST on a runtime database failure
+("database write admission timeout") — infrastructure,
+not the work. Recovery from disk (Jarvis): his
+worktree ~/workspace/church-facetint-wt holds the
+COMPLETE verification document drafted (mandate,
+code-level contract read at both states `1adfae7` /
+`1ffa2f6`, apparatus design, limits — with PENDING
+RUNS placeholders for Phase A/B results, the
+five-item verdicts, and the Cortana-claims
+checklist) and the full probe apparatus
+(church_facetint_cache_probe.rs + church_probe/
+shared scenarios + driver script; cross-process by
+design — every probe invocation is a separate OS
+process, so persistence is tested truly). The doc
+also establishes diskcache.rs/facetint.rs are
+byte-identical from `1ffa2f6` through main
+(`b7697f5`), so the Phase B verdict will apply to
+main as it stands. Church re-dispatched with the
+recovered state: build at both states, run the
+battery, fill the verdicts, commit the doc.
+Separately: the relaunched menu compile timed out
+a second time on the lock — EDI's prototype build
+won the 08:57 mkdir race by seconds and held the
+lock ~30 min in its link phase (legitimate active
+build, not interrupted, per Dylan's rule). EDI
+notified: no further long builds until the menu
+compile takes its reserved slot; the compile is
+relaunched and queued behind her build's finish.
