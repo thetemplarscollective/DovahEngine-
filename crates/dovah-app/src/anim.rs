@@ -1431,4 +1431,514 @@ mod tests {
         }
         assert_eq!(shape_count, 15, "Orgnar's skinned shape set is the §149 15");
     }
+
+    // ---- §180 normals audit (EDI; Dylan's Report #10 decision 1) ----
+    // Test-only code: the runtime path above is untouched. The
+    // audit asks, per shape class, where the CPU reference's
+    // normals come from and what its transform does to them.
+
+    /// Every block of a parsed NIF, in file order (block indices
+    /// are dense from 0; `block()` returns `None` past the end).
+    fn all_blocks(nif: &NifFile) -> Vec<&dovah_nif::Block> {
+        (0..).map_while(|i| nif.block(i)).collect()
+    }
+
+    /// The attribute bits of a `BSVertexDesc` (bits 44+), in the
+    /// parser's own terms (see `parse_bs_vertex` in dovah-nif):
+    /// 0x01 position, 0x02 UV, 0x08 normal, 0x10 bitangent-X
+    /// (a tangent channel requires 0x18 together), 0x20 vertex
+    /// colour, 0x40 inline bone weights, 0x100 eye data.
+    fn desc_arg(vertex_desc: u64) -> u16 {
+        (vertex_desc >> 44) as u16
+    }
+
+    fn angle_deg3(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let la = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let lb = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
+        if la < 1e-12 || lb < 1e-12 {
+            return 0.0;
+        }
+        let d = ((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (la * lb)).clamp(-1.0, 1.0);
+        d.acos().to_degrees()
+    }
+
+    fn normalize3(v: [f32; 3]) -> [f32; 3] {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        if l > 1e-12 {
+            [v[0] / l, v[1] / l, v[2] / l]
+        } else {
+            [0.0, 0.0, 0.0]
+        }
+    }
+
+    /// Area-weighted smooth normals from positions + indices —
+    /// the standard geometry-derived normal (the algorithm
+    /// family of Bevy's `compute_smooth_normals`, without its
+    /// EPS gate / repair pass). Used to give no-stored-normal
+    /// shapes the bind normals a geometry-based pipeline
+    /// synthesizes, so the audit can measure what holding those
+    /// normals static across a pose costs.
+    fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+        let mut acc = vec![[0.0f32; 3]; positions.len()];
+        for tri in indices.chunks_exact(3) {
+            let (ia, ib, ic) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            if ia >= positions.len() || ib >= positions.len() || ic >= positions.len() {
+                continue;
+            }
+            let (a, b, c) = (positions[ia], positions[ib], positions[ic]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            for i in [ia, ib, ic] {
+                acc[i][0] += n[0];
+                acc[i][1] += n[1];
+                acc[i][2] += n[2];
+            }
+        }
+        acc.iter().map(|n| normalize3(*n)).collect()
+    }
+
+    /// The matrix-blend direction transform (the GPU-skinning
+    /// method stock Bevy implements): blend the bones' FULL
+    /// linear parts (rotation x uniform scale), transform,
+    /// normalize. The audit compares it against the CPU
+    /// reference's scale-factored vector blend on identical
+    /// inputs.
+    fn matrix_blend_dir(mats: &[NifTransform], weights: &[(u16, f32)], d: [f32; 3]) -> [f32; 3] {
+        let mut l = [[0.0f32; 3]; 3];
+        let mut sum = 0.0f32;
+        for &(b, w) in weights {
+            let Some(m) = mats.get(b as usize) else {
+                continue;
+            };
+            for i in 0..3 {
+                for j in 0..3 {
+                    l[i][j] += w * m.scale * m.rotation[i][j];
+                }
+            }
+            sum += w;
+        }
+        if sum <= 0.0 {
+            return d;
+        }
+        normalize3([
+            l[0][0] * d[0] + l[0][1] * d[1] + l[0][2] * d[2],
+            l[1][0] * d[0] + l[1][1] * d[1] + l[1][2] * d[2],
+            l[2][0] * d[0] + l[2][1] * d[1] + l[2][2] * d[2],
+        ])
+    }
+
+    /// §180 Task 1a — provenance: for every shape carrying a
+    /// skin instance in every one of Orgnar's part files, read
+    /// the class and the vertex-desc attribute bits from the
+    /// BLOCK HEADERS (independent of the vertex walk) and
+    /// cross-check them against what the retained skin actually
+    /// carries. The header-vs-retained agreement is asserted —
+    /// a parser stream error would break it. For claimed
+    /// no-stored-normal shapes, the test also proves where the
+    /// rendered normals come from: the bake carries none, and
+    /// the convert pipeline synthesizes them.
+    #[test]
+    fn orgnar_normal_provenance_audit() {
+        let (models, _data, parts) = load_orgnar();
+        let mut assets = AssetProvider::new(&test_data());
+        let baked: HashMap<(String, String), &dovah_nif::Mesh> = parts
+            .iter()
+            .flat_map(|p| {
+                p.meshes
+                    .iter()
+                    .map(move |m| ((p.path.clone(), m.name.clone()), m))
+            })
+            .collect();
+        let claimed: std::collections::HashSet<(String, String)> = parts
+            .iter()
+            .flat_map(|p| {
+                p.meshes
+                    .iter()
+                    .filter(|m| m.skinned)
+                    .map(move |m| (p.path.clone(), m.name.clone()))
+            })
+            .collect();
+        assert_eq!(claimed.len(), 15, "the §149 claimed set");
+        let mut rows = 0usize;
+        let mut claimed_rows = 0usize;
+        for part_path in &models.parts {
+            let bytes = assets
+                .read_file(&format!("meshes\\{part_path}"))
+                .expect("part readable");
+            let nif = NifFile::from_bytes(&bytes).expect("part parses");
+            let retained_vec = nif.retained_skin();
+            let retained: HashMap<&str, &RetainedSkin> = retained_vec
+                .iter()
+                .map(|(n, s)| (n.as_str(), s))
+                .collect();
+            for block in all_blocks(&nif) {
+                let (class, shape) = match block {
+                    dovah_nif::Block::BsTriShape(s) => ("BSTriShape", s.as_ref()),
+                    dovah_nif::Block::BsDynamicTriShape(d) => ("BSDynamicTriShape", &d.shape),
+                    _ => continue,
+                };
+                if shape.skin < 0 {
+                    continue;
+                }
+                let name = shape.av.net.name.as_str();
+                let Some(dovah_nif::Block::SkinInstance(inst)) = nif.block(shape.skin) else {
+                    panic!("{part_path} {name}: skin instance unresolved");
+                };
+                let Some(dovah_nif::Block::SkinPartition(part)) = nif.block(inst.partition)
+                else {
+                    panic!("{part_path} {name}: skin partition unresolved");
+                };
+                let skin = retained
+                    .get(name)
+                    .unwrap_or_else(|| panic!("{part_path} {name}: no retained skin"));
+                let part_arg = desc_arg(part.vertex_desc);
+                let shape_arg = desc_arg(shape.vertex_desc);
+                let has_normal = part_arg & 0x8 != 0;
+                let has_tangent = part_arg & 0x18 == 0x18;
+                assert_eq!(
+                    has_normal,
+                    !skin.raw_normals.is_empty(),
+                    "{part_path} {name}: partition header normal bit vs retained normals"
+                );
+                assert!(
+                    skin.raw_normals.is_empty()
+                        || skin.raw_normals.len() == part.vertices.len(),
+                    "{part_path} {name}: retained normals are all-or-none"
+                );
+                assert_eq!(
+                    has_tangent,
+                    !skin.raw_tangents.is_empty(),
+                    "{part_path} {name}: partition header tangent bits vs retained tangents"
+                );
+                let is_claimed = claimed.contains(&(part_path.clone(), name.to_string()));
+                if is_claimed {
+                    claimed_rows += 1;
+                    if !has_normal {
+                        let mesh = baked[&(part_path.clone(), name.to_string())];
+                        assert!(
+                            mesh.normals.is_empty(),
+                            "{part_path} {name}: the bake agrees — nothing stored"
+                        );
+                        let conv = convert::nif_mesh_to_bevy(mesh)
+                            .expect("the static conversion succeeds");
+                        assert!(
+                            conv.attribute(Mesh::ATTRIBUTE_NORMAL).is_some(),
+                            "{part_path} {name}: convert synthesizes the rendered normals"
+                        );
+                    }
+                }
+                rows += 1;
+                println!(
+                    "AUDIT {part_path} :: {name} [{class}] claimed={is_claimed} \
+                     shape_desc=0x{shape_arg:03x} part_desc=0x{part_arg:03x} \
+                     normal_bit={has_normal} tangent_bits={has_tangent} \
+                     verts={} raw_normals={} raw_tangents={}",
+                    part.vertices.len(),
+                    skin.raw_normals.len(),
+                    skin.raw_tangents.len()
+                );
+            }
+        }
+        println!("AUDIT total skinned shape blocks: {rows}, claimed rows: {claimed_rows}");
+        assert_eq!(claimed_rows, 15, "every claimed shape was classified");
+    }
+
+    /// §180 Task 1b/2 — method measurements on Orgnar's claimed
+    /// shapes, at t=0 and mid-clip:
+    /// (i) per-bone composed scale + rotation-orthogonality of
+    /// the palette matrices (the channel through which the two
+    /// normal methods can differ at all);
+    /// (ii) for stored-normal shapes, the angular divergence
+    /// between the CPU reference's scale-factored vector blend
+    /// and the matrix blend, on normals AND tangents;
+    /// (iii) for no-stored-normal shapes, the cost of the CPU
+    /// reference's static hold: synthesized bind smooth normals
+    /// rotated by the documented formula vs held at bind.
+    /// Figures are printed for the handoff; assertions are
+    /// sanity bounds only.
+    #[test]
+    fn orgnar_normal_method_measurements() {
+        let (_models, data, parts) = load_orgnar();
+        let t_mid = data.clip.duration / 2.0;
+        for (label, t) in [("t=0", 0.0f32), ("mid", t_mid)] {
+            let pose = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
+            assert!(pose.dynamic_tracks_evaluated, "idle evaluates at {t}");
+            let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
+            for part in &parts {
+                for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                    let skin = &part.retained[mesh.name.as_str()];
+                    let alignment = &part.alignments[mesh.name.as_str()];
+                    let mats =
+                        pose_bone_matrices(skin, &worlds, &data.bone_index, Some(alignment))
+                            .expect("palette resolves");
+                    let (mut smin, mut smax, mut omax) = (f32::MAX, 0.0f32, 0.0f32);
+                    for m in &mats {
+                        smin = smin.min(m.scale);
+                        smax = smax.max(m.scale);
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                if i != j {
+                                    let d: f32 = (0..3)
+                                        .map(|k| m.rotation[k][i] * m.rotation[k][j])
+                                        .sum();
+                                    omax = omax.max(d.abs());
+                                }
+                            }
+                        }
+                    }
+                    assert!(smin > 0.0 && smax.is_finite(), "bone scales sane");
+                    if !skin.raw_normals.is_empty() {
+                        let (_, vec_n, vec_t, _) = skin.apply_pose(&mats);
+                        let (mut max_n, mut sum_n) = (0.0f32, 0.0f64);
+                        for (vi, raw) in skin.raw_normals.iter().enumerate() {
+                            let mb = matrix_blend_dir(&mats, &skin.vertex_weights[vi], *raw);
+                            let a = angle_deg3(vec_n[vi], mb);
+                            max_n = max_n.max(a);
+                            sum_n += a as f64;
+                        }
+                        let (mut max_t, mut sum_t) = (0.0f32, 0.0f64);
+                        for (vi, raw) in skin.raw_tangents.iter().enumerate() {
+                            let mb = matrix_blend_dir(&mats, &skin.vertex_weights[vi], *raw);
+                            let a = angle_deg3(vec_t[vi], mb);
+                            max_t = max_t.max(a);
+                            sum_t += a as f64;
+                        }
+                        let nn = skin.raw_normals.len().max(1) as f64;
+                        let nt = skin.raw_tangents.len().max(1) as f64;
+                        println!(
+                            "METHOD {label} {} {}: bone scale [{smin:.5},{smax:.5}] \
+                             ortho defect {omax:.2e} | vector-vs-matrix normals \
+                             max {:.4} deg mean {:.4} | tangents max {:.4} deg mean {:.4}",
+                            part.path,
+                            mesh.name,
+                            max_n,
+                            sum_n / nn,
+                            max_t,
+                            sum_t / nt
+                        );
+                        assert!(max_n < 90.0 && max_t < 90.0, "method divergence sane");
+                    } else {
+                        let smooth = smooth_normals(&mesh.vertices, &mesh.indices);
+                        let mut synth = skin.clone();
+                        synth.raw_normals = smooth.clone();
+                        let (posed, rotated, _, _) = synth.apply_pose(&mats);
+                        let (mut max_a, mut sum_a) = (0.0f32, 0.0f64);
+                        for (a, b) in smooth.iter().zip(rotated.iter()) {
+                            let ang = angle_deg3(*a, *b);
+                            max_a = max_a.max(ang);
+                            sum_a += ang as f64;
+                        }
+                        let max_disp = posed
+                            .iter()
+                            .zip(mesh.vertices.iter())
+                            .fold(0.0f32, |m, (a, b)| m.max(dist(*a, *b)));
+                        println!(
+                            "HOLD {label} {} {}: bone scale [{smin:.5},{smax:.5}] \
+                             ortho defect {omax:.2e} | static-hold normal error \
+                             max {:.4} deg mean {:.4} | max vertex displacement \
+                             vs bind {max_disp:.3} u",
+                            part.path,
+                            mesh.name,
+                            max_a,
+                            sum_a / smooth.len().max(1) as f64
+                        );
+                        assert!(max_a.is_finite() && max_a < 180.0, "hold error sane");
+                    }
+                }
+            }
+        }
+    }
+
+    /// §180 Task 1c — corpus characterization (IGNORED: a full
+    /// BSA sweep; run explicitly with --ignored --nocapture).
+    /// Every skinned BsTriShape/BSDynamicTriShape under
+    /// meshes\actors\ in the two base-game Meshes BSAs,
+    /// classified by block class x render route (inline vs
+    /// partition) x normal-channel presence, with vertex totals.
+    #[test]
+    #[ignore = "corpus sweep over both Meshes BSAs; run explicitly"]
+    fn actor_corpus_normal_class_sweep() {
+        let dir = test_data();
+        // (class, route, has_normal) -> (shapes, vertices)
+        let mut totals: HashMap<(String, String, bool), (usize, usize)> = HashMap::new();
+        let (mut files, mut parsed, mut failed, mut unresolved) = (0usize, 0usize, 0usize, 0usize);
+        let (mut dyn_no_normal, mut nondyn_no_normal) = (0usize, 0usize);
+        for bsa_name in ["Skyrim_-_Meshes0.bsa", "Skyrim_-_Meshes1.bsa"] {
+            let mut bsa = dovah_bsa::BsaArchive::open(dir.join(bsa_name)).expect("bsa opens");
+            let paths: Vec<String> = bsa.list().iter().map(|s| s.to_string()).collect();
+            for path in paths {
+                let norm = path.replace('/', "\\").to_lowercase();
+                if !norm.starts_with("meshes\\actors\\") || !norm.ends_with(".nif") {
+                    continue;
+                }
+                files += 1;
+                let Ok(bytes) = bsa.extract(&path) else {
+                    failed += 1;
+                    continue;
+                };
+                let Ok(nif) = NifFile::from_bytes(&bytes) else {
+                    failed += 1;
+                    continue;
+                };
+                parsed += 1;
+                for block in all_blocks(&nif) {
+                    let (class, shape) = match block {
+                        dovah_nif::Block::BsTriShape(s) => ("BSTriShape", s.as_ref()),
+                        dovah_nif::Block::BsDynamicTriShape(d) => {
+                            ("BSDynamicTriShape", &d.shape)
+                        }
+                        _ => continue,
+                    };
+                    if shape.skin < 0 {
+                        continue;
+                    }
+                    let (Some(dovah_nif::Block::SkinInstance(inst)),) =
+                        (nif.block(shape.skin),)
+                    else {
+                        unresolved += 1;
+                        continue;
+                    };
+                    let Some(dovah_nif::Block::SkinPartition(part)) =
+                        nif.block(inst.partition)
+                    else {
+                        unresolved += 1;
+                        continue;
+                    };
+                    if !shape.vertices.is_empty() {
+                        // Inline route: the renderer uses the
+                        // shape's own vertices; the partition is
+                        // ignored (and the shape is not skinned
+                        // by the retained path at all).
+                        let has = desc_arg(shape.vertex_desc) & 0x8 != 0;
+                        let e = totals
+                            .entry((class.to_string(), "inline".to_string(), has))
+                            .or_default();
+                        e.0 += 1;
+                        e.1 += shape.vertices.len();
+                    } else {
+                        let has = desc_arg(part.vertex_desc) & 0x8 != 0;
+                        let e = totals
+                            .entry((class.to_string(), "partition".to_string(), has))
+                            .or_default();
+                        e.0 += 1;
+                        e.1 += part.vertices.len();
+                        if !has {
+                            if class == "BSDynamicTriShape" {
+                                dyn_no_normal += 1;
+                            } else {
+                                nondyn_no_normal += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "SWEEP files={files} parsed={parsed} failed={failed} unresolved_skins={unresolved}"
+        );
+        let mut keys: Vec<_> = totals.keys().collect();
+        keys.sort();
+        for k in keys {
+            let (shapes, verts) = totals[k];
+            println!(
+                "SWEEP class={} route={} normal={} shapes={shapes} vertices={verts}",
+                k.0, k.1, k.2
+            );
+        }
+        println!(
+            "SWEEP partition-route no-normal shapes: dynamic={dyn_no_normal} \
+             non-dynamic={nondyn_no_normal}"
+        );
+    }
+
+    /// §180 Task 3 — population cost curve for the LANDED CPU
+    /// path (IGNORED: a benchmark; run explicitly with
+    /// --ignored --nocapture). N synthetic actors, each a clone
+    /// of Orgnar's claimed 15-shape work set with its own block
+    /// cache and a phase offset, driven exactly as
+    /// `animate_orgnar` drives the real one (cached sampler ->
+    /// compose -> per-shape matrices -> folded attributes).
+    /// Scope matches the §176 landing bench (sample + compose +
+    /// matrices + attributes; the writeback attribute copies
+    /// are excluded, as there). Desktop DEBUG=0 test profile on
+    /// a shared box — comparable to the §149/§160/§176 figures,
+    /// not a phone number.
+    #[test]
+    #[ignore = "population benchmark; run explicitly"]
+    fn population_cost_curve() {
+        let (_models, data, parts) = load_orgnar();
+        struct BenchShape {
+            skin: RetainedSkin,
+            alignment: Vec<NifTransform>,
+            fold: NifTransform,
+            flip: f32,
+        }
+        let mut work: Vec<BenchShape> = Vec::new();
+        for part in &parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                work.push(BenchShape {
+                    skin: part.retained[mesh.name.as_str()].clone(),
+                    alignment: part.alignments[mesh.name.as_str()].clone(),
+                    fold: shape_fold(&mesh.transform),
+                    flip: convert::normal_flip_for(mesh),
+                });
+            }
+        }
+        assert_eq!(work.len(), 15, "the claimed work set");
+        for n in [1usize, 2, 4, 8] {
+            let mut caches: Vec<BlockCache> = (0..n).map(|_| BlockCache::new()).collect();
+            let run_frame = |caches: &mut Vec<BlockCache>, frame: usize| -> f32 {
+                let t = frame as f32 * (1.0 / 30.0);
+                let mut acc = 0.0f32;
+                for (a, cache) in caches.iter_mut().enumerate() {
+                    let t_pose = (t + a as f32 * 0.731).rem_euclid(data.clip.duration);
+                    let pose = sample_bones_cached(
+                        &data.clip,
+                        &data.binding,
+                        &data.skeleton,
+                        t_pose,
+                        cache,
+                    );
+                    if !pose.dynamic_tracks_evaluated {
+                        continue;
+                    }
+                    let worlds = compose_bone_worlds(&data.skeleton, &pose.transforms);
+                    for s in &work {
+                        let mats = pose_bone_matrices(
+                            &s.skin,
+                            &worlds,
+                            &data.bone_index,
+                            Some(&s.alignment),
+                        )
+                        .expect("palette resolves");
+                        let (p, _, _) = pose_attributes_folded(&s.skin, &mats, &s.fold, s.flip);
+                        acc += p.first().map(|v| v[0]).unwrap_or(0.0);
+                    }
+                }
+                acc
+            };
+            for f in 0..10 {
+                std::hint::black_box(run_frame(&mut caches, f));
+            }
+            let frames = 150;
+            let mut times: Vec<f64> = Vec::with_capacity(frames);
+            for f in 0..frames {
+                let t0 = Instant::now();
+                std::hint::black_box(run_frame(&mut caches, f + 10));
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let median = times[times.len() / 2];
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            println!(
+                "POPULATION N={n}: median {median:.3} ms/frame, mean {mean:.3} ms/frame \
+                 ({frames} frames, landed CPU path, synthetic Orgnar clones)"
+            );
+        }
+    }
 }
