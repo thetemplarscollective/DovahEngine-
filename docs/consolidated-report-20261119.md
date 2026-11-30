@@ -15101,3 +15101,93 @@ The decisions, by question:
   acceptance. Target unchanged: complete original
   Skyrim behaviour on the S25 Ultra, not desktop
   prototypes.
+
+## §202 — Audio slice 1 code-complete + ESM-verified; xWMA desktop prototype VERIFIED on real samples; slot discipline observed (2026-11-30)
+
+Ultron's §201 execution report (handoff:
+docs/riverwood-audio-ultron-handoff-draft.md in his
+worktree; prototype record ~/workspace/audio-prototype/):
+
+- SLOT DISCIPLINE: his queued app-verification chain
+  held the team lock under a stale rule; on the §201
+  reservation he killed the chain himself, the lock
+  released cleanly, and the main-menu compile queued
+  in its place. EDI's active build was not
+  interrupted. He holds no lock and has no build
+  queued.
+- AUDIO SLICE 1 — CODE COMPLETE, HALF-VERIFIED.
+  Branch `audio-slice1` (worktree dovah-ultron-wt),
+  5 commits over `c084c61`: `a89c942` dovah-esm
+  `sound` module (SOUN FNAM/SDSC; SNDR ANAM/GNAM/
+  ONAM; SNCT PNAM/VNAM; `SoundIndex::resolve` walking
+  EDID → SOUN/SNDR → ANAM → FNAM, category via the
+  GNAM/SDSC chain); `569a6dc` dovah-app `ui_sound` —
+  `play_ui_sound`, the ONE shared entry point
+  (resolves, expands folder FNAMs via new
+  `AssetProvider::list_paths_with_prefix`, logs
+  name → record → file at play time, plays the
+  original WAV via rodio 0.22 at the SNCT VNAM gain;
+  device-less machines degrade to resolve-and-log);
+  `81b4902` bridge wiring — HUD drains its provider
+  log into a `HudSoundCalls` mailbox (previously
+  accumulated unread); dialogue gained
+  `DialogueCall::PlaySound(String)` with the
+  no-call conversion pin changed deliberately and
+  commented. Start-menu hook documented (one call
+  from its existing PlaySound arm); ruffle_startmenu.rs
+  untouched; diskcache/facetint/particles/scene
+  untouched. VERIFIED: dovah-esm suite 75/75 (3 new
+  sound tests) in a scratch target. NOT YET RUN
+  (staged behind the menu compile, exact commands
+  in his handoff appendix): the app-side real-data
+  test (all 15 audit names through the consumer
+  against real Skyrim.esm + Sounds.bsa, each
+  asserting a non-silent decodable WAV + the
+  resolution table), dialogue/assets filters, the
+  bin build, the desktop run. Deviations stated:
+  variant pick is round-robin per name (the game
+  picks randomly; documented); gain = leaf SNCT
+  VNAM only (full category engine is slice 4).
+  Ladder: slice 1 = IMPLEMENTED + ESM-VERIFIED;
+  app-level verification pending the reserved slot.
+- xWMA DESKTOP PROTOTYPE — VERIFIED (§201 step 2;
+  system FFmpeg CLI, no build slot consumed).
+  Samples are Church's extractions from Dylan's
+  archives: FUZ voice sample split byte-exactly per
+  the audit (FUZE v1, lip_size 7,944, LIP retained,
+  XWM at exactly 12+lip_size, fmt tag 0x0161, mono
+  44,100 Hz); music XWM (tag 0x0161, stereo
+  44,100 Hz). FFmpeg 8.1.2 decoded both to PCM WAV;
+  measurements confirm the containers: music
+  184.97 s stereo, peak 0.579; voice 5.11 s mono,
+  peak 0.769 (ffprobe routes tag 0x0161 to its
+  wmav2 decoder). The music track's ~30× expansion
+  (1.1 MB → 32.6 MB PCM) is recorded as the concrete
+  case for runtime decoding with bounded caching
+  over offline conversion. This verifies the SHARED
+  DECODER ROUTE only; music and voice remain
+  separate slices.
+- LICENSING: the system FFmpeg is Ubuntu's
+  --enable-gpl full build — verification-only,
+  nothing from it ships. Production route documented:
+  a separate minimal LGPL build (--disable-gpl
+  --disable-nonfree --disable-everything + only the
+  RIFF/XWMA demux path, the exercised decoders,
+  PCM/resample) with LGPL-2.1+ obligations spelled
+  out (dynamic linking or relinkability, license
+  text + notice, corresponding source, no GPL
+  components, no trademark use). Android ARM64
+  follows the same posture after desktop
+  verification, per §201's sequence.
+- FIRE: the gain-4 pair still needs a built binary;
+  queued behind the menu compile with his app
+  verification (his audio changes don't touch
+  particles/scene, so pair acceptance is
+  unaffected). §201's fire ruling noted in his
+  handoff (HDR prototype allowed separately;
+  production correction NOT approved; no flips, no
+  replacement colours).
+- NEXT: when the menu compile lands, Jarvis
+  dispatches Ultron's staged queue in his order:
+  app tests → bin build → desktop run evidence →
+  fire pair.
