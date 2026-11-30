@@ -15972,3 +15972,82 @@ vertices. The branch stays isolated behind
 DOVAH_GPU_SKINNING=1; NO merge. The §208–§214
 round is complete; next workstream is the main
 menu's milestone 2 (B2 + save-list feed).
+
+## §215 — Menu milestone 2, B2 research COMPLETE: the engine loads the PATCH startmenu + PATCH table (593 pairs); 53 SWF tokens covered; rewrite design specified (2026-11-30)
+
+Probes at ~/workspace/menu-m2-probe/ (extractions
+from Dylan's archives; the game data itself is
+unmodified, as always).
+
+WHICH FILES THE ENGINE ACTUALLY LOADS.
+`read_file_latest` resolves to the PATCH BSA for
+both menu files: Patch `interface/startmenu.swf`
+stored = 103,150 B — exactly §208's prepared size
+(Interface's copy is 66,663 B stored; decompressed
+bodies 225,553 vs 159,451 — the Patch menu is the
+revised SE/Anniversary-era menu, Creation Club and
+all). Patch `interface/translate_english.txt` is
+likewise the live table. Any B2 work must operate
+on the Patch bytes through the same read path.
+
+THE TABLE (measured). UTF-16LE with BOM,
+tab-separated `$KEY<TAB>value`, **593 pairs** in
+the Patch file (the audit's "592" was a count from
+the Interface-era file, which has 388 — the
+discrepancy is resolved in favour of the measured
+Patch figure). Keys are case-sensitive and may
+contain spaces and whole sentences ('$Load this
+game?'). The menu's tokens resolve sensibly:
+$CONTINUE → "CONTINUE", $NEW → "NEW", $LOAD →
+"LOAD", $QUIT → "QUIT", $CREDITS → "CREDITS",
+$ChangeUser → "Change Profile" (NOT "Change
+User" — the table is authoritative), $DOWNLOADABLE
+CONTENT → "ADD-ONS", $MOD MANAGER → "MODS",
+$Press [START] → "PRESS ANY BUTTON",
+$Delete this save? → itself, $[NEW SAVE] →
+"[NEW SAVE]".
+
+COVERAGE CENSUS (Patch SWF). 81 $-candidates in
+the decompressed body; **53 are covered** by the
+table under the rule "longest table key matching
+at the $ position, followed by a non-key boundary"
+— including tokens embedded as prefixes inside
+HTML strings ('$Load this game?</font></p>').
+The uncovered are binary noise ($31, $?x) and
+runtime-concatenated prefixes ($CreateAcct_) —
+correctly left alone. Font-name strings
+($EverywhereFont, $EverywhereBoldFont,
+$EverywhereMediumFont) are NOT table keys and the
+exact-key rule leaves them untouched — they are
+resolved by the fontlib mechanism, not the
+translator.
+
+DESIGN (implements Church's B2 recommendation:
+load-time SWF string-table rewrite in the host;
+disk files unmodified). In the menu worktree's
+asset prep: (1) read translate_english.txt via
+the same latest-wins path, parse the 593 pairs;
+(2) decompress the SWF, walk the tag stream —
+in DoAction/DoInitAction tags rewrite
+ActionConstantPool (0x88) strings, in
+DefineEditText (37) rewrite the initial-text
+string, every other tag copied byte-exact (tag
+lengths recomputed); replacement = the boundary
+rule above, applied at each '$' in a string;
+(3) hand Ruffle the rewritten bytes as FWS
+(uncompressed, corrected length). Pool indices
+and counts never change — only string contents.
+Verification: a real-data test rewrites the real
+Patch SWF and asserts every covered token is gone
+from pool/EditText strings while the stream still
+parses; the desktop demo is the end-to-end proof
+(item list visible; "Change Profile" in the
+bottom bar). The emblem's absence (§208) is NOT
+explained by B2 and stays open — if the list
+appears without it, that is the next isolation.
+
+THEN, milestone 2's second half (already scoped):
+PopulateCharacterList feed from the real save
+list, LoadGame mapping, DELETE +
+OnDeleteSaveUISanityCheck answers. Implementation
+begins next session in ~/workspace/dovah-menu-wt.
