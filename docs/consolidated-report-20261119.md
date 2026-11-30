@@ -14379,3 +14379,75 @@ his handoff (first run OOM-killed under suite
 contention; script + evidence dir recorded) — the
 wiring's visual demonstration is still owed, and the
 night-illuminance PROVISIONAL label stands.
+
+## §189 — G5 INDEPENDENTLY VERIFIED-WITH-NOTES (Church, 2026-11-30)
+
+Church's G5 verification (deliverable 7084f81,
+docs/riverwood-g5-verification-church.md; probes kept at
+~/workspace/church-g5-probe/). VERDICT: VERIFIED-WITH-
+NOTES. Scope VERIFIED: 2af7d48/0934584/0e1eb0a touch
+only facetint.rs (new), npc.rs, texdecode.rs, lib.rs,
+cell.rs, scene.rs (incl. the NifCacheKey fifth element)
++ fixture literals + the handoff doc; the G5 commits are
+not ancestors of the frozen 32ffd91 tree.
+GENERATION MODEL VERIFIED by his own ESM/BSA/DDS probe:
+the donor chain followed raw (Imperial01 → TPLT → LVLN
+0x000e7b2c, 9 entries incl. donor 0x000aa913); TINV is a
+u32 percent (an f32 reading gives denormals); NordRace
+67/1,065 and BretonRace 71/1,161 reproduced; TIAS
+provenance 15/15. QNAM spot-check passes BOTH ways:
+donor QNAM×255 = [183.0, 156.0, 145.0] byte-exact ==
+the skin-layer TINC, and facetint.rs never consumes
+QNAM (skin colour reaches body parts only via scene.rs;
+the bake is the head base only) — the §179/§183
+facetint/QNAM distinction is proven in the shipped code.
+Probe-vs-engine composite: MAE [0.0, 0.0, 0.0], p95 0,
+max 1 LSB — the compositor is byte-exact against an
+independent implementation. Orgnar vs his shipped
+facetint: MAE [1.13, 1.91, 3.77], p95 4 — inside the
+≤4/≤8 band. TESTS VERIFIED: the e2e test ran green in
+his worktree with printed stats identical to the
+close-out's; facetint filter 4/4, g5_ filter 5/5; full
+--lib at 0e1eb0a = 599/0/3 (his first attempt was
+OOM-SIGKILLed under co-tenant load, no failure reported;
+the re-run completed clean, consistent with 593/0/3 and
+Jarvis's 606/0/3 at the later HEAD).
+CACHE — VERIFIED-WITH-NOTES, ONE DEFECT: keying is
+complete (model version + donor + per-layer mask
+path/colour/percent) and reads are validated against the
+combined hash of the actual mask bytes; the session
+registry is bounded by the donor-guard population by
+construction. DEFECT: the disk tier can never hit for
+facetints — diskcache's EntryType::Bake contract fixes
+payloads at exactly 1024² RGBA8 (the VTXT terrain bake's
+size); the 512² facetint (1,048,576 B) is refused by
+write() and rejected by read(), and facetint.rs ignores
+the write result. Nothing is ever stored; every session
+re-composites. Rendered output is UNAFFECTED (the
+compositor is deterministic — proven byte-exact above);
+the close-out's "stored as a Bake entry" wording is
+inaccurate in that one respect. The fix is small
+(size-aware Bake validation or a Facetint entry type) —
+reported, not made by Church; assigned to Cortana after
+movement 2c, before G6 (§183 D2 made cache correctness
+an owner requirement).
+CLOSE-UPS — VERIFIED-WITH-NOTES: the guard pair
+reproduces exactly from the files (20,154 changed px,
+bbox, mean delta [−7.6, −6.7, −4.9], background
+identical); face crops confirm helm occlusion (the
+texture-level comparison is the face evidence, and it
+is exact). The eye glints are CONFIRMED as a phenomenon
+— two symmetric eyeball clusters brightened ~2.1–2.5×
+in the after crop — mechanism still unisolated, carried
+open; the eye part takes no G5 input, so it is not a
+tint-math error. The Orgnar control rests on the
+resolve-level assertion + render + reference test (no
+matched-camera pre-G5 frame exists — disclosed,
+confirmed). The blue arm cast is identical in both
+frames — pre-G5, routed to the body-render register.
+STATUS WORDING (Dylan's bar, Church concurring with
+Cortana): the BAKE is verified; the guards are NOT yet
+called visually complete — that waits on the blue-body-
+rendering diagnosis and a matched-camera control pair.
+G5 status: RESEARCHED → IMPLEMENTED → INDEPENDENTLY
+VERIFIED (with notes + one assigned cache fix).
