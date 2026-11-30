@@ -15862,3 +15862,25 @@ slices; the FFmpeg production LGPL build has not
 started. This closes the §208 dispatch round:
 menu (§208), EDI (§209), facetint (§210), G6
 (§211), audio + fire (§212). Report #15 follows.
+
+## §213 — Report #15 delivered (2026-11-30)
+
+Report #15 for GPT written and delivered at
+`~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/dovahengine-report-for-gpt-20261130-v15.md`
+(cutoff `f76e6a7`, §212). It carries Dylan's §201
+gate on both halves — the StartMenu demonstrated
+running on desktop AND the exact remaining failure
+named (B2) — plus §209 (EDI), §210 (facetint
+closed), §211 (G6 proven negative), §212 (audio
+15/15 after the SNDR correction; fire pair
+produced, gain alone insufficient), the §205
+build-environment account closed out, and the
+still-owed items (v0.4.35 phone trials — zero run;
+K captures). Three asks put to Dylan: (1) fire —
+the cheap flame-filling viewpoint probe before
+any HDR/bloom prototype (Jarvis's recommendation);
+(2) menu milestone 2 scope confirmed as B2 +
+save-list feed, emblem after B2 unless he
+reorders; (3) nothing else needs a decision.
+Next queued: EDI's BarkeepBody normals isolation,
+then menu milestone 2.
