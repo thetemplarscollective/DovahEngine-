@@ -16659,3 +16659,71 @@ libxkbcommon-x11, not engine code.
 StartMenu finishing remaining: save previews (B9 —
 design at `docs/b9-save-previews-design.md`) and the
 backdrop/emblem. Then Inventory (§221).
+
+## §226 — StartMenu finishing (4 of 5): B9 save previews COMPLETE at desktop level (2026-12-01)
+
+Design: `docs/b9-save-previews-design.md` (menu
+worktree). Two slices, both on `main-menu`:
+
+1. **Capture + sidecar (`768bb5f`).** `save.rs` gains
+   the preview helpers — 320×192 (the ESS header
+   size), `preview_sidecar_path`
+   (`save-<unix>.json` → `save-<unix>.shot`; the save
+   FORMAT is untouched, §219 option B honoured), and a
+   box-filter `downscale_to_preview` (wrong-sized
+   input = "no preview", never a panic).
+   `save_preview::request_save_preview` spawns Bevy's
+   `Screenshot::primary_window` with an observer that
+   downscales the delivered frame and writes the
+   sidecar. Hooks: the manual-save system and
+   `door_transition` (requested BEFORE the autosave
+   write, so the readback races from the doorway
+   frame). The StartMenu `DeleteSave` arm removes the
+   sibling sidecar with its save. Capture is async +
+   best-effort: a missing sidecar is the designed
+   empty frame.
+2. **Serving (`307dfad`).** The navigator-fetch route
+   needed NO vendored Ruffle patch:
+   `MemoryNavigatorBackend` gains a save-screenshot
+   slot (PNG bytes, shared with the `Harness`);
+   `fetch` answers `img://BGSSaveLoadHeader_Screenshot`
+   from the slot (case-insensitive match — URL parsing
+   lowercases the host) and falls through to a clean
+   failure when nothing is registered.
+   `PrepSaveGameScreenshot` converts (args[1] = index)
+   and the consumer resolves it against the fed
+   snapshot: sidecar present + well-formed →
+   PNG-encode (`save::encode_preview_png`) →
+   `SaveScreenshot` feed → the render side registers
+   the image BEFORE calling the registered
+   `ScreenshotReady` callback (the panel fetches on
+   the callback). No sidecar → deliberate silence.
+
+**Verification:** suites dovah-app **639/0/3**,
+ruffle-harness **18/0**. Demo11 (binary md5
+`41ab3719d3803`, commit `307dfad`): a synthetic
+four-quadrant sidecar was placed on the newest
+profile save; hovering the row past the 750 ms
+debounce logged `PrepSaveGameScreenshot(0) — preview
+found, serving it` → `save preview registered +
+ScreenshotReady called`, and the capture
+(`startmenu-b9-preview-demo-20261201.png`, goal
+files) shows the test pattern rendered inside the
+panel's preview box above the save list. The
+sidecar was removed afterwards; the profile's saves
+are back to their pre-B9 state. Ladder bound: the
+capture half is proven by unit tests + code path
+(saves written during real gameplay get previews
+the same way); a gameplay-captured (non-synthetic)
+preview and the phone remain unverified.
+
+Process note: the demo took three attempts across
+two VM replacements — the first used a nonexistent
+`--start-menu` flag (the app boots into the menu
+with no args; demo10's recipe is the authority), the
+second lost `scrot`/`xdotool` mid-run to a restart;
+the runtime's OS-intent replay restored them.
+
+StartMenu finishing remaining: the backdrop/emblem
+only (design committed, `docs/backdrop-design.md`,
+`15b1b54`). Then Inventory (§221).
