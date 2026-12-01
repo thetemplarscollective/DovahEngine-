@@ -550,6 +550,22 @@ impl Harness {
             .set_clip_variable(path, name, value)
     }
 
+    /// Game → SWF: read a variable from a nested clip, resolved by
+    /// dotted path from the root (e.g. `("InventoryLists_mc.ItemsList",
+    /// "selectedIndex")`). Uses the Dovahengine
+    /// `Player::get_clip_variable` patch (0010) — the mirror of
+    /// `set_clip_variable`. Skyrim's ItemSelect /
+    /// RequestItemCardInfo calls carry no index; the host resolves
+    /// the selection by reading the list's state, as the vanilla
+    /// game does. Returns `None` if the path or property does not
+    /// resolve.
+    pub fn get_clip_variable(&mut self, path: &str, name: &str) -> Option<Value> {
+        self.player
+            .lock()
+            .expect("player lock")
+            .get_clip_variable(path, name)
+    }
+
     /// Deliver a raw player event (M5/B7 — the input-injection
     /// point). `Player::handle_event` is public on the vendored
     /// player; the event types are re-exported from the crate

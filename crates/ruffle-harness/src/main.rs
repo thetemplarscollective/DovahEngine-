@@ -213,6 +213,28 @@ fn run() -> Result<(), String> {
             println!("mode: inventory (stub categories + items + player info)");
             let injected = harness.drive_inventory_demo();
             println!("  entryList injection landed: {injected}");
+            // Patch 0010 proof: read the list's selection state back
+            // (the read the real ItemMenu bridge needs — ItemSelect
+            // carries no index). After the drive's ShowItemsList the
+            // first entry is highlighted, so selectedIndex reads 0
+            // and selectedEntry is the Iron Dagger object; a bogus
+            // path must read None.
+            println!("  {}", harness.clip_children(""));
+            println!("  {}", harness.clip_children("Menu_mc"));
+            println!("  {}", harness.clip_children("Menu_mc.InventoryLists_mc"));
+            let items = "Menu_mc.InventoryLists_mc.ItemsList";
+            println!(
+                "  get selectedIndex: {:?}",
+                harness.get_clip_variable(items, "selectedIndex")
+            );
+            println!(
+                "  get selectedEntry: {:?}",
+                harness.get_clip_variable(items, "selectedEntry")
+            );
+            println!(
+                "  get bogus path: {:?}",
+                harness.get_clip_variable("Menu_mc.NoSuchClip", "selectedIndex")
+            );
         }
         "dialogue" => {
             println!("mode: dialogue (canned Delphine greeting + topics)");

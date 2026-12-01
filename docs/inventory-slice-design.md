@@ -179,3 +179,14 @@ stand-in's open state, provider answering from real state, feeds
 on open + on inventory change); (3) desktop demo (open with B,
 categories/items render, select → card fills, equip/drop change
 the stand-in's numbers, bottom bar matches); (4) B8 sub-slice.
+
+**Staging case rule (proven 2026-12-01):** the import URLs carry
+the game's own casing — `Inventory components/ItemCard.swf`,
+`InventoryLists.swf`, `BottomBar.swf` — and the navigator's disk
+fetch is case-sensitive on Linux. The extract tree's lowercase
+names fail with ENOENT and the imported characters never register
+(the clips read NOT FOUND and the entryList injection silently
+misses). The prep thread therefore stages the components under
+their EXACT import-URL names. With case-exact staging of the Patch
+copies, the M3 feed sequence lands end-to-end and patch 0010 reads
+the selection back (proof run, §231).
