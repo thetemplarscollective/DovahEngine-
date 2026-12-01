@@ -16851,3 +16851,29 @@ static libs), any playback of music/voices in-game, and the Android
 ARM64 build of the same configuration. UI sounds (§225) remain the
 only audio demonstrated in the engine, still resolve-and-log on this
 device-less desktop.
+
+### §230 — Inventory slice step 0 COMPLETE (2026-12-01): Patch wins all five SWFs; the §221 bridge census stands
+
+Per the design's mandatory step 0, the five Inventory files were
+resolved through the real archive rule (probe against the game's own
+BSAs; Patch is the later archive and wins): inventorymenu.swf,
+bottombar.swf, inventorylists.swf, invertedinventorylists.swf,
+itemcard.swf — **all five load from Patch**. Three differ from the
+Interface copies the §221 census was drafted against (inventorymenu
+45,844 vs 45,437 B; bottombar 33,753 vs 32,894; itemcard 60,131 vs
+57,936); the two list components are byte-identical in both archives.
+
+All five Patch files were decompiled (JPEXS) and the bridge
+re-censused from the loadable files: inventorymenu's surface is
+identical to the §221 census (17 SWF→host call names, same
+multiplicities; 10 host→SWF callbacks; the core classes are
+byte-identical between exports — the Patch file adds only sprite
+renumbering and a Shared.Proxy utility class with no host surface);
+bottombar has no GameDelegate surface; itemcard adds one PlaySound
+site; the list components add PlaySound sites and register
+InvalidateListData / SetCategoriesList (already counted). **No new
+bridge names; the §221 design surface is confirmed against the files
+the engine will actually load.** Recorded in the design doc (branch
+main-menu 26251cf). Next: the player + bridge implementation against
+the stand-in's real inventory state; B8 (UpdateItem3D composite)
+remains its own sub-slice.
