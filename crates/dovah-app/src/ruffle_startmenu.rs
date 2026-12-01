@@ -176,6 +176,31 @@ const SAVE_LIST_CLIP_PATH: &str = "MenuHolder.Menu_mc.SaveLoadListHolder.List_mc
 #[derive(Debug, Clone, Resource)]
 pub struct GameDataDir(pub PathBuf);
 
+/// The game's ESM path, inserted by `run()` alongside
+/// [`GameDataDir`]. The menu pre-parses it on a background
+/// thread so the menu's own PlaySound calls can resolve
+/// before the first load (see [`StartMenuSoundSupport`]).
+#[derive(Debug, Clone, Resource)]
+pub struct GameEsmPath(pub PathBuf);
+
+/// What the menu's sound-support thread delivers: the
+/// pre-parsed ESM plus an asset provider over the data
+/// dir — the two resources `play_ui_sound` needs that
+/// otherwise only exist after the first load (the load
+/// handoff inserts `SharedPlugin` + `AssetProvider`).
+/// A system inserts both, only while they are absent.
+pub struct StartMenuSoundSupport {
+    pub plugin: Arc<dovah_esm::Plugin>,
+    pub provider: AssetProvider,
+}
+
+/// The sound-support thread's delivery slot (same shape
+/// as [`StartMenuAssetsSlot`]).
+#[derive(Clone, Resource, Default)]
+pub struct StartMenuSoundSupportSlot(
+    pub Arc<Mutex<Option<StartMenuSoundSupport>>>,
+);
+
 /// The prepared start-menu inputs: SWF + synthesized fontlib
 /// bytes, render size, data dir (the movie's base URL for
 /// relative imports), safe-area insets. Prepared once per app
@@ -435,6 +460,48 @@ pub struct RuffleStartMenuPlugin;
 impl Plugin for RuffleStartMenuPlugin {
     fn build(&self, app: &mut App) {
         let assets_slot = StartMenuAssetsSlot::default();
+        let sound_slot = StartMenuSoundSupportSlot::default();
+        // Sound support: pre-parse the ESM on a background
+        // thread (the parse hides behind the menu) so the
+        // menu's PlaySound calls resolve to the original
+        // UI sounds instead of dropping silently — without
+        // it, SharedPlugin + AssetProvider exist only
+        // after the first load. A parse failure logs and
+        // leaves the slot empty: the menu still works,
+        // its sounds stay silent, and the load pipeline
+        // parses as before.
+        if let (Some(data_dir), Some(esm_path)) = (
+            app.world()
+                .get_resource::<GameDataDir>()
+                .map(|d| d.0.clone()),
+            app.world()
+                .get_resource::<GameEsmPath>()
+                .map(|d| d.0.clone()),
+        ) {
+            let slot = sound_slot.0.clone();
+            std::thread::spawn(move || {
+                match dovah_esm::Plugin::open(&esm_path) {
+                    Ok(plugin) => {
+                        let records = plugin
+                            .header_info()
+                            .map(|h| h.record_count)
+                            .unwrap_or_default();
+                        crate::startup_log::log(&format!(
+                            "ruffle start menu: ESM pre-parsed for menu sounds ({records} records)"
+                        ));
+                        let support = StartMenuSoundSupport {
+                            plugin: Arc::new(plugin),
+                            provider: AssetProvider::new(&data_dir),
+                        };
+                        *slot.lock().expect("start menu sound slot lock") =
+                            Some(support);
+                    }
+                    Err(e) => crate::startup_log::log(&format!(
+                        "ruffle start menu: ESM pre-parse failed ({e}); menu sounds stay silent"
+                    )),
+                }
+            });
+        }
         let frame_mailbox = StartMenuFrameMailbox::default();
         let calls_mailbox = StartMenuCalls::default();
         let input_mailbox = StartMenuInputMailbox::default();
@@ -473,6 +540,7 @@ impl Plugin for RuffleStartMenuPlugin {
             .init_resource::<PendingBootLoad>()
             .init_resource::<StartMenuFedSaves>()
             .insert_resource(assets_slot.clone())
+            .insert_resource(sound_slot)
             .insert_resource(frame_mailbox.clone())
             .insert_resource(calls_mailbox.clone())
             .insert_resource(input_mailbox.clone())
@@ -489,6 +557,10 @@ impl Plugin for RuffleStartMenuPlugin {
             .add_systems(
                 Update,
                 route_startmenu_input.run_if(in_state(AppState::MainMenu)),
+            )
+            .add_systems(
+                Update,
+                insert_startmenu_sound_support.run_if(in_state(AppState::MainMenu)),
             )
             .add_systems(
                 Update,
@@ -696,6 +768,36 @@ fn route_startmenu_input(
 /// handshake — see the module docs), so by the time a call
 /// arrives here the menu has finished its own transition
 /// and dropping the player is correct.
+/// Insert the sound-support thread's delivery as the
+/// shared resources, once — and only while they are
+/// absent, so the load handoff's own inserts are never
+/// replaced by the menu's copies.
+fn insert_startmenu_sound_support(
+    mut commands: Commands,
+    slot: Res<StartMenuSoundSupportSlot>,
+    shared: Option<Res<crate::SharedPlugin>>,
+    provider: Option<Res<AssetProvider>>,
+) {
+    if shared.is_some() && provider.is_some() {
+        return;
+    }
+    let support = {
+        let mut guard = slot.0.lock().expect("start menu sound slot lock");
+        guard.take()
+    };
+    if let Some(support) = support {
+        if shared.is_none() {
+            commands.insert_resource(crate::SharedPlugin(support.plugin));
+        }
+        if provider.is_none() {
+            commands.insert_resource(support.provider);
+        }
+        crate::startup_log::log(
+            "ruffle start menu: sound support inserted (SharedPlugin + AssetProvider)",
+        );
+    }
+}
+
 fn consume_startmenu_calls(
     calls: Res<StartMenuCalls>,
     save_dir: Option<Res<SaveDir>>,

@@ -1218,6 +1218,7 @@ fn run() -> Result<(), String> {
     // load worker's provider). Inserted on both paths; only
     // the windowed path's menu plugin reads it.
     app.insert_resource(ruffle_startmenu::GameDataDir(args.data.clone()));
+    app.insert_resource(ruffle_startmenu::GameEsmPath(args.esm.clone()));
     // Only the real entry point boots into the main menu;
     // test apps built through build_windowed_app keep the
     // historical straight-to-Loading boot (see
