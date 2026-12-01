@@ -16051,3 +16051,151 @@ PopulateCharacterList feed from the real save
 list, LoadGame mapping, DELETE +
 OnDeleteSaveUISanityCheck answers. Implementation
 begins next session in ~/workspace/dovah-menu-wt.
+
+## §216 — Menu milestone 2, first half LANDED + DESKTOP-DEMONSTRATED: B2 string translation works in the app; the missing list was a SECOND defect — the Patch menu's setupMainMenu takes NINE arguments and milestone 1's seven left it parked in LOGIN_STATE (2026-11-30)
+
+B2 IMPLEMENTED (menu worktree, branch main-menu,
+commit a5c99da — NOT merged). New module
+crates/dovah-app/src/swf_translate.rs (~1,000
+lines with tests): parse_translate_table
+(UTF-16 BOM-sniffed / UTF-8, first occurrence
+wins, keys sorted by length desc),
+translate_string (the §215 longest-match +
+boundary rule; replacements are not rescanned),
+rewrite_swf_strings (CWS decompressed via
+flate2; output always FWS with corrected
+length). It rewrites ActionConstantPool (0x88)
+and ActionPush (0x96) type-0 strings in
+DoAction (12) / DoInitAction (59 — the tag's
+2-byte sprite-id prefix handled), DefineEditText
+(37) initial text, recurses into DefineSprite
+(39) nested tag streams, and handles
+PlaceObject2/3 (26/70) ClipActions (including
+the KeyPress key-code byte, event flag
+0x0002_0000) and DefineButton2 (34) condition
+actions. The place-object and button handlers
+fall back to a verbatim copy of just their tag
+if their internal parse fails; any whole-rewrite
+failure falls back to the raw SWF bytes (the
+menu still boots, tokens raw). Three test runs
+each found and fixed a real bug (the DoInitAction
+prefix in the rewriter, the same prefix in the
+test's pool collector, and the discovery that
+$ChangeUser is not a pool string at all — it is
+set by a ClipAction inside a PlaceObject2 inside
+DefineSprite 114, Interface numbering). Run 4:
+5 passed / 0 failed, including the REAL-DATA
+test — the real Patch SWF rewrites cleanly, the
+table parses to exactly 593 pairs, $CONTINUE is
+gone from the pool and "CONTINUE" present, no
+$ChangeUser byte run survives anywhere in the
+output, "Change Profile" present.
+
+FIRST APP DEMO (B2 build only): the startup log
+applied the rewrite (593 table pairs; 44 pool +
+10 push + 10 edit-text strings translated) and
+the bottom bar read "[X] Change Profile" — B2
+visibly working — but the item list and emblem
+STILL did not appear, and synthetic Down/Return
+input produced no response. The list defect was
+therefore NOT B2. Isolation moved to the
+ruffle-harness probe (own offscreen device,
+~2-minute builds against the app binary's ~62)
+with a new vendored diagnostic, patch 0009
+(clip_children + _framesloaded in clip_state;
+committed on main, 5aa8a7a; verified to
+reproduce player.rs byte-for-byte).
+
+ISOLATION FINDINGS, in order. (1) setupMainMenu
+runs to completion in the app — it calls
+VersionText.SetText AFTER the entry-list build,
+and "v 0.4.35" is present live — so the list IS
+populated and InvalidateData IS called; the
+failure is downstream. (2) The clip path is
+MenuHolder.Menu_mc (the Patch menu object is
+sprite 371, 120 frames — NOT sprite 114; the
+Interface-file AS export differs materially from
+the Patch file, which was decompiled with the
+on-box JPEXS for this work). (3) ROOT CAUSE,
+proven from the Patch StartMenu.as:
+setupMainMenu reads arguments[0..8] — [7] is
+the Creation Club entry and [8] is the
+signed-in flag, with
+this._NeedsLoginScreen = !arguments[8]. State
+selection: PressStart → PRESS_START_STATE; else
+if _NeedsLoginScreen → StartState(LOGIN_STATE);
+else MAIN_STATE. Milestone 1's seven-argument
+drive (from the Interface-era decompile) left
+[8] undefined → LOGIN_STATE, whose StartState
+sets the state string and RETURNS EARLY — no
+gotoAndPlay, and _LoginMenu stays null because
+the BethesdaNetLogin.swf load never completes
+in our host. That one fact explains the whole
+§208 picture: list built, never shown; no focus;
+no input. (4) THE "FREEZE" WAS THE DESIGN: the
+Patch sprite's state segments are short and end
+in authored stop()s — frame 15's script is
+"this.currentState = StartMenu.MAIN_STATE;
+stop();". With the corrected drive the clip
+lands on frame 15 (the MainStartAnim label) and
+parks there, in MAIN_STATE, focused — its
+resting state. A HUD control experiment in the
+same harness build (meter clips advancing
+frame 1 → 46+) confirms AVM1 timeline
+advancement works generally; there is no
+Ruffle advance defect. The earlier
+frame-advance investigation is RETIRED — it
+was the LOGIN_STATE defect seen from the side.
+
+FIX + FINAL DEMO. drive_startmenu_demo in the
+probe first: nine arguments (arg7 = false,
+arg8 = true) → the list renders. Then the app
+drive (ruffle_startmenu.rs, same commit
+a5c99da, with the LOGIN_STATE trap documented
+in the module header): desktop demo
+2026-11-30 evening (Xvfb + lavapipe) — startup
+log applies B2 (593 pairs; 44+10+10), and the
+captured frame shows the original menu with
+the full item list TRANSLATED — CONTINUE /
+NEW / LOAD / CREDITS / QUIT, no $-tokens —
+focus resting on CONTINUE, Bethesda logo and
+"v 0.4.35" in place. Screenshot:
+~/workspace/goals/dovahengine-skyrim-engine-rewrite/files/startmenu-m2-list-demo-20261130.png.
+INPUT PROVEN in the app: a Return keypress on
+the focused CONTINUE entry began loading the
+newest save's cell (Sleeping Giant Inn load
+line in the app log). Two bounded caveats:
+xdotool focus under Xvfb is unreliable, so the
+Down-key selection move was not visually
+captured (the Return action is the input
+proof); and the bottom bar's contextual help
+prompts are not distinctly readable in the
+MAIN_STATE capture (the bar itself was
+demonstrated in the B2 demo frame) — a
+cosmetic check owed on the phone build, not a
+functional gap.
+
+EMBLEM, RECLASSIFIED: neither the probe nor
+the app frame shows a central emblem, and the
+Patch movie's own artwork has none there — in
+vanilla the start screen's emblem/smoke is the
+game's rendered backdrop BEHIND the
+transparent-centred menu movie. The emblem is
+an engine-side background item, not a menu
+defect; it stays open as its own item.
+
+LADDER: milestone 2's first half is IMPLEMENTED
++ desktop-demonstrated; INDEPENDENTLY VERIFIED
+(a second-reader pass) and PHONE-TESTED are
+still owed. NEXT: milestone 2's second half —
+PopulateCharacterList feed from the real save
+list, LoadGame mapping, DELETE +
+OnDeleteSaveUISanityCheck answers — then the
+milestone closes. ENVIRONMENT NOTE: the
+evening cost three VM replacements (two app
+builds lost mid-flight; mesa-vulkan-drivers,
+libegl1, libxkbcommon-x11-0, scrot and xdotool
+reinstalled); every trusted binary was
+md5/mtime-verified per §210 (final build:
+2026-11-30 21:27 EST, 2,077,954,184 B, md5
+57887f8f9a04…).
