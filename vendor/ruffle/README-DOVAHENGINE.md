@@ -206,6 +206,24 @@ which is the value the FocusHandler itself writes. Worth proposing
 upstream with 0003/0007 — it completes the Scaleform input API the
 menus depend on.
 
+`0009-clip-children-diagnostic.patch` (menu milestone 2) extends
+the 0002 diagnostic in `core/src/player.rs` two ways: `clip_state`
+also reads `_framesloaded`, and a companion method
+
+```rust
+pub fn clip_children(&mut self, path: &str) -> String
+```
+
+lists the property keys of the clip at a dotted path (`""` = the
+root clip), including non-enumerable properties, formatted as
+`path: [key, key, ...]` or `path: NOT FOUND ...`. The start menu's
+clip instance names could not be read off the decompiled sources
+(the Interface-era export names a different sprite than the Patch
+file the engine loads), so the live tree had to be discovered
+instead of guessed — this is how `MenuHolder.Menu_mc` and its
+`MainList` were found (§216). Diagnostic-only, like 0002; not part
+of the engine's runtime path.
+
 ## Upstream
 
 This is a minimal, general-purpose addition — the natural upstream fix for
@@ -227,6 +245,7 @@ cd vendor/ruffle && patch -p1 < 0005-nested-imports.patch
 cd vendor/ruffle && patch -p1 < 0006-set-clip-variable.patch
 cd vendor/ruffle && patch -p1 < 0007-safe-area-insets.patch
 cd vendor/ruffle && patch -p1 < 0008-selection-controller-focus.patch
+cd vendor/ruffle && patch -p1 < 0009-clip-children-diagnostic.patch
 ```
 
 (The patch paths are relative to the repo root; `patch -p0` from
@@ -238,7 +257,9 @@ order after 0001. The chain was verified 2026-11-16: applying
 `player.rs` byte-for-byte; 0007 was verified separately against
 the pre-0007 vendored files (all three touched files reproduce
 byte-for-byte); 0008 was verified 2026-11-18 the same way (both
-touched files reproduce byte-for-byte).)
+touched files reproduce byte-for-byte); 0009 was verified
+2026-11-30 the same way (`player.rs` reproduces byte-for-byte
+from the pre-0009 file).)
 
 ## GitHub mirror note
 

@@ -1,0 +1,65 @@
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -2759,6 +2759,7 @@
+             for prop in [
+                 "_currentframe",
+                 "_totalframes",
++                "_framesloaded",
+                 "_x",
+                 "_y",
+                 "_visible",
+@@ -2785,6 +2786,54 @@
+         })
+     }
+ 
++    /// Diagnostic: list the property keys of the clip at a dotted
++    /// path from the root clip (AVM1 only; `""` = the root clip
++    /// itself), including non-enumerable properties.
++    ///
++    /// DOVAHENGINE PATCH (menu milestone 2): companion to
++    /// `clip_state` — when a menu's clip instance names are not
++    /// known from the decompiled sources, this discovers them
++    /// from the live object tree instead of guessing. Returns
++    /// `path: [key, key, ...]` or `path: NOT FOUND ...`.
++    pub fn clip_children(&mut self, path: &str) -> String {
++        self.mutate_with_update_context(|context| {
++            if context.root_swf.is_action_script_3() {
++                return format!("{path}: NOT FOUND (avm2)");
++            }
++            let Some(root_clip) = context.stage.root_clip() else {
++                return format!("{path}: NOT FOUND (no root clip)");
++            };
++            let Some(root_obj) = root_clip.object1() else {
++                return format!("{path}: NOT FOUND (no root object)");
++            };
++            let mut activation = Activation::from_nothing(
++                context,
++                ActivationIdentifier::root("[clip_children]"),
++                root_clip,
++            );
++            let mut current = root_obj;
++            for segment in path.split('.') {
++                if segment.is_empty() {
++                    continue;
++                }
++                let seg_name = AvmString::new_utf8(activation.gc(), segment);
++                let next = match current.get(seg_name, &mut activation) {
++                    Ok(value) => match value.coerce_to_object(&mut activation) {
++                        Ok(Some(obj)) => obj,
++                        _ => return format!("{path}: NOT FOUND (at '{segment}')"),
++                    },
++                    Err(_) => return format!("{path}: NOT FOUND (at '{segment}')"),
++                };
++                current = next;
++            }
++            let keys: Vec<String> = current
++                .get_keys(&mut activation, true)
++                .iter()
++                .map(|k| k.to_string())
++                .collect();
++            format!("{path}: [{}]", keys.join(", "))
++        })
++    }
+ 
+     pub fn spoofed_url(&self) -> Option<&str> {
+         self.spoofed_url.as_deref()
