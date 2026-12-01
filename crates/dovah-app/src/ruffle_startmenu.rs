@@ -57,17 +57,33 @@
 //!   `Loading`; on the first InGame frame with the parsed
 //!   plugin present, the applier sets `LoadRequested` and
 //!   the proven save-load machinery takes over.
-//! * LOAD: `LoadGame([selectedIndex])` after the fade. The
-//!   index refers to the save list the host feeds via
-//!   `PopulateCharacterList` — that feed is MILESTONE 2 (the
-//!   holder-shape shaping from `SaveInfo`); until it lands,
-//!   a `PopulateCharacterList` request is logged and the
-//!   panel stays empty (a disclosed, visible gap — never a
-//!   silent one). `LoadGame` indices are likewise logged
-//!   until the feed exists to resolve them.
-//! * DELETE (in the load panel): real file deletion +
-//!   `OnDeleteSaveUISanityCheck` answer — milestone 2, with
-//!   the list feed it operates on.
+//! * LOAD (milestone 2, landed): the two-stage feed from
+//!   `docs/menu-m2-savelist-design.md` (researched from the
+//!   Patch `StartMenu.as` / `SaveLoadPanel.as`).
+//!   `PopulateCharacterList` → the render world fills the
+//!   panel's `entryList` with the character entries (one
+//!   implicit character — the save format stores no
+//!   character identity) and calls
+//!   `onFillCharacterListComplete(true)`; `CharacterSelected`
+//!   → the saves are snapshotted newest-first
+//!   ([`StartMenuFedSaves`]), fed as entries (`text` =
+//!   location, `level`, `dateString` = the save's display
+//!   date; `name`/`raceName`/`playTime` do not exist in
+//!   the format and stay undefined, which the panel blanks
+//!   by design), and `onSaveLoadBatchComplete(true, n, n)`
+//!   is called. Picking a save fires `IsOKtoLoad` → the
+//!   host answers `ConfirmOKToLoad` (every fed save is
+//!   loadable by construction) → the SWF runs its own
+//!   confirm screen → `LoadGame([selectedIndex])` after
+//!   the fade resolves against the feed snapshot into the
+//!   same boot-load path as CONTINUE.
+//! * DELETE (in the load panel): `DeleteSave([index])` →
+//!   real file deletion (the SWF has already spliced its
+//!   own list), and when the SWF then asks
+//!   `DoDeleteSaveUISanityCheck`, the host answers via the
+//!   `OnDeleteSaveUISanityCheck` callback with a fresh
+//!   scan's truth (any save left = CONTINUE lives and
+//!   LOAD stays enabled).
 //! * QUIT: `QuitToDesktop` (no fade) → `AppExit::Success`,
 //!   exactly what the pause stand-in's Quit does.
 //! * `PlaySound([name])` → logged no-op (UI sounds are a
@@ -97,6 +113,7 @@
 //! GPU-composite path is later optimization, not a
 //! fidelity difference.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -140,6 +157,16 @@ const FONTS_SWF_PATH: &str = "interface/fonts_en.swf";
 /// `$TOKEN` → display-string pairs the vanilla GFx
 /// translator resolves menu text through.
 const TRANSLATE_ENGLISH_PATH: &str = "interface/translate_english.txt";
+
+/// The dotted AVM1 path of the save/character list clip
+/// whose `entryList` the host fills (milestone 2). The
+/// holder is `MenuHolder.Menu_mc.SaveLoadListHolder`
+/// (Patch StartMenu.as's name for the SaveLoadPanel
+/// instance); its list child is `List_mc` — the panel
+/// class's `SaveLoadList_mc` field aliases the same clip.
+/// Verified live with the vendored `clip_children`
+/// diagnostic (patch 0009) against the Patch SWF.
+const SAVE_LIST_CLIP_PATH: &str = "MenuHolder.Menu_mc.SaveLoadListHolder.List_mc";
 
 /// The game's data directory, inserted by `run()` before the
 /// app branches. The start menu's asset thread builds its own
@@ -210,7 +237,7 @@ pub enum StartMenuCall {
     /// CONTINUE chosen, fade finished: load the newest save.
     ContinueLastSavedGame,
     /// LOAD panel: a save was chosen (index into the
-    /// host-fed list — milestone 2 resolves indices).
+    /// host-fed list — resolved against the feed snapshot).
     LoadGame(usize),
     /// QUIT chosen: exit the app.
     QuitToDesktop,
@@ -220,9 +247,38 @@ pub enum StartMenuCall {
     FadeOutStarted,
     /// CREDITS chosen (declined-with-log in this slice).
     OpenCreditsMenu,
-    /// The SWF asked the host to fill the character/save
-    /// list (milestone 2 — logged until the feed lands).
+    /// The SWF asked the host to fill the character list
+    /// (milestone 2 — the feed answers via the feed mailbox).
     PopulateCharacterList,
+    /// A character entry was chosen: the SWF asks the host
+    /// to fill the list with that character's saves. The
+    /// entry's `id`/`flags` ride along (our single character
+    /// is id 0; the values are not needed to answer).
+    CharacterSelected,
+    /// A save was chosen in the LOAD panel: the host must
+    /// answer via the `ConfirmOKToLoad` callback before the
+    /// SWF shows its own confirm screen. The index is the
+    /// SWF's selected index (the eventual `LoadGame` index).
+    IsOKtoLoad(usize),
+    /// The SWF's delete confirm was accepted and it has
+    /// already spliced its own list: delete this save
+    /// (index into the host-fed list).
+    DeleteSave(usize),
+    /// The last save was just deleted: the host must answer
+    /// via the `OnDeleteSaveUISanityCheck` callback with the
+    /// post-delete truth about CONTINUE / LOAD.
+    DoDeleteSaveUISanityCheck,
+    /// CONTINUE was pressed (mouse/touch itemPress): the
+    /// SWF only notifies — the host must answer via the
+    /// `ConfirmContinue` callback, which shows the SWF's
+    /// own confirm screen; the post-fade
+    /// `ContinueLastSavedGame` follows its accept. (The
+    /// keyboard accept path reaches the confirm internally;
+    /// taps — the phone's only input — cannot.)
+    ContinuePressed,
+    /// NEW was pressed: same shape, answered via the
+    /// `ConfirmNewGame` callback.
+    NewPressed,
 }
 
 impl StartMenuCall {
@@ -245,6 +301,18 @@ impl StartMenuCall {
             "fadeOutStarted" => Some(StartMenuCall::FadeOutStarted),
             "OpenCreditsMenu" => Some(StartMenuCall::OpenCreditsMenu),
             "PopulateCharacterList" => Some(StartMenuCall::PopulateCharacterList),
+            "CharacterSelected" => Some(StartMenuCall::CharacterSelected),
+            "IsOKtoLoad" => match args.get(1) {
+                Some(Value::Number(n)) => Some(StartMenuCall::IsOKtoLoad(*n as usize)),
+                _ => None,
+            },
+            "DeleteSave" => match args.get(1) {
+                Some(Value::Number(n)) => Some(StartMenuCall::DeleteSave(*n as usize)),
+                _ => None,
+            },
+            "DoDeleteSaveUISanityCheck" => Some(StartMenuCall::DoDeleteSaveUISanityCheck),
+            "CONTINUE" => Some(StartMenuCall::ContinuePressed),
+            "NEW" => Some(StartMenuCall::NewPressed),
             _ => None,
         }
     }
@@ -270,6 +338,65 @@ pub struct StartMenuCalls(pub Arc<Mutex<Vec<StartMenuCall>>>);
 /// The main→render input mailbox.
 #[derive(Debug, Clone, Resource, Default)]
 pub struct StartMenuInputMailbox(pub Arc<Mutex<Vec<StartMenuInputEvent>>>);
+
+/// One save row for the LOAD panel feed, in the neutral
+/// main-world shape; the render world converts it to the
+/// SWF entry object (`text` / `level` / `dateString` —
+/// the fields `SaveLoadPanel` reads; see
+/// `docs/menu-m2-savelist-design.md`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeedSaveEntry {
+    pub text: String,
+    pub level: u32,
+    pub date_string: String,
+}
+
+/// One host→SWF feed action for the save/character list,
+/// queued by the call consumer in the main world and
+/// executed by the render system against the player
+/// before its next step (the calls it answers were drained
+/// after the previous step, and the SWF waits parked in
+/// its load-state segment, so a frame of latency is the
+/// designed shape — Scaleform's host is asynchronous too).
+#[derive(Debug, Clone, PartialEq)]
+pub enum StartMenuFeed {
+    /// Fill the list with the character entries (the save
+    /// format holds one implicit character — the design
+    /// doc has the reasoning) and call
+    /// `onFillCharacterListComplete(true)`.
+    CharacterList,
+    /// Fill the list with these save entries and call
+    /// `onSaveLoadBatchComplete(true, n, n)`.
+    SaveList(Vec<FeedSaveEntry>),
+    /// Answer an `IsOKtoLoad` call via the registered
+    /// `ConfirmOKToLoad` callback (no arguments).
+    ConfirmOkToLoad,
+    /// Answer a `DoDeleteSaveUISanityCheck` call via the
+    /// registered `OnDeleteSaveUISanityCheck` callback,
+    /// with the post-delete truth.
+    SanityCheck {
+        has_recent_save: bool,
+        can_load_game: bool,
+    },
+    /// Answer a CONTINUE press via the registered
+    /// `ConfirmContinue` callback with the confirm text
+    /// (the SWF's `ShowConfirmScreen` takes one string).
+    ConfirmContinue(String),
+    /// Answer a NEW press via the registered
+    /// `ConfirmNewGame` callback, same shape.
+    ConfirmNewGame(String),
+}
+
+/// The main→render feed mailbox.
+#[derive(Debug, Clone, Resource, Default)]
+pub struct StartMenuFeedMailbox(pub Arc<Mutex<Vec<StartMenuFeed>>>);
+
+/// The save paths in the exact order the host fed them to
+/// the LOAD panel, snapshotted when the saves are fed.
+/// `LoadGame` / `DeleteSave` indices resolve against this
+/// snapshot (the SWF indexes the list as it was fed).
+#[derive(Debug, Default, Resource)]
+pub struct StartMenuFedSaves(pub Vec<PathBuf>);
 
 /// The Bevy `Image` asset the menu pixels are written into,
 /// created lazily on the first captured frame.
@@ -310,6 +437,7 @@ impl Plugin for RuffleStartMenuPlugin {
         let frame_mailbox = StartMenuFrameMailbox::default();
         let calls_mailbox = StartMenuCalls::default();
         let input_mailbox = StartMenuInputMailbox::default();
+        let feed_mailbox = StartMenuFeedMailbox::default();
         // Kick off the asset preparation on a background
         // thread: BSA indexing + two file reads + the fontlib
         // synthesis must not stall the first frame.
@@ -342,10 +470,12 @@ impl Plugin for RuffleStartMenuPlugin {
         app.init_resource::<StartMenuState>()
             .init_resource::<StartMenuActive>()
             .init_resource::<PendingBootLoad>()
+            .init_resource::<StartMenuFedSaves>()
             .insert_resource(assets_slot.clone())
             .insert_resource(frame_mailbox.clone())
             .insert_resource(calls_mailbox.clone())
             .insert_resource(input_mailbox.clone())
+            .insert_resource(feed_mailbox.clone())
             .add_systems(
                 OnEnter(AppState::MainMenu),
                 (refresh_startmenu_saves, hide_loading_screen),
@@ -384,6 +514,7 @@ impl Plugin for RuffleStartMenuPlugin {
                 .insert_resource(frame_mailbox)
                 .insert_resource(calls_mailbox)
                 .insert_resource(input_mailbox)
+                .insert_resource(feed_mailbox)
                 .add_systems(ExtractSchedule, extract_startmenu)
                 .add_systems(
                     Render,
@@ -567,6 +698,8 @@ fn route_startmenu_input(
 fn consume_startmenu_calls(
     calls: Res<StartMenuCalls>,
     save_dir: Option<Res<SaveDir>>,
+    feed: Res<StartMenuFeedMailbox>,
+    mut fed_saves: ResMut<StartMenuFedSaves>,
     mut pending_boot_load: ResMut<PendingBootLoad>,
     mut next_state: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
@@ -613,11 +746,36 @@ fn consume_startmenu_calls(
                 }
             }
             StartMenuCall::LoadGame(index) => {
-                // Milestone 2 resolves the index against the
-                // host-fed list. Logged, never faked.
-                crate::startup_log::log(&format!(
-                    "ruffle start menu: LoadGame({index}) — the save-list feed is milestone 2; not resolved yet"
-                ));
+                // The index addresses the host-fed list (the
+                // SWF indexes the entries exactly as fed), so
+                // it resolves against the feed snapshot. An
+                // empty snapshot (the feed never ran — a
+                // stale player) falls back to a fresh scan in
+                // the feed's order, newest first.
+                let path = fed_saves.0.get(index).cloned().or_else(|| {
+                    save_dir.as_deref().and_then(|dir| {
+                        let mut saves = list_saves(&dir.0);
+                        saves.sort_by_key(|s| std::cmp::Reverse(s.saved_at_unix));
+                        saves.get(index).map(|s| s.path.clone())
+                    })
+                });
+                match path {
+                    Some(path) => {
+                        crate::startup_log::log(&format!(
+                            "ruffle start menu: LoadGame({index}) — save {} queued for boot load",
+                            path.display()
+                        ));
+                        pending_boot_load.0 = Some(path);
+                        state.open = false;
+                        next_state.set(AppState::Loading);
+                    }
+                    None => {
+                        crate::startup_log::log(&format!(
+                            "ruffle start menu: LoadGame({index}) — no save at that index ({} fed); ignored",
+                            fed_saves.0.len()
+                        ));
+                    }
+                }
             }
             StartMenuCall::QuitToDesktop => {
                 crate::startup_log::log("ruffle start menu: QuitToDesktop — exiting");
@@ -638,8 +796,151 @@ fn consume_startmenu_calls(
             }
             StartMenuCall::PopulateCharacterList => {
                 crate::startup_log::log(
-                    "ruffle start menu: PopulateCharacterList requested — the save-list feed is milestone 2",
+                    "ruffle start menu: PopulateCharacterList — feeding the character list",
                 );
+                feed.0
+                    .lock()
+                    .expect("start menu feed mailbox lock")
+                    .push(StartMenuFeed::CharacterList);
+            }
+            StartMenuCall::CharacterSelected => {
+                // Snapshot the saves in feed order (newest
+                // first — the order CONTINUE's "newest"
+                // logic and the panel's presentation both
+                // assume) and feed them. LoadGame/DeleteSave
+                // indices resolve against this snapshot.
+                let mut saves = save_dir
+                    .as_deref()
+                    .map(|dir| list_saves(&dir.0))
+                    .unwrap_or_default();
+                saves.sort_by_key(|s| std::cmp::Reverse(s.saved_at_unix));
+                fed_saves.0 = saves.iter().map(|s| s.path.clone()).collect();
+                let entries: Vec<FeedSaveEntry> = saves
+                    .iter()
+                    .map(|s| FeedSaveEntry {
+                        text: s.location.clone(),
+                        level: s.level,
+                        date_string: s.saved_at_display.clone(),
+                    })
+                    .collect();
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: CharacterSelected — feeding {} save(s)",
+                    entries.len()
+                ));
+                feed.0
+                    .lock()
+                    .expect("start menu feed mailbox lock")
+                    .push(StartMenuFeed::SaveList(entries));
+            }
+            StartMenuCall::IsOKtoLoad(index) => {
+                // Every save in the fed list is a complete,
+                // loadable file (list_saves skips unparseable
+                // ones), so the honest answer is always
+                // confirm — the SWF then runs its own
+                // confirm screen and only the post-fade
+                // LoadGame acts.
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: IsOKtoLoad({index}) — answering ConfirmOKToLoad"
+                ));
+                feed.0
+                    .lock()
+                    .expect("start menu feed mailbox lock")
+                    .push(StartMenuFeed::ConfirmOkToLoad);
+            }
+            StartMenuCall::DeleteSave(index) => {
+                match fed_saves.0.get(index).cloned() {
+                    Some(path) => {
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => {
+                                crate::startup_log::log(&format!(
+                                    "ruffle start menu: DeleteSave({index}) — deleted {}",
+                                    path.display()
+                                ));
+                                fed_saves.0.remove(index);
+                            }
+                            Err(e) => {
+                                crate::startup_log::log(&format!(
+                                    "ruffle start menu: DeleteSave({index}) — FAILED to delete {}: {e}",
+                                    path.display()
+                                ));
+                            }
+                        }
+                        // Keep the menu's saves_exist truthful
+                        // for any later sendMenuProperties.
+                        state.saves_exist = !fed_saves.0.is_empty();
+                    }
+                    None => {
+                        crate::startup_log::log(&format!(
+                            "ruffle start menu: DeleteSave({index}) — no save at that index ({} fed); ignored",
+                            fed_saves.0.len()
+                        ));
+                    }
+                }
+            }
+            StartMenuCall::ContinuePressed => {
+                // The confirm text is host data in vanilla
+                // too; this is the game's own sentence for
+                // it, from its translation table ("$Load
+                // this game? All unsaved progress will be
+                // lost."), passed resolved — B2 rewrites
+                // SWF constants, not host-passed strings.
+                let exists = save_dir
+                    .as_deref()
+                    .map(|dir| !list_saves(&dir.0).is_empty())
+                    .unwrap_or(false);
+                if exists {
+                    crate::startup_log::log(
+                        "ruffle start menu: CONTINUE pressed — answering ConfirmContinue",
+                    );
+                    feed.0
+                        .lock()
+                        .expect("start menu feed mailbox lock")
+                        .push(StartMenuFeed::ConfirmContinue(
+                            "Load this game? All unsaved progress will be lost."
+                                .to_string(),
+                        ));
+                } else {
+                    crate::startup_log::log(
+                        "ruffle start menu: CONTINUE pressed but no saves exist — not answered",
+                    );
+                }
+            }
+            StartMenuCall::NewPressed => {
+                // No sentence key for this one exists in
+                // the game's table; the wording is the
+                // host's (as it is in vanilla — the string
+                // lives in the game binary, not the SWF).
+                crate::startup_log::log(
+                    "ruffle start menu: NEW pressed — answering ConfirmNewGame",
+                );
+                feed.0
+                    .lock()
+                    .expect("start menu feed mailbox lock")
+                    .push(StartMenuFeed::ConfirmNewGame(
+                        "Start a new game?".to_string(),
+                    ));
+            }
+            StartMenuCall::DoDeleteSaveUISanityCheck => {
+                // Recomputed from a FRESH scan (this consumer
+                // is the single ordering point — the delete
+                // above has already landed): the newest save
+                // is the CONTINUE target, and any save makes
+                // LOAD possible, so both answers are the same
+                // truth.
+                let any = save_dir
+                    .as_deref()
+                    .map(|dir| !list_saves(&dir.0).is_empty())
+                    .unwrap_or(false);
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: DoDeleteSaveUISanityCheck — answering (has_recent_save={any}, can_load_game={any})"
+                ));
+                feed.0
+                    .lock()
+                    .expect("start menu feed mailbox lock")
+                    .push(StartMenuFeed::SanityCheck {
+                        has_recent_save: any,
+                        can_load_game: any,
+                    });
             }
         }
     }
@@ -786,6 +1087,7 @@ fn ruffle_startmenu_render_system(
     mailbox: Res<StartMenuFrameMailbox>,
     calls: Res<StartMenuCalls>,
     input: Res<StartMenuInputMailbox>,
+    feed: Res<StartMenuFeedMailbox>,
     render_device: Option<Res<RenderDevice>>,
     render_queue: Option<Res<RenderQueue>>,
     render_adapter: Option<Res<RenderAdapter>>,
@@ -928,6 +1230,101 @@ fn ruffle_startmenu_render_system(
             ));
         }
         return;
+    }
+    // Execute any queued feed actions against the player
+    // BEFORE the step: the SWF is parked in its load-state
+    // segment waiting for exactly these (the filled
+    // entryList + the completion callback).
+    let pending_feed = {
+        let mut guard = feed.0.lock().expect("start menu feed mailbox lock");
+        std::mem::take(&mut *guard)
+    };
+    for action in pending_feed {
+        match action {
+            StartMenuFeed::CharacterList => {
+                // One implicit character (the design doc has
+                // the reasoning): the engine's own term for
+                // it, id 0, flags 0.
+                let mut entry = BTreeMap::new();
+                entry.insert("text".to_string(), Value::String("Player".to_string()));
+                entry.insert("id".to_string(), Value::Number(0.0));
+                entry.insert("flags".to_string(), Value::Number(0.0));
+                let set_ok = harness.set_clip_variable(
+                    SAVE_LIST_CLIP_PATH,
+                    "entryList",
+                    Value::List(vec![Value::Object(entry)]),
+                );
+                harness.call(
+                    "onFillCharacterListComplete",
+                    vec![Value::Bool(true)],
+                );
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: fed the character list (entryList set ok={set_ok}) + onFillCharacterListComplete(true)"
+                ));
+            }
+            StartMenuFeed::SaveList(entries) => {
+                let count = entries.len();
+                let list: Vec<Value> = entries
+                    .into_iter()
+                    .map(|e| {
+                        let mut obj = BTreeMap::new();
+                        obj.insert("text".to_string(), Value::String(e.text));
+                        obj.insert("level".to_string(), Value::Number(e.level as f64));
+                        obj.insert("dateString".to_string(), Value::String(e.date_string));
+                        Value::Object(obj)
+                    })
+                    .collect();
+                let set_ok = harness.set_clip_variable(
+                    SAVE_LIST_CLIP_PATH,
+                    "entryList",
+                    Value::List(list),
+                );
+                harness.call(
+                    "onSaveLoadBatchComplete",
+                    vec![
+                        Value::Bool(true),
+                        Value::Number(count as f64),
+                        Value::Number(count as f64),
+                    ],
+                );
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: fed {count} save(s) (entryList set ok={set_ok}) + onSaveLoadBatchComplete(true, {count}, {count})"
+                ));
+            }
+            StartMenuFeed::ConfirmOkToLoad => {
+                harness.call("ConfirmOKToLoad", vec![]);
+                crate::startup_log::log(
+                    "ruffle start menu: ConfirmOKToLoad called",
+                );
+            }
+            StartMenuFeed::ConfirmContinue(text) => {
+                harness.call("ConfirmContinue", vec![Value::String(text)]);
+                crate::startup_log::log(
+                    "ruffle start menu: ConfirmContinue called (confirm screen)",
+                );
+            }
+            StartMenuFeed::ConfirmNewGame(text) => {
+                harness.call("ConfirmNewGame", vec![Value::String(text)]);
+                crate::startup_log::log(
+                    "ruffle start menu: ConfirmNewGame called (confirm screen)",
+                );
+            }
+            StartMenuFeed::SanityCheck {
+                has_recent_save,
+                can_load_game,
+            } => {
+                harness.call(
+                    "OnDeleteSaveUISanityCheck",
+                    vec![
+                        Value::Bool(has_recent_save),
+                        Value::Bool(can_load_game),
+                    ],
+                );
+                crate::startup_log::log(&format!(
+                    "ruffle start menu: OnDeleteSaveUISanityCheck({has_recent_save}, {can_load_game}) called"
+                ));
+            }
+        }
     }
     // Inject the queued input, step the movie on its 30 fps
     // clock, capture the frame, drain the SWF→game calls.

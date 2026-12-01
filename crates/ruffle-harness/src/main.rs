@@ -223,7 +223,11 @@ fn run() -> Result<(), String> {
             println!("mode: startmenu (InitExtensions + sendMenuProperties)");
             harness.drive_startmenu_demo();
             println!("  {}", harness.clip_children(""));
-            for base in ["MenuHolder.Menu_mc", "MenuHolder.Menu_mc.MainList"] {
+            for base in [
+                "MenuHolder.Menu_mc",
+                "MenuHolder.Menu_mc.MainList",
+                "MenuHolder.Menu_mc.SaveLoadListHolder",
+            ] {
                 println!("  {}", harness.clip_children(base));
             }
         }
