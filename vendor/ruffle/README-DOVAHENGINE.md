@@ -224,6 +224,23 @@ instead of guessed — this is how `MenuHolder.Menu_mc` and its
 `MainList` were found (§216). Diagnostic-only, like 0002; not part
 of the engine's runtime path.
 
+`0010-get-clip-variable.patch` (Inventory slice) adds the mirror
+of 0006 to `core/src/player.rs`:
+
+```rust
+pub fn get_clip_variable(&mut self, path: &str, name: &str) -> Option<ExternalValue>
+```
+
+Skyrim's ItemSelect and RequestItemCardInfo GameDelegate calls
+carry no item index — the vanilla host reads the movie's selected
+entry directly (Scaleform gives the game full variable access).
+The ItemMenu bridge needs the same read to resolve
+`ItemsList.selectedIndex` / `selectedEntry` at call time. The
+value converts back through `ExternalValue::from_avm1`, so AVM1
+getter properties evaluate as they do for ActionScript. Part of
+the engine's runtime path (the inventory player), unlike the
+0002/0009 diagnostics.
+
 ## Upstream
 
 This is a minimal, general-purpose addition — the natural upstream fix for
@@ -246,6 +263,7 @@ cd vendor/ruffle && patch -p1 < 0006-set-clip-variable.patch
 cd vendor/ruffle && patch -p1 < 0007-safe-area-insets.patch
 cd vendor/ruffle && patch -p1 < 0008-selection-controller-focus.patch
 cd vendor/ruffle && patch -p1 < 0009-clip-children-diagnostic.patch
+cd vendor/ruffle && patch -p1 < 0010-get-clip-variable.patch
 ```
 
 (The patch paths are relative to the repo root; `patch -p0` from
