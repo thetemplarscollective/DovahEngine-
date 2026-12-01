@@ -16394,3 +16394,31 @@ Screenshot: `startmenu-m2-deleteconfirm-demo-20261201.png`.
 Remaining StartMenu finishing items (§219 item 4):
 backdrop/emblem, untranslated labels, save previews,
 sound events — Church's research is in flight.
+
+## §221 — Inventory slice scoped (Muse, 2026-12-01): bridge census taken from the decompiled AS; design doc opened; implementation waits on the StartMenu finishing list per Dylan's ordering
+
+Scoping draft at `docs/inventory-slice-design.md` in the
+menu worktree. The Interface `inventorymenu.swf` was
+decompiled (JPEXS) to `~/workspace/inventory-probe/as` and
+its bridge censused — SWF→host: PlaySound, UpdateItem3D
+(B8), RequestItemCardInfo, ItemSelect, CloseMenu,
+ShowTweenMenu, ZoomItemModel, Start/StopMouseRotation,
+ShowSoulGemList, SaveIndices, QuantitySliderOpen,
+ItemDrop, ItemCardListCallback, DisabledItemSelect,
+CloseTweenMenu, CheckForMouseEquip; host→SWF callbacks:
+AttemptChargeItem, AttemptEquip, DropItem,
+InvalidateListData, ItemRotating, RestoreIndices,
+SetCategoriesList, ToggleMenuFade, UpdateItemCardInfo,
+UpdatePlayerInfo. The feed enters at
+`InventoryLists_mc.CategoriesList.entryList`. Step 0 of
+the slice is the StartMenu lesson applied: resolve every
+file through the real `read_file_latest` before designing
+against a copy (Patch may override, as it did for the
+StartMenu). B8's 3D-card composite is scoped as its own
+sub-slice; an unbuildable composite ships as a disclosed
+empty card, never a lookalike. Host data is the stand-in
+inventory's real state (Church Step 4 acceptance).
+Implementation begins when the StartMenu finishing list
+(§219 item 4) closes — backdrop/emblem, untranslated
+labels, save previews, sound events (deletion verified,
+§220).
