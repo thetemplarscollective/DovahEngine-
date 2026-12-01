@@ -16594,3 +16594,68 @@ phone-side. Artifacts: `~/workspace/clock-renders/
 inn-fire-closeup-{off,on}.png`, `…-crop-pair.png`,
 `inn-fire-closeup-measurements.json`. Dylan's named
 milestone "the fire diagnostic verdict" is delivered.
+
+## §225 — StartMenu finishing (3 of 5): sound events LIVE at the menu — PlaySound resolves to the original UI sounds pre-load (2026-12-01)
+
+Dylan's §219 item 5 (connect original interface sounds
+to their SWF calls) and item 4's sound-events detail,
+closed at desktop level in three steps:
+
+1. **Integration (Muse, `main-menu` `dd59bd5`):**
+   audio slice 1 cherry-picked from `audio-slice1`
+   (dovah-esm sound module, `UiSoundPlayer` +
+   `play_ui_sound`, the HUD/dialogue bridges, the SNDR
+   ANAM fix, rodio; two conflicts resolved by hand —
+   lib.rs keeps both module registrations, the fire
+   handoff doc takes the incoming append). The StartMenu
+   consumer's PlaySound arm now calls the shared entry
+   point, same shape as the dialogue bridge. Suite
+   **636/0/3**.
+2. **The gap demo9 exposed:** navigating the menu
+   produced ZERO sound lines. Cause, proven by
+   inspection: `SharedPlugin` and `AssetProvider` are
+   inserted only by the load handoff — at the StartMenu
+   (pre-load) the consumer's optional resources are
+   absent and every PlaySound dropped silently. In
+   vanilla the menu sounds play at the menu.
+3. **The fix (`8437198`, design
+   `docs/menu-early-esm-design.md`):** the menu plugin
+   spawns a sound-support thread when `run()` inserted
+   `GameEsmPath` (new, alongside `GameDataDir`): it
+   opens the ESM and builds an `AssetProvider` over the
+   data dir; a MainMenu system inserts both as
+   `SharedPlugin` + `AssetProvider` ONLY while absent
+   (the load handoff's inserts are never replaced).
+   Parse failure logs and leaves a working, silent menu.
+   Load-pipeline reuse of the pre-parse is deferred as a
+   pure optimization (the load's own parse is today's
+   behaviour, not a regression).
+
+**Demonstration (demo10, binary built 2026-12-01
+07:58 EST, md5 `e0a76b8298de…`, freshness-verified):**
+"ESM pre-parsed for menu sounds (920181 records)" →
+"sound support inserted" → on navigation, "sound index
+built (997 SOUN, 2453 SNDR, 18 SNCT)" (the audit census
+exactly) and the menu's own calls resolving to real
+files: `UIMenuFocus` → SNDR 0x0003c759 →
+`sound/fx/ui/focus/ui_general_focus_01.wav`;
+`UIMenuOK` → SOUN 0x000137e7 → `sound/fx/ui/ui_menu_ok.wav`;
+`UIMenuCancel` → SOUN 0x000137e8 →
+`sound/fx/ui/ui_menu_cancel.wav`, all AudioCategoryUI.
+Bound, as with slice 1 generally: this desktop has no
+audio device — resolution is proven, playback-with-ears
+and phone playback remain unverified.
+
+Environment notes from the same stretch: a bin link
+died with SIGBUS at a 126 GB target dir — the disk
+quota again; `cargo clean -p dovah-app` freed 36.6 GB
+(target → 100 GB) and the rebuild succeeded. Runtime
+restarts had also wiped the demo packages (xdotool,
+scrot, mesa-vulkan-drivers, libegl1,
+libxkbcommon-x11-0) — reinstalled via apt; the first
+demo10 attempt's startup panic was the missing
+libxkbcommon-x11, not engine code.
+
+StartMenu finishing remaining: save previews (B9 —
+design at `docs/b9-save-previews-design.md`) and the
+backdrop/emblem. Then Inventory (§221).
