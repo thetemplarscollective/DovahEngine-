@@ -16422,3 +16422,127 @@ Implementation begins when the StartMenu finishing list
 (§219 item 4) closes — backdrop/emblem, untranslated
 labels, save previews, sound events (deletion verified,
 §220).
+
+## §222 — StartMenu finishing (2 of 5): untranslated labels CLOSED — Church's research proved a format bug in the B2 rewriter; fix landed and demonstrated (2026-12-01)
+
+Church's finishing research (doc committed `29144d7`,
+`docs/riverwood-startmenu-finishing-research-church.md`)
+resolved all three assigned items:
+
+1. **Backdrop/emblem — asset proven.** Vanilla renders a
+   real-time 3D scene behind the transparent-centred
+   SWF. The emblem is `meshes/interface/logo/logo.nif`
+   (Meshes1, 117,206 B): one BSTriShape textured by
+   `textures/interface/objects/logo02_d.dds` +
+   `logo02_n.dds` (Textures4). NO ESM record references
+   it — the path is engine-hardcoded. The NIF has no
+   controllers and no particles: no authored motion, no
+   smoke. Framing / rotation / lighting / fog are
+   engine-code behaviour — OPEN, to be settled against a
+   vanilla reference capture before anything is invented.
+   Implementation shape: spawn the NIF through the
+   existing pipeline as a MainMenu-only backdrop, static
+   and lit first.
+2. **B9 save previews — chain fully specified, NO
+   save-format change.** SWF side: highlight → 750 ms
+   debounce → `PrepSaveGameScreenshot(index, entry)` →
+   host registers the image and fires the registered
+   `ScreenshotReady` callback → the panel loads
+   `img://BGSSaveLoadHeader_Screenshot` into its frame.
+   Host side: capture at save time via the existing
+   screenshot path, downscale to 320×192, store as a
+   SIDECAR (`save-<unix>.shot`) — `list_saves` matches
+   only `save-*.json`, `SAVE_FORMAT_VERSION` untouched,
+   §219 option B fully respected; delete removes the
+   sibling sidecar. Serving is blocker B4: no `img://`
+   handling exists in the vendored Ruffle or the app
+   (grep-proven) — that provider is the implementation
+   work. The host must NOT fire ScreenshotReady when no
+   sidecar exists (pre-B9 saves show the empty frame).
+3. **"$Select" — root cause PROVEN digit-exact, and it
+   was a bug in the B2 rewriter, not missing data.**
+   `rewrite_place_object` read PlaceObject2's flags as
+   TWO bytes; the format has ONE (the second flag byte
+   is PlaceObject3-only). Every PO2 walk started one
+   byte late; the error usually self-compensated (the
+   name cstring re-anchors at its NUL — which is why
+   $ChangeUser/$Back/$Delete/$Yes/$No translated), but
+   on the two PO2 tags placing the panel's Select
+   buttons the drifted name read hit byte 0xD0, the
+   strict UTF-8 check failed, and the per-tag fallback
+   copied those tags verbatim, silently. Church's
+   faithful replica of the buggy walk reproduces the
+   app's own logged stats exactly (44 pool + 10 push);
+   the two missing pushes are precisely the Select ones.
+
+**Fix (Muse, branch `main-menu`, commit `b78d4d5`):**
+header size by version in `rewrite_place_object` (PO2 →
+1 flag byte, PO3 → 2; flags2 only for PO3). The
+synthetic sprite fixture had encoded the same misreading
+(two flag bytes) and is corrected — it now guards the
+true header size. Real-data test asserts the measured
+outcome: **push strings 10 → 12**, no "$Select" literal
+survives, prior coverage intact. swf_translate 5/5;
+full suite **635/0/3**. Desktop demonstration (binary
+built 2026-12-01 03:33 EST, md5 `d9d75689f39f…`,
+freshness-verified): the app log reads "44 pool + 12
+push + 10 edit-text strings translated" and the save
+panel's bottom bar now renders "[Enter] **Select**"
+(screenshot `startmenu-select-fixed-demo-20261201.png`).
+Because every later menu shares this authoring pattern,
+the fix is also a precondition for clean B2 coverage on
+Inventory and beyond. Remaining StartMenu finishing:
+backdrop/emblem, save previews (B9/B4), sound events.
+
+## §223 — GPU skinning §219 verification EXECUTED (Jarvis ran EDI's slot): the corrected gate PASSES, the stock Bevy rule is independently verified (2026-12-01)
+
+EDI's re-scope landed as code (branch `gpu-skinning`,
+commit `5106ced`) but his session ended before it ever
+compiled — three lock attempts over ~90 minutes timed
+out behind the other §219 workstreams (his handoff
+states this plainly; the code was committed uncompiled).
+Jarvis ran the verification in the next coordinated
+slot: `cargo test -p dovah-app --lib gpu_skin` in EDI's
+worktree — **3 passed / 0 failed / 1 ignored**. The
+measured results, from the run's own output:
+
+- **The corrected gate PASSES**
+  (`gpu_feed_matches_corrected_reference`): all 15
+  shapes, full-clip sweep (eighths of the duration + the
+  §214 instants). Worst position Δ **0.000001 m** at the
+  ORIGINAL 1e-3 m bound (not relaxed, per Dylan); bind
+  normal Δ **0.0343°** against the 0.5° tripwire (the
+  §209 feed defect measured 3.0871° on this quantity —
+  it would fail ~6×, so the tripwire still bites); posed
+  normal Δ worst **1.6060°** (t=4.5667; per-instant
+  worsts 1.2490–1.6060°) against the named bound
+  `POSED_NORMAL_BEVY_IT_RULE_BOUND_DEG = 2.0` — the
+  full sweep found no instant worse than §214's
+  measured separation.
+- **The stock GPU normal calculation is independently
+  verified** (`stock_bevy_rule_matches_wesl_transcription`):
+  a literal transcription of Bevy 0.20.1's shipped
+  skinning.wesl/mesh.wesl (cofactor inverse-transpose
+  construction) agrees with the feed's mirror to max
+  Δv **0.0000000 m** and max normal Δ **≤0.04423°**
+  across 136 checks (bind + 8 posed instants × shapes)
+  — the GPU feed provably implements Bevy's stock rule,
+  not merely something 1.61° from the CPU's.
+- **The differential test still passes**
+  (`claiming_paths_select_identical_inputs`).
+- The rule-difference record stands separately at
+  `docs/gpu-skinning-normal-rules.md` on the branch,
+  with the scope bound explicit: the 1.61° figure
+  covers Orgnar + mt_idle + 15 shapes — NOT every
+  Skyrim animation. CPU diagnostic reference untouched
+  (zero changes to the CPU path). Stock Bevy skinning
+  kept; no custom shader (per §219, none is authorized
+  without a demonstrated fidelity requirement).
+
+**Ladder:** Dylan's "completed GPU animation
+comparison" milestone is met at desktop level — gate
+corrected and executed, stock rule independently
+verified, differences recorded separately. The branch
+remains isolated and unmerged; nothing is
+phone-verified. Tangents remain an unmeasured stated
+divergence candidate (EDI's handoff).
