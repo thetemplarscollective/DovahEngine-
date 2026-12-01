@@ -16318,3 +16318,57 @@ Bevy's stock rule absent a demonstrated phone difference);
 from Report #15 (recommend approve). The still-owed
 action items (v0.4.35 phone trials, K captures) are
 restated as actions, not choices.
+
+## §219 — Dylan's decisions on Report #16 (2026-12-01): save format option B; GPU gate correction approved with stock skinning kept; fire close-up diagnostic approved; StartMenu finishing list then Inventory; audio continues (verbatim: goal files, dylan-decisions-report16-20261201.md)
+
+1. **Save format — option B approved.** The single
+   "Player" character entry stands until the character
+   system exists; when character identity is implemented,
+   saves gain name, race, and playtime through a
+   backward-compatible format revision. No invented
+   character metadata. (No work now — the interim is
+   already the implementation, §217.)
+2. **GPU skinning — gate correction approved.** The
+   parity gate may be corrected to account for Bevy's
+   actual normal transformation rule; position tolerances
+   are NOT to be relaxed unnecessarily; the stock GPU
+   normal calculation is to be verified independently and
+   its difference from the CPU rule recorded separately;
+   the 1.61° figure is scoped to the tested clip and
+   meshes, NOT every Skyrim animation. Stock Bevy skinning
+   is kept; NO custom shader without a demonstrated
+   fidelity requirement. Full-actor desktop parity
+   verification continues; the CPU diagnostic reference is
+   preserved. → EDI dispatched (Section: this round).
+3. **Fire — close-up diagnostic approved.** The
+   flame-filling OFF/ON gain-4 diagnostic runs with the
+   authored palette and simulation unchanged; it must
+   measure flame-body colour, cores, clipping, and
+   background spill. Production HDR presentation is NOT
+   approved from a gain test; original Skyrim reference
+   comparisons remain necessary. → Ultron dispatched.
+4. **Menus — StartMenu finishing, then Inventory.**
+   Finish the remaining StartMenu presentation and
+   integration details: original backdrop/emblem,
+   untranslated labels, save previews, sound events, and
+   safe deletion testing. Then begin the original
+   Inventory interface as the next major UI slice. Every
+   original menu remains mandatory (his list restated);
+   original SWF behaviour and real game data; no
+   lookalikes accepted as finished. → Muse's workstream;
+   Church dispatched for the backdrop/B9/"$Select"
+   research.
+5. **Audio — continue.** The approved FFmpeg route for
+   original music and voices continues, and original
+   interface sounds are to be connected to their SWF
+   calls; the audio system must not disappear behind
+   unrelated work.
+6. **Build protection restated.** v0.4.35 stays the
+   isolated GPU experiment; v0.4.36 stays frozen to its
+   manifest; all new work stays outside those builds;
+   the desktop-vs-phone distinction stands.
+
+**Next milestones as Dylan named them:** the completed
+GPU animation comparison, the fire diagnostic verdict,
+meaningful progress on original Inventory, and working
+Skyrim audio playback.
