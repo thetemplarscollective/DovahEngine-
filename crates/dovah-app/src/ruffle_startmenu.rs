@@ -86,9 +86,10 @@
 //!   LOAD stays enabled).
 //! * QUIT: `QuitToDesktop` (no fade) → `AppExit::Success`,
 //!   exactly what the pause stand-in's Quit does.
-//! * `PlaySound([name])` → logged no-op (UI sounds are a
-//!   separate audio workstream; names known: UIMenuOK,
-//!   UIMenuCancel, UIMenuFocus, UIStartNewGame).
+//! * `PlaySound([name])` → the original UI sound via
+//!   audio slice 1's shared `play_ui_sound` (§219 item
+//!   5; names known: UIMenuOK, UIMenuCancel, UIMenuFocus,
+//!   UIStartNewGame).
 //!   `fadeOutStarted` → acknowledged, no action.
 //!   `OpenCreditsMenu` → declined-with-log in this slice
 //!   (creditsmenu.swf is a near-zero-bridge follow-on).
@@ -704,6 +705,12 @@ fn consume_startmenu_calls(
     mut next_state: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut state: ResMut<StartMenuState>,
+    // Optional: a path without the sound plugin (or without
+    // the ESM loaded yet) drops PlaySound calls silently —
+    // same shape as the dialogue consumer.
+    mut sound_player: Option<ResMut<crate::ui_sound::UiSoundPlayer>>,
+    shared_plugin: Option<Res<crate::SharedPlugin>>,
+    mut provider: Option<ResMut<AssetProvider>>,
 ) {
     let pending = {
         let mut guard = calls.0.lock().expect("start menu calls mailbox lock");
@@ -782,9 +789,18 @@ fn consume_startmenu_calls(
                 exit.write(AppExit::Success);
             }
             StartMenuCall::PlaySound(name) => {
-                crate::startup_log::log(&format!(
-                    "ruffle start menu: PlaySound({name}) — logged no-op (audio workstream)"
-                ));
+                // System 13, slice 1 (§219 item 5): play the
+                // original sound through the one shared entry
+                // point (which resolves + logs the chain
+                // itself). The menu's own calls — focus,
+                // activate, back — now reach real audio.
+                if let (Some(player), Some(shared), Some(provider)) = (
+                    sound_player.as_deref_mut(),
+                    shared_plugin.as_deref(),
+                    provider.as_deref_mut(),
+                ) {
+                    crate::ui_sound::play_ui_sound(player, &shared.0, provider, &name);
+                }
             }
             StartMenuCall::FadeOutStarted => {
                 crate::startup_log::log("ruffle start menu: fadeOutStarted");
