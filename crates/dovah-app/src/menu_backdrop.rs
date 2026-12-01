@@ -174,7 +174,11 @@ fn spawn_menu_backdrop(
         .unwrap_or(1.6);
     let visible_width =
         2.0 * distance * (item_model::ITEM_MODEL_FOV * 0.5).tan() * aspect;
-    let pan = Vec3::new(BACKDROP_PAN_FRACTION * visible_width, 0.0, 0.0);
+    // Sign verified by demo12 (2026-12-01): with a positive
+    // pan the emblem rendered RIGHT of centre (~0.72 of the
+    // width); the design places it LEFT, so the offset is
+    // negative in this rig's orientation.
+    let pan = Vec3::new(-BACKDROP_PAN_FRACTION * visible_width, 0.0, 0.0);
     camera_transform.translation += pan;
     light_transform.translation += pan;
     let layer = RenderLayers::layer(BACKDROP_LAYER);
