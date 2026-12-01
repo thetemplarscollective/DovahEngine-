@@ -456,17 +456,31 @@ fn rewrite_clip_actions(
 /// conditional fields to the ClipActions tail (if any)
 /// and rewrite its records. Everything before the tail
 /// is copied byte-exact.
+///
+/// Header sizes differ by version (SWF spec): PO2 has
+/// ONE flag byte, PO3 has TWO. The first version of this
+/// walk read two for both, starting every PO2 walk one
+/// byte late; the drift usually self-compensated (the
+/// name cstring re-anchors at its NUL), but on the two
+/// PlaceObject2 tags placing the save panel's Select
+/// buttons the drifted name read hit a non-UTF-8 byte,
+/// the strict check failed, and the per-tag fallback
+/// copied those tags verbatim — the panel's "$Select"
+/// label survived untranslated (§222, Church's proof:
+/// his replica of the buggy walk reproduces the app's
+/// logged 44 pool + 10 push stats exactly; the fixed
+/// walk yields 12 pushes).
 fn rewrite_place_object(
     data: &[u8],
     is3: bool,
     table: &[(String, String)],
     stats: &mut RewriteStats,
 ) -> Result<Vec<u8>, String> {
-    if data.len() < 4 {
+    if data.len() < 3 || (is3 && data.len() < 4) {
         return Err("place object too short".into());
     }
     let flags1 = data[0];
-    let flags2 = data[1];
+    let flags2 = if is3 { data[1] } else { 0 };
     let has_clip_actions = flags1 & 0x80 != 0;
     if !has_clip_actions {
         return Ok(data.to_vec());
@@ -477,7 +491,7 @@ fn rewrite_place_object(
     let has_cxform = flags1 & 0x08 != 0;
     let has_matrix = flags1 & 0x04 != 0;
     let has_character = flags1 & 0x02 != 0;
-    let mut pos = 2; // Flags.
+    let mut pos = if is3 { 2 } else { 1 }; // Flags.
     pos += 2; // Depth.
     if is3 {
         let has_image = flags2 & 0x80 != 0;
@@ -1079,6 +1093,22 @@ mod tests {
             out.windows(14).any(|w| w == b"Change Profile"),
             "the translated Change Profile string is missing"
         );
+        // Regression (§222): the save panel's Select
+        // buttons are placed by PlaceObject2 tags whose
+        // one-byte flag header the first walk misread as
+        // two — those tags fell back to verbatim copies
+        // and "$Select" reached the screen raw. With the
+        // header size right, both pushes translate: the
+        // measured push count is 12 (was 10) and no
+        // "$Select" literal survives anywhere.
+        assert_eq!(
+            stats.push_strings_changed, 12,
+            "expected the 10 main-list pushes + the 2 recovered Select pushes"
+        );
+        assert!(
+            !out.windows(7).any(|w| w == b"$Select"),
+            "the $Select literal survived somewhere in the output"
+        );
     }
 
     #[test]
@@ -1106,9 +1136,12 @@ mod tests {
         clip.extend_from_slice(&0u32.to_le_bytes());
         // PlaceObject2: HasClipActions|HasCharacter,
         // depth 1, character 5, then the clip actions.
+        // ONE flag byte — the format's real header (the
+        // second flag byte is PlaceObject3-only; this
+        // fixture originally wrote two, mirroring the
+        // walk's own misreading, §222).
         let mut place: Vec<u8> = Vec::new();
         place.push(0x82);
-        place.push(0x00);
         place.extend_from_slice(&1u16.to_le_bytes());
         place.extend_from_slice(&5u16.to_le_bytes());
         place.extend_from_slice(&clip);
