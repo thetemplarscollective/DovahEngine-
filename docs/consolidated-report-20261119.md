@@ -16546,3 +16546,51 @@ verified, differences recorded separately. The branch
 remains isolated and unmerged; nothing is
 phone-verified. Tangents remain an unmeasured stated
 divergence candidate (EDI's handoff).
+
+## §224 — Fire close-up diagnostic (§219): gain ×4 at a flame-filling viewpoint does NOT recover the vanilla orange read — verdict now decisive (Ultron, 2026-12-01)
+
+Ultron's handoff committed on main (`c3a7f2e`,
+`docs/riverwood-fire-closeup-diag-ultron.md`; Jarvis
+verified the commit and artifacts on disk). The §212
+diagnostic (`DOVAH_FIRE_DIAG_HDR_EMISSIVE=4`, palette
+and simulation unchanged) rerun at a flame-filling
+viewpoint: eye (−7.33, 1.05, 1.55) looking at the inn
+fire-pit centre from 1.63 m, 60 frames, 1280×720.
+Binary freshness-verified (md5 `2820685e1ff3…`, code at
+`29144d7`); arm integrity proven (placement lines
+identical between arms; the DIAGNOSTIC line appears in
+the ON log only). Measurements (Ultron's script,
+unchanged from the first attempt):
+
+- **Coverage 80,253 px = 8.708% of frame — 27.7× §212's
+  0.314%.** The weak-evidence bound that hedged §212 is
+  discharged.
+- **Flame body:** mean RGB (76.5, 62.9, 53.8) OFF →
+  (93.0, 81.0, 72.9) ON. Per channel: R +21.6%, G
+  +28.8%, **B +35.5%** — blue rises fastest; the R−B
+  spread narrows 22.7 → 20.1; hue-of-mean unmoved
+  (23.3° → 23.5°).
+- **Cores:** brightest flame pixel (195, 135, 81) →
+  (242, 195, 142) — brighter and LESS saturated
+  (R−B 114 → 100). **0.000% of the frame at 255 in
+  either arm** — nothing clips even at ×4; low-alpha
+  blending over the dark pit caps the composite.
+- **Background spill:** 0.000% of 774,325 background
+  pixels changed >8 (mean |diff| 0.0079) — the pair is
+  clean; every measured change is the gain's own.
+
+**Verdict (as §219 framed it): No.** Emissive gain at a
+flame-filling viewpoint makes the pale particle colour
+brighter and more dominant, not more orange. §195's
+arbitration is confirmed decisively: the defect is the
+missing HDR emissive + tonemap + bloom presentation,
+not colour magnitude. Per Dylan's §219 condition,
+production HDR presentation is NOT approved on the
+basis of this test — original Skyrim reference
+comparisons remain necessary, and none exists yet.
+Unproven: vanilla's actual pixel values, HDR/bloom
+behaviour, other fires and viewpoints, everything
+phone-side. Artifacts: `~/workspace/clock-renders/
+inn-fire-closeup-{off,on}.png`, `…-crop-pair.png`,
+`inn-fire-closeup-measurements.json`. Dylan's named
+milestone "the fire diagnostic verdict" is delivered.
