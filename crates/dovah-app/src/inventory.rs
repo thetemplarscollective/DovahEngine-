@@ -1463,8 +1463,14 @@ impl Plugin for InventoryPlugin {
                     diag_inventory_window,
                     crate::texdecode::diag_texture_activity,
                     refresh_inventory_ui,
-                    inventory_keys,
-                    inventory_drop_key,
+                    // While the original SWF inventory is the
+                    // visible UI (§194), its input systems stand
+                    // down — input reaches exactly one UI. The
+                    // toggle above stays ungated: it owns
+                    // InventoryOpen, which the OG player follows.
+                    inventory_keys.run_if(crate::ruffle_inventory::not_ruffle_inventory_active),
+                    inventory_drop_key
+                        .run_if(crate::ruffle_inventory::not_ruffle_inventory_active),
                     rebuild_doll_if_dirty,
                     crate::item_model::spawn_item_model_on_open,
                     crate::item_model::rebuild_item_model_on_selection,
@@ -1983,7 +1989,12 @@ fn refresh_inventory_ui(
 /// equip a weapon/armor piece, eat food, drink a potion. Books,
 /// keys, and clutter have no E action yet (reading is a later
 /// milestone). Returns true when something happened.
-fn primary_action(
+///
+/// `pub(crate)`: the original-SWF inventory player
+/// (`ruffle_inventory`) routes its `ItemSelect` through this same
+/// function, so the OG menu and the stand-in can never disagree
+/// about what selecting an item does.
+pub(crate) fn primary_action(
     inventory: &mut Inventory,
     catalog: &ItemCatalog,
     selected: &SelectedItem,

@@ -49,7 +49,7 @@ pub struct CallRecord {
 /// ExternalInterfaceProvider>`, then `Rc`'d inside the player), so
 /// the harness keeps an `Arc` clone of this state to read the log
 /// back after a run.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ProviderState {
     /// Every SWF→game call received, in order.
     pub calls: Vec<CallRecord>,
@@ -58,6 +58,27 @@ pub struct ProviderState {
     pub callbacks_available: Vec<String>,
     /// How many synchronous `"respond"` invocations were delivered.
     pub responds_sent: u32,
+    /// Whether `RequestItemCardInfo` gets the canned synchronous
+    /// answer (probe behaviour, default `true`). The real inventory
+    /// player sets this `false`: the canned card is another item's
+    /// data, and a wrong card must never render. The call is still
+    /// logged; the host answers through the registered
+    /// `UpdateItemCardInfo` callback once it has read the actual
+    /// selection (the UID respond route is synchronous-only, but
+    /// the registered-callback route is how every other host→SWF
+    /// feed already travels).
+    pub answer_item_card_info: bool,
+}
+
+impl Default for ProviderState {
+    fn default() -> Self {
+        Self {
+            calls: Vec::new(),
+            callbacks_available: Vec::new(),
+            responds_sent: 0,
+            answer_item_card_info: true,
+        }
+    }
 }
 
 /// The M1 stub provider: log everything, answer what can be canned.
@@ -165,7 +186,9 @@ impl ExternalInterfaceProvider for StubProvider {
         // lookup, but with an OBJECT payload (proves objects cross
         // the respond path, which M1's string-only round trip did
         // not).
-        if name == "RequestItemCardInfo" {
+        if name == "RequestItemCardInfo"
+            && self.state.lock().expect("provider state lock").answer_item_card_info
+        {
             let uid = args.first().cloned().unwrap_or(Value::Undefined);
             if let Some(callback) = context.external_interface.get_callback("respond") {
                 callback.call(context, "respond", [uid, Self::canned_item_card()]);

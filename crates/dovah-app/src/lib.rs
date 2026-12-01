@@ -130,6 +130,7 @@ mod ruffle;
 /// registered by `ruffle_dialogue::RuffleDialoguePlugin`, which
 /// is added on both app paths (same shape as `ruffle`).
 mod ruffle_dialogue;
+mod ruffle_inventory;
 mod ruffle_startmenu;
 mod menu_backdrop;
 mod save;
@@ -1402,6 +1403,9 @@ fn run() -> Result<(), String> {
                 // `--ruffle-dialogue` override below decides
                 // whether it draws on this path.
                 .add_plugins(ruffle_dialogue::RuffleDialoguePlugin)
+                // The original Skyrim inventory menu (Ruffle,
+                // §194) — always added, like the dialogue.
+                .add_plugins(ruffle_inventory::RuffleInventoryPlugin)
                 // System 13, slice 1: the original UI sounds —
                 // the PlaySound consumer the three Ruffle
                 // bridges feed (see ui_sound.rs).
@@ -1775,6 +1779,10 @@ fn build_windowed_app(
         // the first load starts when the menu hands over.
         .add_plugins(ruffle_startmenu::RuffleStartMenuPlugin)
         .add_plugins(menu_backdrop::MenuBackdropPlugin)
+        // The original Skyrim inventory menu (Ruffle, §194):
+        // follows the stand-in's InventoryOpen; the stand-in
+        // stays as the fallback when the OG player cannot build.
+        .add_plugins(ruffle_inventory::RuffleInventoryPlugin)
         // System 13, slice 1: the original UI sounds — the
         // PlaySound consumer the three Ruffle bridges feed
         // (see ui_sound.rs).
