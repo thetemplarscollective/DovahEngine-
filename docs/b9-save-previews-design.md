@@ -88,11 +88,33 @@ sidecar → do nothing (no callback).
    unit-testable: downscale + sidecar naming + delete
    pairing). Invisible until slice 2 — acceptable, it is
    the data half and can be verified on disk.
-2. **B4 provider** (vendored patch 0010 + host consumer
-   for `PrepSaveGameScreenshot`). Acceptance: the demo
+2. **B4 provider** (host consumer for
+   `PrepSaveGameScreenshot`). Acceptance: the demo
    shows the real captured frame inside the panel's
    screenshot box for a post-B9 save, and the empty frame
    for a pre-B9 save.
+
+**Slice-2 shape (scoped 2026-12-01):** the harness's
+`MemoryNavigatorBackend::fetch`
+(`crates/ruffle-harness/src/navigator.rs`) already
+special-cases one in-memory URL — the synthesized
+fontlib — and falls back to disk for the rest. The
+`img://` name gets the same treatment: the backend
+carries a shared image slot (`Arc<Mutex<Option<Vec<u8>>>>`,
+PNG bytes); fetch answers `img://BGSSaveLoadHeader_Screenshot`
+from the slot with the existing `MemoryResponse` type.
+Flow: consumer resolves the index against the fed
+snapshot → reads the sibling `.shot` → PNG-encodes the
+320×192 RGB → a feed-mailbox entry carries it to the
+render system, which sets the navigator slot and then
+fires the registered `ScreenshotReady` callback (order
+matters: the panel loads the URL when the callback
+lands). No sidecar → no feed entry, no callback (the
+designed empty frame). To verify while building: the
+loader routes a fetched PNG to the image path for a
+loadClip target (content sniffing), and the app's PNG
+encode path (the `image` crate is already in the tree
+via Bevy).
 
 Phone behaviour (capture cost on the S25) is part of the
 phone verdict when the menu reaches a phone build; the

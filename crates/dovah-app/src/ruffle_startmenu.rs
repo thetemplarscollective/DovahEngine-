@@ -974,6 +974,14 @@ fn consume_startmenu_calls(
                                     "ruffle start menu: DeleteSave({index}) — deleted {}",
                                     path.display()
                                 ));
+                                // B9: the preview sidecar
+                                // dies with its save
+                                // (best-effort; a missing
+                                // sidecar is the normal
+                                // pre-B9 case).
+                                let sidecar =
+                                    crate::save::preview_sidecar_path(&path);
+                                let _ = std::fs::remove_file(&sidecar);
                                 fed_saves.0.remove(index);
                             }
                             Err(e) => {

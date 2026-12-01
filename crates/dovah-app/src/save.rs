@@ -253,6 +253,59 @@ fn save_filename(unix: u64) -> String {
     format!("{SAVE_PREFIX}{unix}.json")
 }
 
+/// Save-preview dimensions (B9): the SE ESS header's
+/// screenshot size; the StartMenu panel stretches the
+/// image to its frame. Previews live in a SIDECAR file
+/// next to the save (`save-<unix>.shot`) — the save
+/// format itself is unchanged (§219 option B).
+pub const SAVE_PREVIEW_WIDTH: u32 = 320;
+pub const SAVE_PREVIEW_HEIGHT: u32 = 192;
+
+/// The preview sidecar path for a save file path:
+/// `save-<unix>.json` → `save-<unix>.shot`,
+/// `autosave.json` → `autosave.shot`.
+pub fn preview_sidecar_path(save_path: &Path) -> PathBuf {
+    save_path.with_extension("shot")
+}
+
+/// Box-downscale an RGBA8 frame to the preview size,
+/// dropping alpha. Returns exactly
+/// `SAVE_PREVIEW_WIDTH * SAVE_PREVIEW_HEIGHT * 3` bytes
+/// (RGB). A wrong-sized input returns an empty Vec —
+/// callers treat that as "no preview", never a panic.
+pub fn downscale_to_preview(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+        return Vec::new();
+    }
+    let (pw, ph) = (SAVE_PREVIEW_WIDTH as usize, SAVE_PREVIEW_HEIGHT as usize);
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u8; pw * ph * 3];
+    for oy in 0..ph {
+        let y0 = oy * h / ph;
+        let y1 = ((oy + 1) * h / ph).max(y0 + 1).min(h);
+        for ox in 0..pw {
+            let x0 = ox * w / pw;
+            let x1 = ((ox + 1) * w / pw).max(x0 + 1).min(w);
+            let mut sum = [0u64; 3];
+            let mut count = 0u64;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = (sy * w + sx) * 4;
+                    sum[0] += rgba[i] as u64;
+                    sum[1] += rgba[i + 1] as u64;
+                    sum[2] += rgba[i + 2] as u64;
+                    count += 1;
+                }
+            }
+            let o = (oy * pw + ox) * 3;
+            out[o] = (sum[0] / count) as u8;
+            out[o + 1] = (sum[1] / count) as u8;
+            out[o + 2] = (sum[2] / count) as u8;
+        }
+    }
+    out
+}
+
 /// Write a save file (creates the dir). Returns the path.
 pub fn write_save(dir: &Path, data: &SaveData) -> std::io::Result<PathBuf> {
     write_save_as(dir, data, &save_filename(data.saved_at_unix))
@@ -580,6 +633,7 @@ impl SaveCaptureParams<'_, '_> {
 /// available yet — a save before the first scene loads has
 /// nothing to capture.
 fn write_save_on_request(
+    mut commands: Commands,
     mut requested: ResMut<SaveRequested>,
     mut save_list: ResMut<SaveList>,
     save_dir: Option<Res<SaveDir>>,
@@ -601,6 +655,9 @@ fn write_save_on_request(
     match write_save(&dir.0, &data) {
         Ok(path) => {
             crate::startup_log::log(&format!("saved: {}", path.display()));
+            // B9 slice 1: capture the preview sidecar for
+            // the menu's save list (async, best-effort).
+            crate::save_preview::request_save_preview(&mut commands, path);
             save_list.saves = list_saves(&dir.0);
             dirty.0 = true;
         }
@@ -925,6 +982,50 @@ impl Plugin for SavePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_sidecar_path_swaps_the_extension() {
+        assert_eq!(
+            preview_sidecar_path(Path::new("/saves/save-1794796467.json")),
+            PathBuf::from("/saves/save-1794796467.shot")
+        );
+        assert_eq!(
+            preview_sidecar_path(Path::new("/saves/save-autosave.json")),
+            PathBuf::from("/saves/save-autosave.shot")
+        );
+    }
+
+    #[test]
+    fn downscale_to_preview_averages_and_drops_alpha() {
+        // 640x384 solid (10, 20, 30) -> every preview
+        // pixel is exactly that colour, RGB only.
+        let frame = vec![10u8, 20, 30, 255].repeat(640 * 384);
+        let out = downscale_to_preview(&frame, 640, 384);
+        assert_eq!(
+            out.len(),
+            (SAVE_PREVIEW_WIDTH * SAVE_PREVIEW_HEIGHT * 3) as usize
+        );
+        assert!(out.chunks_exact(3).all(|p| p == [10, 20, 30]));
+        // Left half red, right half blue at exactly the
+        // preview's own size: the halves survive 1:1.
+        let mut frame = Vec::new();
+        for _y in 0..SAVE_PREVIEW_HEIGHT {
+            for x in 0..SAVE_PREVIEW_WIDTH {
+                if x < SAVE_PREVIEW_WIDTH / 2 {
+                    frame.extend_from_slice(&[200, 0, 0, 255]);
+                } else {
+                    frame.extend_from_slice(&[0, 0, 200, 255]);
+                }
+            }
+        }
+        let out = downscale_to_preview(&frame, SAVE_PREVIEW_WIDTH, SAVE_PREVIEW_HEIGHT);
+        let mid = (SAVE_PREVIEW_WIDTH / 2) as usize;
+        assert_eq!(&out[0..3], &[200, 0, 0]);
+        assert_eq!(&out[mid * 3..mid * 3 + 3], &[0, 0, 200]);
+        // A wrong-sized buffer is "no preview", not a panic.
+        assert!(downscale_to_preview(&[0u8; 16], 640, 384).is_empty());
+        assert!(downscale_to_preview(&[], 0, 0).is_empty());
+    }
 
     fn test_dir(name: &str) -> PathBuf {
         let dir =

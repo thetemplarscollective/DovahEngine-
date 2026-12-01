@@ -132,6 +132,7 @@ mod ruffle;
 mod ruffle_dialogue;
 mod ruffle_startmenu;
 mod save;
+mod save_preview;
 mod swf_translate;
 mod ui_sound;
 /// Sawmill blade: the blade spins through its authored
@@ -2958,6 +2959,14 @@ fn door_transition(
     // the proximity edge / swinging-door crossing rule mean
     // loading it never fires the transition again at once.
     if let Some(dir) = &save_dir {
+        // B9 slice 1: request the autosave's preview
+        // capture BEFORE the transition proceeds, so the
+        // readback races from the doorway frame (best
+        // effort — see save_preview.rs).
+        save_preview::request_save_preview(
+            &mut commands,
+            dir.0.join(save::AUTOSAVE_FILENAME),
+        );
         save::write_autosave_now(&dir.0, &capture);
     }
     // Order 6: transition-peak instrumentation. The despawn
