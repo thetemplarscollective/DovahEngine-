@@ -16906,3 +16906,50 @@ and the imported characters never register. The player's prep
 thread must stage the components under their exact import-URL
 names (recorded in the design doc). Next: step 2, the
 ruffle_inventory.rs player against the stand-in's real state.
+
+### §232 — Inventory step 2 IMPLEMENTED (2026-12-01): ruffle_inventory.rs, the original menu over real state
+
+On main-menu (21dd05a), suite 644 passed / 0 failed / 3 ignored
+(639 baseline + 5 new). The module clones the phone-verified
+dialogue player's architecture (shared-device render-world
+player, mailboxes, rebuild-on-open, stand-in as fallback):
+
+- Prep on first InGame entry: all five files via
+  read_file_latest (Patch wins, §230), B2-rewritten in memory,
+  the three components staged case-exact under
+  <data>/dovahengine-staging/inventory/ (§231's rule), fontlib
+  synthesized. Any failure leaves the assets absent and the
+  stand-in in charge — no partial OG state.
+- Feed: SetCategoriesList triples, entryList built from the real
+  Inventory + ItemCatalog (entries carry equipState and a
+  host-only formId), UpdatePlayerInfo with carry weight and gold
+  from the Inventory resource itself (the acceptance numbers),
+  armor/damage derived from equipped catalog defs,
+  health/magicka/stamina at the engine's current base-100 actor
+  model (labelled in the module docs). Re-feeds on the
+  inventory's change tick, so equips/drops/pickups refresh the
+  open menu.
+- Selection: ItemSelect, ItemDrop, and RequestItemCardInfo all
+  resolve through the movie's own selectedEntry.formId (patch
+  0010). The card answer goes through the registered
+  UpdateItemCardInfo callback with the REAL card; the harness
+  provider's canned synchronous answer is disabled for this
+  player via a new ProviderState flag (default unchanged for
+  probes) — a wrong item's card never renders, even for a frame.
+- Actions run through the stand-in's own operations
+  (primary_action — now pub(crate) — for ItemSelect, drop_item
+  for ItemDrop), so the two UIs cannot disagree. CloseMenu
+  clears InventoryOpen; PlaySound plays through ui_sound;
+  SaveIndices survives across opens for RestoreIndices.
+- The stand-in's inventory_keys / inventory_drop_key stand down
+  while the OG menu is visible (run condition); its toggle stays
+  ungated — it owns InventoryOpen, which the OG player follows.
+- Disclosed gaps, logged in-engine and never faked: B8 (the
+  card's 3D preview — UpdateItem3D and friends are received and
+  logged once; the model area stays empty until the B8
+  sub-slice), ShowTweenMenu (separate menu slice), mouse-wheel
+  list scrolling (the harness has no wheel event yet).
+
+Next: step 3, the desktop demonstration (open with B in-game,
+equip/drop against real state, bottom-bar numbers against the
+stand-in's), then the B8 sub-slice.
