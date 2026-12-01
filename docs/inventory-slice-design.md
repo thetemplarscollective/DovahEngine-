@@ -190,3 +190,21 @@ misses). The prep thread therefore stages the components under
 their EXACT import-URL names. With case-exact staging of the Patch
 copies, the M3 feed sequence lands end-to-end and patch 0010 reads
 the selection back (proof run, §231).
+
+**B8 design sketch (researched 2026-12-01, for step 4):**
+`UpdateItem3D` carries ONE boolean — show/hide the engine-side
+3D item view for the current selection; no index, no model path
+(the engine tracks selection itself). `ZoomItemModel([delta])`
+is wheel zoom; `StartMouseRotation`/`StopMouseRotation` bracket
+drag rotation. The SWF has no 3D placeholder clip: the card's
+model area is transparent and the engine's render shows through
+— the same composite the StartMenu backdrop proved (§228). So
+B8 = a dedicated render-layer camera + the existing
+item_model.rs loading path, framed so the model lands in the
+ItemCard's model rectangle on the 1280×720 stage, visible only
+while UpdateItem3D(true) holds. Selection sync: the render side
+already resolves selectedEntry.formId when answering
+RequestItemCardInfo — it will note selection changes into the
+calls mailbox so the main world keeps the stand-in's
+SelectedItem resource (which item_model's systems read) in step.
+Zoom/rotation drive the rig's existing yaw/zoom state.
