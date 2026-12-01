@@ -16199,3 +16199,99 @@ reinstalled); every trusted binary was
 md5/mtime-verified per §210 (final build:
 2026-11-30 21:27 EST, 2,077,954,184 B, md5
 57887f8f9a04…).
+
+## §217 — Menu milestone 2, second half LANDED + DESKTOP-DEMONSTRATED: the save-list feed works end to end; a milestone-1 bridge gap found by the demo (CONTINUE/NEW presses need host confirm answers) closed in the same slice (2026-12-01)
+
+Code: branch `main-menu` commit `9241ae0` (worktree
+`~/workspace/dovah-menu-wt`, NOT merged). Design of record:
+`docs/menu-m2-savelist-design.md` in that commit (researched
+from the Patch `StartMenu.as` / `SaveLoadPanel.as`). Suite:
+dovah-app --lib **635 passed / 0 failed / 3 ignored** (run
+twice — before and after the confirm-answer addition).
+Demonstration binary: built 2026-12-01 00:23 EST,
+2,078,714,496 B, md5 `28bdef480355…` (freshness-verified
+per §210; two builds and one demo run were lost to VM
+replacements during the evening and re-run).
+
+**The feed (as designed, §216's pending half).** LOAD press
+→ `PopulateCharacterList` → the render world writes the
+panel's `entryList` and calls
+`onFillCharacterListComplete(true)`; character pick →
+`CharacterSelected` → the main world snapshots the saves
+newest-first (`StartMenuFedSaves`) and the render world
+feeds them, then `onSaveLoadBatchComplete(true, n, n)`;
+save pick → `IsOKtoLoad(i)` → host answers
+`ConfirmOKToLoad` → the SWF's own confirm screen →
+`LoadGame(i)` resolves against the snapshot into the same
+boot-load path as CONTINUE. `DeleteSave(i)` deletes the
+snapshot's file for real; `DoDeleteSaveUISanityCheck` is
+answered from a fresh post-delete scan (any save left =
+CONTINUE lives and LOAD stays enabled). The entryList's
+live clip path — `MenuHolder.Menu_mc.SaveLoadListHolder.List_mc`
+— was resolved with the §216 patch-0009 `clip_children`
+diagnostic (the holder carries both a `SaveLoadList_mc`
+property and a `List_mc` child; the AS reference is
+authoritative for the latter). Entry fields: save `text` =
+location, `level`, `dateString` = display date;
+`name`/`raceName`/`playTime` do not exist in the save
+format and stay undefined (the panel blanks them by
+design).
+
+**The one-character disclosure (for Dylan, next report).**
+The format holds exactly one implicit character, so the
+character stage feeds ONE entry — `text` "Player" (the
+engine's own term for the character throughout save.rs),
+id 0, flags 0 — whose saves are all saves. If character
+names ever enter the format, the feed groups by name with
+no SWF-side change. The character name / race / play-time
+question rides the next report with this as the interim
+truthful shape.
+
+**Gap found by the first demo run, closed in the slice.**
+A CONTINUE or NEW itemPress only NOTIFIES the host
+(`GameDelegate.call("CONTINUE")` / `("NEW")` from
+`onMainButtonPress`); the host must answer via the
+registered `ConfirmContinue` / `ConfirmNewGame` callbacks
+(both → `ShowConfirmScreen(text)`, one string →
+MAIN_CONFIRM_STATE → the post-fade calls milestone 1
+already consumes). The keyboard accept path reaches the
+confirm internally — which is why §208/§216's Return-key
+demos worked — but taps, the phone's only input, cannot.
+CONTINUE is answered with the game's own translation-table
+sentence, passed resolved ("Load this game? All unsaved
+progress will be lost." — B2 rewrites SWF constants, not
+host-passed strings); NEW with "Start a new game?" (no
+table sentence exists; the wording is host data in vanilla
+too). Without this fix, phone CONTINUE and NEW were dead.
+
+**Demonstration (desktop, Xvfb + lavapipe, clicks only —
+demo scripts run-menu-demo5b/5c/5d).** Click LOAD →
+character list showing "Player" → click it →
+`CharacterSelected — feeding 4 save(s)` → the save list
+renders the four real saves by location (Sleeping Giant
+Inn / Riverwood (5, -11) / Sleeping Giant Inn / Sleeping
+Giant Inn) with the panel's [T] Character Selection /
+[X] Delete prompts → click the first save →
+`IsOKtoLoad(0)` answered → the SWF's confirm screen
+"Load this game?" [Enter] Yes / [Tab] No → click Yes →
+`LoadGame(0) — save …/save-1794796467.json queued for
+boot load` → the engine's loading screen: "Loading the
+Sleeping Giant Inn...". Screenshots (goal files):
+`startmenu-m2-characterlist-demo-20261201.png`,
+`startmenu-m2-savelist-demo-20261201.png`,
+`startmenu-m2-loadconfirm-demo-20261201.png`,
+`startmenu-m2-loadgame-loading-demo-20261201.png`.
+
+**Bounded residuals.** (1) The panel's bottom-bar help
+shows a raw "$Select" — one SWF string the B2 rewriter
+does not reach (the main list's bar translated fine);
+cosmetic, a B2-coverage follow-on. (2) The delete path is
+implemented and unit-covered but was not exercised live
+(it destroys a real save; it will be demoed against a
+throwaway profile or on the phone build). (3) Save
+screenshots remain B9 (the panel's frame renders empty,
+as designed). (4) The emblem/backdrop item from §216 is
+unchanged. **Ladder: milestone 2 (both halves) is
+IMPLEMENTED + desktop-demonstrated; phone UNVERIFIED** —
+it rides the next phone build after the v0.4.35 trials
+conclude, per the protected-build rules.
