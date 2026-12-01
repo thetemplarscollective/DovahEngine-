@@ -2825,6 +2825,7 @@ dependencies = [
  "dovah-papyrus",
  "dovah-pex",
  "dovah-strings",
+ "flate2",
  "image",
  "jni 0.21.1",
  "libc",

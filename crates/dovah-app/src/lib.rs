@@ -132,6 +132,7 @@ mod ruffle;
 mod ruffle_dialogue;
 mod ruffle_startmenu;
 mod save;
+mod swf_translate;
 /// Sawmill blade: the blade spins through its authored
 /// keyframed performance from its NIF's direct
 /// `NiTransformController` (private — same shape as `mill`).

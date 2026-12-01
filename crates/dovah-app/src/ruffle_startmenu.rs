@@ -27,14 +27,22 @@
 //! * On settle: `InitExtensions` (root call — registers every
 //!   GameDelegate callback), `SetPlatform(0)` (root call, the
 //!   dialogue-proven two-arg form), then `sendMenuProperties`
-//!   (a registered callback → `harness.call`) with the seven
-//!   arguments `setupMainMenu` reads: show-QUIT = true,
-//!   saves-exist = real (`list_saves` non-empty), version =
-//!   the engine's real version (NOT Bethesda's "1.5.97.0" —
-//!   the string is host-owned data and printing theirs would
-//!   claim a binary we are not), PressStart = false, DLC =
-//!   false, HELP = false, MODS = false (absent entries are
-//!   the truthful state; Church §3.2, Dylan may overrule).
+//!   (a registered callback → `harness.call`) with the NINE
+//!   arguments the PATCH menu's `setupMainMenu` reads
+//!   (milestone 2 correction, §216 — the Interface-era
+//!   decompile has seven; the Patch file the engine actually
+//!   loads has nine): show-QUIT = true, saves-exist = real
+//!   (`list_saves` non-empty), version = the engine's real
+//!   version (NOT Bethesda's "1.5.97.0" — the string is
+//!   host-owned data and printing theirs would claim a
+//!   binary we are not), PressStart = false, DLC = false,
+//!   HELP = false, MODS = false (absent entries are the
+//!   truthful state; Church §3.2, Dylan may overrule),
+//!   CREATION CLUB = false, signed-in = true (`_NeedsLogin
+//!   Screen = !arguments[8]` — with the flag missing the
+//!   menu parks in LOGIN_STATE awaiting a Bethesda.net
+//!   login that never comes, which is exactly what
+//!   milestone 1 shipped).
 //! * NEW: the SWF shows its own confirm screen, plays
 //!   `UIStartNewGame`, fades out, and only THEN calls
 //!   `StartNewGame` (the `FadeOutAndCall` handshake — the
@@ -128,6 +136,10 @@ const STARTMENU_SWF_PATH: &str = "interface/startmenu.swf";
 /// The game path of the fonts file (same file the HUD and
 /// dialogue use).
 const FONTS_SWF_PATH: &str = "interface/fonts_en.swf";
+/// The game path of the UI translation table (B2): the
+/// `$TOKEN` → display-string pairs the vanilla GFx
+/// translator resolves menu text through.
+const TRANSLATE_ENGLISH_PATH: &str = "interface/translate_english.txt";
 
 /// The game's data directory, inserted by `run()` before the
 /// app branches. The start menu's asset thread builds its own
@@ -395,9 +407,46 @@ impl Plugin for RuffleStartMenuPlugin {
 /// a sizing refinement rides with the phone batch).
 fn prepare_startmenu_assets(data_dir: &std::path::Path) -> Result<StartMenuAssets, String> {
     let mut provider = AssetProvider::new(data_dir);
-    let startmenu_swf = provider
+    let startmenu_swf_raw = provider
         .read_file_latest(STARTMENU_SWF_PATH)
         .ok_or_else(|| format!("{STARTMENU_SWF_PATH} not found in the game data"))?;
+    // B2 (milestone 2): rewrite the SWF's `$TOKEN` string
+    // constants with the game's own translation table, at
+    // load, in memory (see `swf_translate`). Any failure
+    // falls back to the raw bytes — the menu still boots,
+    // its tokens untranslated.
+    let startmenu_swf = match provider.read_file_latest(TRANSLATE_ENGLISH_PATH) {
+        Some(table_bytes) => {
+            let table = crate::swf_translate::parse_translate_table(&table_bytes);
+            match crate::swf_translate::rewrite_swf_strings(&startmenu_swf_raw, &table) {
+                Ok((rewritten, stats)) => {
+                    crate::startup_log::log(&format!(
+                        "start menu: B2 string rewrite applied ({} table pairs; \
+                         {} pool + {} push + {} edit-text strings translated)",
+                        table.len(),
+                        stats.pool_strings_changed,
+                        stats.push_strings_changed,
+                        stats.edit_texts_changed,
+                    ));
+                    rewritten
+                }
+                Err(e) => {
+                    crate::startup_log::log(&format!(
+                        "start menu: B2 string rewrite failed ({e}); \
+                         booting with untranslated tokens"
+                    ));
+                    startmenu_swf_raw
+                }
+            }
+        }
+        None => {
+            crate::startup_log::log(
+                "start menu: translate_english.txt not found; \
+                 booting with untranslated tokens",
+            );
+            startmenu_swf_raw
+        }
+    };
     let fonts_swf = provider
         .read_file_latest(FONTS_SWF_PATH)
         .ok_or_else(|| format!("{FONTS_SWF_PATH} not found in the game data"))?;
@@ -850,6 +899,23 @@ fn ruffle_startmenu_render_system(
                     Value::Bool(false), // arg4: DLC entry off
                     Value::Bool(false), // arg5: HELP entry off (slice)
                     Value::Bool(false), // arg6: MOD MANAGER entry off
+                    // The Patch menu's setupMainMenu takes
+                    // NINE arguments (measured from the Patch
+                    // StartMenu.as, milestone 2): arg7 is the
+                    // CREATION CLUB entry (off — its own
+                    // slice), arg8 is the signed-in flag:
+                    // `_NeedsLoginScreen = !arguments[8]`.
+                    // Milestone 1 sent only seven, so arg8 was
+                    // undefined, the menu decided a Bethesda
+                    // .net login was needed and entered
+                    // LOGIN_STATE — an early return with no
+                    // state animation, no focus, no input —
+                    // and waited forever (§216). arg8 = true:
+                    // the host asserts a signed-in profile
+                    // (the offline engine has no Bethesda.net
+                    // flow; Change Profile remains a label).
+                    Value::Bool(false), // arg7: CREATION CLUB entry off
+                    Value::Bool(true), // arg8: signed in → no login screen
                 ],
             );
             *initialized = true;

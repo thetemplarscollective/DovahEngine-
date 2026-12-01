@@ -20,6 +20,9 @@ path = "src/main.rs"
 # android.app.NativeActivity (no extra AARs). Inert on desktop.
 bevy = { version = "0.20", features = ["android-native-activity"] }
 dovah-bsa = { path = "../dovah-bsa" }
+# flate2: CWS decompression for the B2 SWF string rewrite
+# (swf_translate). Already in the lock via dovah-bsa.
+flate2 = "1"
 dovah-esm = { path = "../dovah-esm" }
 dovah-nif = { path = "../dovah-nif" }
 dovah-hkx = { path = "../dovah-hkx" }

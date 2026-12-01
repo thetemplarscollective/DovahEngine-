@@ -998,10 +998,129 @@ impl Harness {
         "DialogueMenu_mc.SubtitleText",
     ];
 
+    /// Drive the start menu exactly as the app does
+    /// (milestone 1/2): `InitExtensions` → `SetPlatform(0)`
+    /// → `sendMenuProperties` (QUIT shown, saves exist,
+    /// engine version, PressStart/DLC/HELP/MODS off). The
+    /// probe question (milestone 2): `setupMainMenu` is
+    /// proven to run to completion in the app (the version
+    /// text lands), the entry list is populated — yet no
+    /// rows render and the menu ignores input. The state
+    /// paths below read the menu clip's timeline position
+    /// and the MainList's geometry/visibility to tell a
+    /// stuck state-animation from a list-render fault.
+    pub fn drive_startmenu_demo(&mut self) {
+        self.call_root_function("InitExtensions", vec![]);
+        self.call_root_function(
+            "SetPlatform",
+            vec![Value::Number(0.0), Value::Bool(false)],
+        );
+        self.call(
+            "sendMenuProperties",
+            vec![
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::String("0.4.35".to_string()),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Bool(false),
+                // Patch menu (Anniversary-era) takes NINE
+                // args: [7] = Creation Club entry, [8] =
+                // signed-in flag — `_NeedsLoginScreen =
+                // !arguments[8]`. With only seven args the
+                // menu entered LOGIN_STATE and waited forever
+                // for a Bethesda.net login (the milestone-1/2
+                // "list never appears" defect).
+                Value::Bool(false),
+                Value::Bool(true),
+            ],
+        );
+        // Isolation probe (env-gated): command the menu clip's
+        // timeline directly, separating "StartState never
+        // issued the goto" from "Ruffle's goto does not move
+        // this clip". STARTMENU_GOTO=<label> → gotoAndPlay;
+        // STARTMENU_GOTO_FRAME=<n> → gotoAndStop(n).
+        if let Ok(label) = std::env::var("STARTMENU_GOTO") {
+            let r = self.call_clip_function(
+                "MenuHolder.Menu_mc",
+                "gotoAndPlay",
+                vec![Value::String(label.clone())],
+            );
+            println!("  probe: gotoAndPlay({label:?}) -> {r:?}");
+        }
+        if let Ok(frame) = std::env::var("STARTMENU_GOTO_FRAME") {
+            if let Ok(n) = frame.parse::<f64>() {
+                let r = self.call_clip_function(
+                    "MenuHolder.Menu_mc",
+                    "gotoAndStop",
+                    vec![Value::Number(n)],
+                );
+                println!("  probe: gotoAndStop({n}) -> {r:?}");
+            }
+        }
+        // STARTMENU_PLAY=<path>: call play() on that clip —
+        // tests whether the clip is simply stopped (gotoAndPlay
+        // from the external call path not setting it playing).
+        if let Ok(path) = std::env::var("STARTMENU_PLAY") {
+            let r = self.call_clip_function(&path, "play", vec![]);
+            println!("  probe: play() on {path} -> {r:?}");
+        }
+        // STARTMENU_CODEOBJ=root|clip: invoke the Patch
+        // menu's CodeObject lifecycle entry — the host
+        // (Scaleform menu manager) calls onCodeObjectInit
+        // after loading a code-object menu; without it the
+        // menu may hold its timeline stopped.
+        if let Ok(which) = std::env::var("STARTMENU_CODEOBJ") {
+            if which == "root" {
+                let r = self.call_root_function("onCodeObjectInit", vec![]);
+                println!("  probe: root onCodeObjectInit() -> {r:?}");
+            } else {
+                let r = self.call_clip_function(
+                    "MenuHolder.Menu_mc",
+                    "onCodeObjectInit",
+                    vec![],
+                );
+                println!("  probe: Menu_mc onCodeObjectInit() -> {r:?}");
+            }
+        }
+        // STARTMENU_NEXTFRAME=1: step the menu clip manually
+        // with nextFrame() and read its playhead after each —
+        // separates "playhead machinery broken" from "the
+        // playing flag never sets".
+        if std::env::var("STARTMENU_NEXTFRAME").is_ok() {
+            for i in 0..5 {
+                let r = self.call_clip_function(
+                    "MenuHolder.Menu_mc",
+                    "nextFrame",
+                    vec![],
+                );
+                let state = self.clip_state("MenuHolder.Menu_mc");
+                println!("  probe: nextFrame #{i} -> {r:?}; {state}");
+            }
+        }
+    }
+
+    pub const STARTMENU_STATE_PATHS: [&'static str; 5] = [
+        "MenuHolder.Menu_mc",
+        "MenuHolder.Menu_mc.MainList",
+        "MenuHolder.Menu_mc.VersionText",
+        "MenuHolder",
+        "",
+    ];
+
     /// Read a nested clip's runtime state by dotted path from the
     /// root (M2 diagnostic — vendored `Player::clip_state`).
     pub fn clip_state(&mut self, path: &str) -> String {
         self.player.lock().expect("player lock").clip_state(path)
+    }
+
+    /// List the property keys of the clip at a dotted path from
+    /// the root (`""` = root) — instance-name discovery for
+    /// menus whose clip names the sources don't record
+    /// (vendored `Player::clip_children`).
+    pub fn clip_children(&mut self, path: &str) -> String {
+        self.player.lock().expect("player lock").clip_children(path)
     }
 }
 

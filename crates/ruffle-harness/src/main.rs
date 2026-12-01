@@ -219,6 +219,14 @@ fn run() -> Result<(), String> {
             let injected = harness.drive_dialogue_demo();
             println!("  ExitButton label injection landed: {injected}");
         }
+        "startmenu" => {
+            println!("mode: startmenu (InitExtensions + sendMenuProperties)");
+            harness.drive_startmenu_demo();
+            println!("  {}", harness.clip_children(""));
+            for base in ["MenuHolder.Menu_mc", "MenuHolder.Menu_mc.MainList"] {
+                println!("  {}", harness.clip_children(base));
+            }
+        }
         _ => {
             harness.drive_hud_demo();
         }
@@ -230,6 +238,8 @@ fn run() -> Result<(), String> {
         &Harness::INV_STATE_PATHS
     } else if mode == "dialogue" {
         &Harness::DIALOGUE_STATE_PATHS
+    } else if mode == "startmenu" {
+        &Harness::STARTMENU_STATE_PATHS
     } else {
         &Harness::STATE_PATHS
     };
@@ -262,6 +272,8 @@ fn run() -> Result<(), String> {
     }
     let driven_name = if mode == "dialogue" {
         "ruffle-m5-dialogue.png"
+    } else if mode == "startmenu" {
+        "ruffle-startmenu.png"
     } else {
         "ruffle-m1-hud.png"
     };
