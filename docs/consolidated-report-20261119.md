@@ -16727,3 +16727,53 @@ the runtime's OS-intent replay restored them.
 StartMenu finishing remaining: the backdrop/emblem
 only (design committed, `docs/backdrop-design.md`,
 `15b1b54`). Then Inventory (§221).
+
+### §227 — Dylan's video reference: qualitative cross-check EXECUTED (2026-12-01; K NOT settled by it)
+
+Dylan sent a YouTube video of real Skyrim SE inside the Sleeping Giant Inn
+("SLEEPING GIANT INN (SKYRIM)", TONY C, 5m23s, uploaded 2024-08-27) and
+directed "Use this"; asked which of the two offered uses, he approved
+**option 1: qualitative reference only** (2026-12-01). Provenance limits,
+stated to Dylan before the check and unchanged by it: the capture's
+platform, settings, brightness and mod state are unknown and YouTube's
+re-encode alters the brightness/gamma chain — the video is **not** a
+§158-grade capture and settles nothing under the pre-registered contract.
+K remains PROVISIONAL (24,750 implemented / 29,375 candidate, neither
+approved); the §158 capture requirements stand.
+
+Method: five paused frames grabbed in the browser (0:28 hall, 1:28 Sven,
+2:28 hearth, 3:28 + 4:28 Orgnar at the bar); the 360p stream was also
+pulled for pixel access (workspace/k-ref-video/). The hearth frame
+(2:28; saved to the goal files as video-ref-hearth-20261201.png) is the
+counterpart of our §224 close-up render (clock-renders/
+inn-fire-closeup-off.png). Hand-picked flame-region boxes, HSV means —
+INDICATIVE ONLY (compressed source, unmatched viewpoints):
+
+- Vanilla flame clusters: mean saturation **0.70**, mean hue **24.7°**,
+  mean value 0.41 — compact, deep-orange flame tongues at three spots
+  along the log pit; smoke is thin wisps; the stone rim takes a warm
+  amber near the flames and falls off hard into dark brown.
+- Ours (the band above the logs in the close-up): mean saturation
+  **0.52**, mean hue **36.5°**, mean value 0.29 — and the band is
+  mostly SMOKE: pale white-grey billows dominate, flames faint inside
+  them. The flame/smoke relationship is inverted relative to vanilla.
+
+Findings: (1) The direction of the §195/§224 fire defect is now
+corroborated by real-game footage — vanilla flame bodies are saturated
+deep orange (hue ≈25°) and visually dominant over their smoke; ours are
+pale (hue ≈37°, low saturation) and smoke-dominant. This strengthens
+§224's verdict (gain does not fix it; the defect is in presentation)
+without changing it: production HDR colour remains UNAPPROVED and the
+§158/§219 reference-capture condition for any colour decision stands.
+(2) Room read (soft signal only — viewpoint and time of day unmatched):
+the vanilla hall away from the hearth is dark warm brown, ceiling
+corners near black, light carried by small bright sources (sconce,
+candles); our close-up's background reads brighter and flatter by
+comparison. No conclusion drawn; noted for the day matched captures
+exist. (3) Nothing in the frames contradicts the inn's geometry,
+furnishing or NPC placement as built.
+
+Dylan also stated (2026-12-01) that he cannot do the phone runs "for
+awhile" and directed that work continue regardless: the v0.4.35 trials
+and the K captures are DEFERRED BY DYLAN (not chased); all desktop-side
+work proceeds. The StartMenu backdrop close-out follows as §228.
