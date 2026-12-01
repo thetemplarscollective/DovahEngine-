@@ -112,3 +112,70 @@ from the files the engine actually loads:
 The Patch divergence that bit the StartMenu (different mechanics)
 does not recur here; step 0's caution was still warranted — three of
 five loadable files are not the copies originally probed.
+
+## Research pass (2026-12-01, Jarvis) — feed protocol, imports, selection read
+
+**Imports (proven from the Patch file's tag stream):**
+inventorymenu.swf carries four ImportAssets2 tags —
+`gfxfontlib.swf` ($EverywhereMediumFont; the harness's synthesized
+fontlib serves it, as for every menu), `Inventory components/
+ItemCard.swf` (char 87 "ITEM CARD BASE"), `Inventory components/
+InventoryLists.swf` (char 89), `Inventory components/BottomBar.swf`
+(char 90). invertedinventorylists.swf is NOT imported by this menu
+(it belongs to the inverted-layout menus). The harness navigator
+serves non-fontlib fetches from disk against the player base path
+(the M3 probe's exact setup), so the app prep thread stages the
+Patch copies — B2-rewritten in memory first, raw on any failure —
+into a staging directory and the player loads the menu from there.
+
+**Feed protocol (Patch AS + the harness's proven M3 drive):**
+1. Host calls root `InitExtensions` (the AS then registers
+   UpdatePlayerInfo / UpdateItemCardInfo / ToggleMenuFade /
+   RestoreIndices and shows the categories panel).
+2. Host calls `SetCategoriesList` with flat triples
+   (text, flag, bDontHide): flags are category BITS — Weapons 1,
+   Apparel 2, Potions 4, Scrolls 8, Food 16, Ingredients 32,
+   Books 64, Keys 128, Misc 256, All 511 (the stand-in's ten tabs
+   are the same set). flag 0 would mark a divider.
+3. Host sets `Menu_mc.InventoryLists_mc.ItemsList.entryList`
+   (set_clip_variable) with item entries {text, count, filterFlag
+   (bitmask), enabled, + renderer fields}, then calls
+   `InvalidateListData` — the SWF recomputes which categories have
+   items and refreshes both lists.
+4. Host calls `UpdatePlayerInfo` with one object: armor, damage,
+   encumbrance, maxEncumbrance, gold, health/maxHealth,
+   magicka/maxMagicka, stamina/maxStamina (the stand-in's real
+   numbers; acceptance requires they match).
+5. Highlight/selection events stay inside the SWF; the host-visible
+   consequences are GameDelegate calls: UpdateItem3D(true/false),
+   RequestItemCardInfo (answer via the respond round trip with the
+   card object {type, name, damage, effects, poisoned, value,
+   weight, count, stolen, ...} → UpdateItemCardInfo), ItemSelect
+   (amount only), ItemDrop, CloseMenu, SaveIndices (one array arg),
+   PlaySound (the §225 ui_sound path), ZoomItemModel /
+   StartMouseRotation / StopMouseRotation (B8), ShowTweenMenu /
+   CloseTweenMenu, QuantitySliderOpen, ShowSoulGemList,
+   CheckForMouseEquip → AttemptEquip.
+
+**The one missing harness capability:** ItemSelect and
+RequestItemCardInfo carry NO index — in vanilla the game reads the
+movie's selected entry directly. Our harness has set_clip_variable
+(patch 0006) but no getter. The slice therefore starts with
+**vendored patch 0010: get_clip_variable** (Player + harness
+wrapper, mirroring 0006), used to read
+`Menu_mc.InventoryLists_mc.ItemsList.selectedIndex` /
+`selectedEntry` at call time. AS-side, both are getter properties
+on BSScrollingList, so a property read is the correct shape.
+
+**State source:** the stand-in inventory (inventory.rs — B
+toggles, Tab closes, R drops) remains the single source of truth:
+catalog, counts, equip state, gold, carry weight. The OG player
+feeds from it and writes back through its logic; the stand-in UI
+stays as fallback until a phone verdict retires it.
+
+**Build order:** (1) patch 0010 + harness wrapper + test;
+(2) ruffle_inventory.rs player (prep/staging, lifecycle on the
+stand-in's open state, provider answering from real state, feeds
+on open + on inventory change); (3) desktop demo (open with B,
+categories/items render, select → card fills, equip/drop change
+the stand-in's numbers, bottom bar matches); (4) B8 sub-slice.
