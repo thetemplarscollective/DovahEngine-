@@ -218,6 +218,9 @@ pub struct Harness {
     player: Arc<Mutex<Player>>,
     executor: NullExecutor,
     provider_state: Arc<Mutex<ProviderState>>,
+    /// The navigator's save-preview slot (B9), shared
+    /// with the backend inside the player.
+    save_screenshot: Arc<Mutex<Option<Vec<u8>>>>,
     frames_stepped: u32,
     /// The movie's frame rate (30.0 for Skyrim's menus) — the
     /// timer dt per step is `1.0 / frame_rate` (see `step`).
@@ -359,6 +362,7 @@ impl Harness {
     ) -> Result<Self, HarnessError> {
         let executor = NullExecutor::new();
         let navigator = MemoryNavigatorBackend::new(fontlib, base_path, &executor);
+        let save_screenshot = navigator.save_screenshot_slot();
         let provider = StubProvider::new();
         let provider_state = provider.state();
         let player = PlayerBuilder::new()
@@ -374,6 +378,7 @@ impl Harness {
             player,
             executor,
             provider_state,
+            save_screenshot,
             frames_stepped: 0,
             frame_rate,
         })
@@ -403,6 +408,18 @@ impl Harness {
     /// Readable handle to the provider's call log.
     pub fn provider_state(&self) -> Arc<Mutex<ProviderState>> {
         Arc::clone(&self.provider_state)
+    }
+
+    /// Register (or clear) the save-preview image the
+    /// navigator serves for `img://BGSSaveLoadHeader_Screenshot`
+    /// (B9). Set the PNG bytes BEFORE firing the SWF's
+    /// `ScreenshotReady` callback — the panel fetches the
+    /// URL when the callback lands.
+    pub fn set_save_screenshot(&self, png: Option<Vec<u8>>) {
+        *self
+            .save_screenshot
+            .lock()
+            .expect("save screenshot slot lock") = png;
     }
 
     pub fn frames_stepped(&self) -> u32 {

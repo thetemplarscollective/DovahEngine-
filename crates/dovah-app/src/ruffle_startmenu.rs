@@ -267,7 +267,8 @@ pub enum StartMenuCall {
     LoadGame(usize),
     /// QUIT chosen: exit the app.
     QuitToDesktop,
-    /// A UI sound was requested (logged no-op in this slice).
+    /// A UI sound was requested: played via audio slice
+    /// 1's shared `play_ui_sound` (§225).
     PlaySound(String),
     /// The SWF's fade-out began (informational).
     FadeOutStarted,
@@ -290,6 +291,12 @@ pub enum StartMenuCall {
     /// already spliced its own list: delete this save
     /// (index into the host-fed list).
     DeleteSave(usize),
+    /// A save was highlighted in the LOAD panel and its
+    /// 750 ms debounce elapsed (B9): if that save has a
+    /// preview sidecar, register it and answer via the
+    /// `ScreenshotReady` callback; if not, stay silent —
+    /// the panel keeps its empty frame by design.
+    PrepSaveScreenshot(usize),
     /// The last save was just deleted: the host must answer
     /// via the `OnDeleteSaveUISanityCheck` callback with the
     /// post-delete truth about CONTINUE / LOAD.
@@ -334,6 +341,12 @@ impl StartMenuCall {
             },
             "DeleteSave" => match args.get(1) {
                 Some(Value::Number(n)) => Some(StartMenuCall::DeleteSave(*n as usize)),
+                _ => None,
+            },
+            "PrepSaveGameScreenshot" => match args.get(1) {
+                Some(Value::Number(n)) => {
+                    Some(StartMenuCall::PrepSaveScreenshot(*n as usize))
+                }
                 _ => None,
             },
             "DoDeleteSaveUISanityCheck" => Some(StartMenuCall::DoDeleteSaveUISanityCheck),
@@ -411,6 +424,10 @@ pub enum StartMenuFeed {
     /// Answer a NEW press via the registered
     /// `ConfirmNewGame` callback, same shape.
     ConfirmNewGame(String),
+    /// Register this save-preview PNG with the navigator
+    /// and answer `PrepSaveGameScreenshot` via the
+    /// registered `ScreenshotReady` callback (B9 slice 2).
+    SaveScreenshot(Vec<u8>),
 }
 
 /// The main→render feed mailbox.
@@ -1003,6 +1020,47 @@ fn consume_startmenu_calls(
                     }
                 }
             }
+            StartMenuCall::PrepSaveScreenshot(index) => {
+                // B9 slice 2: answer only when the save has
+                // a preview sidecar — silence is the
+                // designed response for pre-B9 saves (the
+                // panel keeps its empty frame).
+                match fed_saves.0.get(index) {
+                    Some(path) => {
+                        let sidecar = crate::save::preview_sidecar_path(path);
+                        match std::fs::read(&sidecar) {
+                            Ok(rgb) => match crate::save::encode_preview_png(&rgb) {
+                                Some(png) => {
+                                    feed.0
+                                        .lock()
+                                        .expect("start menu feed mailbox lock")
+                                        .push(StartMenuFeed::SaveScreenshot(png));
+                                    crate::startup_log::log(&format!(
+                                        "ruffle start menu: PrepSaveGameScreenshot({index}) — preview found, serving it"
+                                    ));
+                                }
+                                None => {
+                                    crate::startup_log::log(&format!(
+                                        "ruffle start menu: PrepSaveGameScreenshot({index}) — sidecar {} is malformed; no ScreenshotReady",
+                                        sidecar.display()
+                                    ));
+                                }
+                            },
+                            Err(_) => {
+                                crate::startup_log::log(&format!(
+                                    "ruffle start menu: PrepSaveGameScreenshot({index}) — no preview sidecar; panel keeps its empty frame"
+                                ));
+                            }
+                        }
+                    }
+                    None => {
+                        crate::startup_log::log(&format!(
+                            "ruffle start menu: PrepSaveGameScreenshot({index}) — no save at that index ({} fed); ignored",
+                            fed_saves.0.len()
+                        ));
+                    }
+                }
+            }
             StartMenuCall::ContinuePressed => {
                 // The confirm text is host data in vanilla
                 // too; this is the game's own sentence for
@@ -1433,6 +1491,16 @@ fn ruffle_startmenu_render_system(
                 harness.call("ConfirmNewGame", vec![Value::String(text)]);
                 crate::startup_log::log(
                     "ruffle start menu: ConfirmNewGame called (confirm screen)",
+                );
+            }
+            StartMenuFeed::SaveScreenshot(png) => {
+                // Register BEFORE the callback: the panel
+                // fetches the img:// URL when
+                // ScreenshotReady lands.
+                harness.set_save_screenshot(Some(png));
+                harness.call("ScreenshotReady", vec![]);
+                crate::startup_log::log(
+                    "ruffle start menu: save preview registered + ScreenshotReady called",
                 );
             }
             StartMenuFeed::SanityCheck {

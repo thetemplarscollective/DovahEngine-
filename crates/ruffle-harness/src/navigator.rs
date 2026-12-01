@@ -47,6 +47,19 @@ pub fn is_fontlib_url(url: &str) -> bool {
         .is_some_and(|last| last.eq_ignore_ascii_case(FONTLIB_FILENAME))
 }
 
+/// The fixed `img://` name the StartMenu's save panel
+/// loads the save preview from (B9): the host registers
+/// the current save's preview PNG in the backend's
+/// screenshot slot, fires the SWF's `ScreenshotReady`
+/// callback, and the panel's `MovieClipLoader` fetches
+/// this URL. Matched case-insensitively — URL parsing
+/// lowercases the host part.
+pub const SAVE_SCREENSHOT_URL: &str = "img://BGSSaveLoadHeader_Screenshot";
+
+pub fn is_save_screenshot_url(url: &str) -> bool {
+    url.eq_ignore_ascii_case(SAVE_SCREENSHOT_URL)
+}
+
 /// A [`SuccessResponse`] backed by bytes already in memory.
 pub struct MemoryResponse {
     url: String,
@@ -103,6 +116,11 @@ pub struct MemoryNavigatorBackend {
     spawner: NullSpawner,
     base_path: PathBuf,
     fontlib: Vec<u8>,
+    /// The registered save-preview image (B9): PNG bytes
+    /// the host sets before firing `ScreenshotReady`;
+    /// fetches of [`SAVE_SCREENSHOT_URL`] answer from
+    /// here. Shared with the owning `Harness`.
+    save_screenshot: std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>>,
 }
 
 impl MemoryNavigatorBackend {
@@ -127,7 +145,17 @@ impl MemoryNavigatorBackend {
             spawner: executor.spawner(),
             base_path,
             fontlib,
+            save_screenshot: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// The shared save-preview slot (B9): the owning
+    /// `Harness` writes the current save's preview PNG
+    /// here; fetches of [`SAVE_SCREENSHOT_URL`] read it.
+    pub fn save_screenshot_slot(
+        &self,
+    ) -> std::sync::Arc<std::sync::Mutex<Option<Vec<u8>>>> {
+        self.save_screenshot.clone()
     }
 }
 
@@ -147,6 +175,22 @@ impl NavigatorBackend for MemoryNavigatorBackend {
             let response: Box<dyn SuccessResponse> =
                 Box::new(MemoryResponse::new(url, self.fontlib.clone()));
             return async_return(Ok(response));
+        }
+        if is_save_screenshot_url(&url) {
+            // B9: serve the registered save preview. With
+            // nothing registered, fall through to the disk
+            // path, which fails cleanly — the panel keeps
+            // its empty frame.
+            let registered = self
+                .save_screenshot
+                .lock()
+                .expect("save screenshot slot lock")
+                .clone();
+            if let Some(png) = registered {
+                let response: Box<dyn SuccessResponse> =
+                    Box::new(MemoryResponse::new(url, png));
+                return async_return(Ok(response));
+            }
         }
         // Not the fontlib: read from disk, like NullNavigatorBackend.
         // A missing file yields a clean fetch error, not a panic.

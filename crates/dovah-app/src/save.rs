@@ -306,6 +306,25 @@ pub fn downscale_to_preview(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+/// Encode a preview sidecar's raw RGB bytes as a PNG
+/// (B9 slice 2: the menu panel loads the preview as an
+/// image through Ruffle's navigator, so the registered
+/// bytes must be a real image format). `None` for any
+/// input that is not exactly one preview frame.
+pub fn encode_preview_png(rgb: &[u8]) -> Option<Vec<u8>> {
+    if rgb.len() != (SAVE_PREVIEW_WIDTH * SAVE_PREVIEW_HEIGHT * 3) as usize {
+        return None;
+    }
+    let img = image::RgbImage::from_raw(
+        SAVE_PREVIEW_WIDTH,
+        SAVE_PREVIEW_HEIGHT,
+        rgb.to_vec(),
+    )?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
 /// Write a save file (creates the dir). Returns the path.
 pub fn write_save(dir: &Path, data: &SaveData) -> std::io::Result<PathBuf> {
     write_save_as(dir, data, &save_filename(data.saved_at_unix))
@@ -1025,6 +1044,17 @@ mod tests {
         // A wrong-sized buffer is "no preview", not a panic.
         assert!(downscale_to_preview(&[0u8; 16], 640, 384).is_empty());
         assert!(downscale_to_preview(&[], 0, 0).is_empty());
+    }
+
+    #[test]
+    fn encode_preview_png_roundtrips_dimensions() {
+        let rgb = vec![7u8; (SAVE_PREVIEW_WIDTH * SAVE_PREVIEW_HEIGHT * 3) as usize];
+        let png = encode_preview_png(&rgb).expect("encode");
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n", "PNG magic");
+        let decoded = image::load_from_memory(&png).expect("decode");
+        assert_eq!(decoded.width(), SAVE_PREVIEW_WIDTH);
+        assert_eq!(decoded.height(), SAVE_PREVIEW_HEIGHT);
+        assert!(encode_preview_png(&[0u8; 12]).is_none());
     }
 
     fn test_dir(name: &str) -> PathBuf {
