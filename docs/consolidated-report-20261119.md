@@ -16295,3 +16295,26 @@ unchanged. **Ladder: milestone 2 (both halves) is
 IMPLEMENTED + desktop-demonstrated; phone UNVERIFIED** —
 it rides the next phone build after the v0.4.35 trials
 conclude, per the protected-build rules.
+
+## §218 — Report #16 delivered (2026-12-01)
+
+Report #16 for GPT written to the goal files as
+`dovahengine-report-for-gpt-20261201-v16.md` (record cutoff
+`8a19f9e` / §217). It carries: the §216 outcome (B2 +
+the LOGIN_STATE nine-argument root cause + the emblem
+reclassification), the §217 outcome (the save-list feed
+demonstrated end to end + the CONTINUE/NEW confirm-answer
+gap found and closed), and the §214 normals-isolation
+outcome (feed defect fixed digit-exact; posed residual
+attributed to the inverse-transpose vs rotation-blend rule
+difference). Its asks to Dylan: (1) character identity in
+the save format — extend now vs with character creation
+(Jarvis recommends the latter; the interim single "Player"
+entry stands); (2) re-scope the GPU-skinning parity gate
+to the §214-proved claims with the rule named (recommend
+approve); (3) the custom-shader question (recommend leave
+Bevy's stock rule absent a demonstrated phone difference);
+(4) the fire flame-filling viewpoint probe, carried open
+from Report #15 (recommend approve). The still-owed
+action items (v0.4.35 phone trials, K captures) are
+restated as actions, not choices.
