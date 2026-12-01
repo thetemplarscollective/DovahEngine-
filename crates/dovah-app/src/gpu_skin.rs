@@ -934,12 +934,45 @@ mod tests {
         dot.clamp(-1.0, 1.0).acos().to_degrees()
     }
 
-    /// THE Phase 5 numeric gate: the GPU arrangement,
-    /// evaluated on the CPU with the exact matrices the
-    /// drive system writes, against the CORRECTED CPU
-    /// reference (the writer's own folded path) — all 15 of
-    /// Orgnar's shapes, at bind / t=0 / mid-clip, positions
-    /// and normals, S+ and S− reported separately.
+    /// The parity bounds for the gate below, as corrected
+    /// under Dylan's §219 ruling (2026-12-01). The position
+    /// bound is the §209 bound, NOT relaxed. The bind
+    /// normal bound is the §219-approved 0.5° (the §214 fix
+    /// measures 0.0343°; the §209 feed defect — the bind
+    /// rotation double-applied — measured 3.0871°, so this
+    /// bound still trips on that regression class). The
+    /// posed normal bound is NOT an identity claim against
+    /// the CPU writer: it is the attributed bound for the
+    /// difference between the CPU writer's rule (blend the
+    /// per-bone ROTATIONS, `rotate_weighted`) and Bevy's
+    /// stock rule (the INVERSE-TRANSPOSE of the blended
+    /// matrix, `skin_normals` in bevy_pbr's skinning.wesl),
+    /// which agree on single-bone vertices and at bind and
+    /// separate on posed multi-bone vertices. §214 measured
+    /// the separation at 1.6060° worst-vertex (t=0 and
+    /// t=4.5667, this clip and shape set); the full-clip
+    /// sweep below re-measures it, and this bound sits
+    /// above the measured separation with headroom while
+    /// staying far below the feed-defect signature. The
+    /// two rules are recorded separately in
+    /// `docs/gpu-skinning-normal-rules.md`. Scope: the
+    /// 1.6060° figure and this bound describe the tested
+    /// clip (mt_idle) and Orgnar's 15 shapes — NOT every
+    /// Skyrim animation.
+    const POSITION_PARITY_BOUND_M: f32 = 1e-3;
+    const BIND_NORMAL_PARITY_BOUND_DEG: f32 = 0.5;
+    const POSED_NORMAL_BEVY_IT_RULE_BOUND_DEG: f32 = 2.0;
+
+    /// THE Phase 5 numeric gate (re-scoped per §219): the
+    /// GPU arrangement, evaluated on the CPU with the exact
+    /// matrices the drive system writes, against the
+    /// CORRECTED CPU reference (the writer's own folded
+    /// path) — all 15 of Orgnar's shapes, at bind and at a
+    /// sweep of posed times across the full clip, positions
+    /// and normals, S+ and S− reported separately. Positions
+    /// assert at the original 1e-3 m bound; bind normals at
+    /// 0.5°; posed normals against the attributed
+    /// Bevy-inverse-transpose rule-difference bound above.
     #[test]
     fn gpu_feed_matches_corrected_reference() {
         let (_models, data, parts) = load_orgnar_gpu();
@@ -951,15 +984,29 @@ mod tests {
             assert!(p.dynamic_tracks_evaluated, "idle evaluates at {t}");
             compose_bone_worlds(&data.skeleton, &p.transforms)
         };
-        let times: [(&str, Vec<NifTransform>); 3] = [
-            ("bind", ref_worlds),
-            ("t=0", pose_worlds(0.0)),
-            ("t=4.5667", pose_worlds(4.5667)),
-        ];
+        // Bind + a posed sweep: the §206/§214 times (t=0,
+        // t=4.5667) kept for continuity, plus eighths of
+        // the clip duration so the posed bound is measured
+        // across the whole clip, not two instants.
+        let mut times: Vec<(String, Vec<NifTransform>, bool)> =
+            vec![("bind".to_string(), ref_worlds, true)];
+        let mut sweep: Vec<f32> = (0..8)
+            .map(|k| data.clip.duration * k as f32 / 8.0)
+            .collect();
+        sweep.push(4.5667);
+        sweep.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sweep.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        for t in sweep {
+            if t < data.clip.duration {
+                times.push((format!("t={t:.4}"), pose_worlds(t), false));
+            }
+        }
         let (mut n_shapes, mut n_plus, mut n_minus) = (0usize, 0usize, 0usize);
         let (mut worst_pos, mut worst_nrm) = (0.0f32, 0.0f32);
+        let (mut worst_bind_nrm, mut worst_posed_nrm) = (0.0f32, 0.0f32);
         let mut worst_pos_by_class = (0.0f32, 0.0f32); // (S+, S-)
         let mut worst_nrm_by_class = (0.0f32, 0.0f32);
+        let mut worst_posed_by_time: Vec<(String, f32)> = Vec::new();
         for part in &parts {
             for mesh in part.meshes.iter().filter(|m| m.skinned) {
                 n_shapes += 1;
@@ -980,7 +1027,7 @@ mod tests {
                     part.path, mesh.name, feed.dropped_weight
                 );
                 assert_eq!(feed.positions.len(), skin.raw_positions.len());
-                for (label, worlds) in &times {
+                for (label, worlds, is_bind) in &times {
                     let bm = pose_bone_matrices(&skin, worlds, &data.bone_index, Some(alignment))
                         .expect("palette resolves");
                     let (cpu_pos, cpu_nrm, _) = pose_attributes_folded(
@@ -1006,6 +1053,11 @@ mod tests {
                     for (a, b) in gpu_nrm.iter().zip(cpu_nrm.iter()) {
                         mn = mn.max(angle_deg(*a, *b));
                     }
+                    assert!(
+                        mp.is_finite() && mn.is_finite(),
+                        "{} {} @ {}: non-finite deviation (pos {mp}, nrm {mn})",
+                        part.path, mesh.name, label
+                    );
                     println!(
                         "GPU-FEED {}::{} [{}] @ {}: max Δv {:.6} m, max normal Δ {:.4}°",
                         part.path,
@@ -1017,6 +1069,18 @@ mod tests {
                     );
                     worst_pos = worst_pos.max(mp);
                     worst_nrm = worst_nrm.max(mn);
+                    if *is_bind {
+                        worst_bind_nrm = worst_bind_nrm.max(mn);
+                    } else {
+                        worst_posed_nrm = worst_posed_nrm.max(mn);
+                        match worst_posed_by_time
+                            .iter_mut()
+                            .find(|(l, _)| l.as_str() == label.as_str())
+                        {
+                            Some((_, w)) => *w = w.max(mn),
+                            None => worst_posed_by_time.push((label.clone(), mn)),
+                        }
+                    }
                     if sminus {
                         worst_pos_by_class.1 = worst_pos_by_class.1.max(mp);
                         worst_nrm_by_class.1 = worst_nrm_by_class.1.max(mn);
@@ -1029,13 +1093,199 @@ mod tests {
         }
         println!(
             "GPU-FEED TOTAL: {n_shapes} shapes (S+ {n_plus}, S- {n_minus}); worst Δv {:.6} m \
-             (S+ {:.6}, S- {:.6}); worst normal Δ {:.4}° (S+ {:.4}, S- {:.4})",
+             (S+ {:.6}, S- {:.6}); worst normal Δ {:.4}° (S+ {:.4}, S- {:.4}); \
+             bind normal Δ {:.4}°; posed normal Δ {:.4}°",
             worst_pos, worst_pos_by_class.0, worst_pos_by_class.1,
-            worst_nrm, worst_nrm_by_class.0, worst_nrm_by_class.1
+            worst_nrm, worst_nrm_by_class.0, worst_nrm_by_class.1,
+            worst_bind_nrm, worst_posed_nrm
+        );
+        for (label, w) in &worst_posed_by_time {
+            println!("GPU-FEED POSED {label}: worst normal Δ {w:.4}°");
+        }
+        assert_eq!(n_shapes, 15, "Orgnar's claimed set is 15 shapes");
+        // §219 assertions — see the bound constants' doc.
+        // Positions: the original §209 bound, not relaxed.
+        assert!(
+            worst_pos < POSITION_PARITY_BOUND_M,
+            "position parity bound: {worst_pos}"
+        );
+        // Bind normals: the identity claim — both rules
+        // agree at bind, so this is the tight tripwire for
+        // a feed-storage regression (§209's defect measured
+        // 3.0871° here).
+        assert!(
+            worst_bind_nrm < BIND_NORMAL_PARITY_BOUND_DEG,
+            "bind normal parity bound: {worst_bind_nrm}"
+        );
+        // Posed normals: NOT identity with the CPU writer —
+        // the attributed separation between the CPU
+        // rotation-blend rule and Bevy's stock
+        // inverse-transpose-of-blend rule (skin_normals),
+        // named here as the reason for the bound.
+        assert!(
+            worst_posed_nrm < POSED_NORMAL_BEVY_IT_RULE_BOUND_DEG,
+            "posed normal rule-difference bound (Bevy inverse-transpose \
+             vs CPU rotation-blend): {worst_posed_nrm}"
+        );
+    }
+
+    /// Literal transcription of Bevy 0.20.1's
+    /// `inverse_transpose_3x3m` (bevy_pbr-0.20.1,
+    /// src/render/skinning.wesl): with columns c0, c1, c2 —
+    /// x = c1×c2, y = c2×c0, z = c0×c1, det = c2·z, and the
+    /// result's columns are x/det, y/det, z/det. Written
+    /// from the shader text, NOT via glam's
+    /// `Mat3::inverse` — the independence of the
+    /// verification below lives in this separate
+    /// derivation (and in the blend below including the
+    /// zero-weight slots the mirror skips).
+    fn wesl_inverse_transpose_3x3m(m: Mat3) -> Mat3 {
+        let (c0, c1, c2) = (m.x_axis, m.y_axis, m.z_axis);
+        let x = c1.cross(c2);
+        let y = c2.cross(c0);
+        let z = c0.cross(c1);
+        let det = c2.dot(z);
+        Mat3::from_cols(x / det, y / det, z / det)
+    }
+
+    /// Literal transcription of the stock shader path for
+    /// one vertex: `skin_model` (skinning.wesl — the blend
+    /// sums ALL FOUR joint slots, zero weights included)
+    /// feeding mesh.wesl's SKINNED vertex main, where
+    /// `world_from_local` IS the blend: position =
+    /// blend · (v, 1) (`mesh_position_local_to_world` is a
+    /// plain multiply) and normal = `skin_normals(blend,
+    /// n)` = normalize(IT₃(blend) · n). The `terms` are the
+    /// per-palette-bone joint matrices the Rust side forms
+    /// (bevy_pbr skin.rs: joint GlobalTransform affine ×
+    /// inverse bindpose) — in this test they are the
+    /// arrangement's JW ∘ IBM in the actor-local frame,
+    /// the same inputs `evaluate_gpu_pose` consumes; what
+    /// is under test is the RULE applied to them.
+    fn wesl_skin_vertex(
+        feed: &GpuShapeFeed,
+        terms: &[Mat4],
+        vi: usize,
+    ) -> ([f32; 3], [f32; 3]) {
+        let idx = feed.joint_indices[vi];
+        let wgt = feed.joint_weights[vi];
+        let blend = terms[idx[0] as usize] * wgt[0]
+            + terms[idx[1] as usize] * wgt[1]
+            + terms[idx[2] as usize] * wgt[2]
+            + terms[idx[3] as usize] * wgt[3];
+        let pos = blend.transform_point3(Vec3::from_array(feed.positions[vi]));
+        let m3 = Mat3::from_cols(
+            blend.x_axis.truncate(),
+            blend.y_axis.truncate(),
+            blend.z_axis.truncate(),
+        );
+        let n = wesl_inverse_transpose_3x3m(m3) * Vec3::from_array(feed.normals[vi]);
+        (pos.to_array(), n.normalize().to_array())
+    }
+
+    /// Dylan's §219 independent verification of Bevy's
+    /// stock GPU normal calculation: the GPU feed's output
+    /// (via `evaluate_gpu_pose`, the gate's mirror of the
+    /// arrangement) must match a DIRECT transcription of
+    /// Bevy 0.20.1's skinning.wesl / mesh.wesl — i.e. the
+    /// feed provably computes what the stock shader
+    /// computes, not merely "something within 1.61° of the
+    /// CPU rule". Same 15 shapes, bind + the gate's posed
+    /// sweep. Any divergence here is float-path noise
+    /// between two derivations of one rule (glam's general
+    /// inverse vs the shader's cofactor construction;
+    /// zero-weight slots skipped vs summed) — the asserts
+    /// sit at noise scale, orders below the rule
+    /// difference this verification distinguishes it from.
+    #[test]
+    fn stock_bevy_rule_matches_wesl_transcription() {
+        let (_models, data, parts) = load_orgnar_gpu();
+        let reference_locals: Vec<QsTransform> =
+            data.skeleton.bones.iter().map(|b| b.reference).collect();
+        let ref_worlds = compose_bone_worlds(&data.skeleton, &reference_locals);
+        let pose_worlds = |t: f32| {
+            let p = sample_bones(&data.clip, &data.binding, &data.skeleton, t);
+            assert!(p.dynamic_tracks_evaluated, "idle evaluates at {t}");
+            compose_bone_worlds(&data.skeleton, &p.transforms)
+        };
+        let mut times: Vec<(String, Vec<NifTransform>)> =
+            vec![("bind".to_string(), ref_worlds)];
+        let mut sweep: Vec<f32> = (0..8)
+            .map(|k| data.clip.duration * k as f32 / 8.0)
+            .collect();
+        sweep.push(4.5667);
+        sweep.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        sweep.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        for t in sweep {
+            if t < data.clip.duration {
+                times.push((format!("t={t:.4}"), pose_worlds(t)));
+            }
+        }
+        let (mut n_shapes, mut n_verts) = (0usize, 0usize);
+        let (mut worst_pos, mut worst_nrm) = (0.0f32, 0.0f32);
+        let mut non_finite = 0usize;
+        for part in &parts {
+            for mesh in part.meshes.iter().filter(|m| m.skinned) {
+                n_shapes += 1;
+                let skin = corrected_skin(part, mesh);
+                let alignment = &part.alignments[mesh.name.as_str()];
+                let flip = convert::normal_flip_for(mesh);
+                let feed = build_gpu_feed(&skin, &mesh.transform, flip);
+                for (label, worlds) in &times {
+                    let jws = gpu_joint_worlds(
+                        &skin,
+                        alignment,
+                        worlds,
+                        &data.bone_index,
+                        &mesh.transform,
+                    );
+                    let terms: Vec<Mat4> = jws
+                        .iter()
+                        .zip(feed.inverse_bindposes.iter())
+                        .map(|(jw, ibm)| *jw * *ibm)
+                        .collect();
+                    let (mirror_pos, mirror_nrm) = evaluate_gpu_pose(&feed, &jws);
+                    let (mut mp, mut mn) = (0.0f32, 0.0f32);
+                    for vi in 0..feed.positions.len() {
+                        n_verts += 1;
+                        let (wp, wn) = wesl_skin_vertex(&feed, &terms, vi);
+                        if !wp.iter().chain(wn.iter()).all(|c| c.is_finite())
+                            || !mirror_pos[vi]
+                                .iter()
+                                .chain(mirror_nrm[vi].iter())
+                                .all(|c| c.is_finite())
+                        {
+                            non_finite += 1;
+                            continue;
+                        }
+                        mp = mp.max(dist(wp, mirror_pos[vi]));
+                        mn = mn.max(angle_deg(wn, mirror_nrm[vi]));
+                    }
+                    println!(
+                        "WESL-CHECK {}::{} @ {}: max Δv {:.7} m, max normal Δ {:.5}° \
+                         (mirror vs shader transcription)",
+                        part.path, mesh.name, label, mp, mn
+                    );
+                    worst_pos = worst_pos.max(mp);
+                    worst_nrm = worst_nrm.max(mn);
+                }
+            }
+        }
+        println!(
+            "WESL-CHECK TOTAL: {n_shapes} shapes, {n_verts} vertex-evaluations; \
+             worst Δv {worst_pos:.7} m; worst normal Δ {worst_nrm:.5}°; \
+             non-finite outputs {non_finite}"
         );
         assert_eq!(n_shapes, 15, "Orgnar's claimed set is 15 shapes");
-        assert!(worst_pos < 1e-3, "position parity bound: {worst_pos}");
-        assert!(worst_nrm < 0.5, "normal parity bound: {worst_nrm}");
+        assert_eq!(non_finite, 0, "no non-finite outputs on either path");
+        assert!(
+            worst_pos < 1e-5,
+            "stock-rule position agreement (float noise scale): {worst_pos}"
+        );
+        assert!(
+            worst_nrm < 0.05,
+            "stock-rule normal agreement (float noise scale): {worst_nrm}"
+        );
     }
 
     /// Fabricated claiming inputs over the real Orgnar
