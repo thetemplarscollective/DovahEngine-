@@ -131,6 +131,7 @@ mod ruffle;
 /// is added on both app paths (same shape as `ruffle`).
 mod ruffle_dialogue;
 mod ruffle_startmenu;
+mod menu_backdrop;
 mod save;
 mod save_preview;
 mod swf_translate;
@@ -1773,6 +1774,7 @@ fn build_windowed_app(
         // app boots into AppState::MainMenu and waits there;
         // the first load starts when the menu hands over.
         .add_plugins(ruffle_startmenu::RuffleStartMenuPlugin)
+        .add_plugins(menu_backdrop::MenuBackdropPlugin)
         // System 13, slice 1: the original UI sounds — the
         // PlaySound consumer the three Ruffle bridges feed
         // (see ui_sound.rs).
