@@ -16777,3 +16777,44 @@ Dylan also stated (2026-12-01) that he cannot do the phone runs "for
 awhile" and directed that work continue regardless: the v0.4.35 trials
 and the K captures are DEFERRED BY DYLAN (not chased); all desktop-side
 work proceeds. The StartMenu backdrop close-out follows as §228.
+
+### §228 — Backdrop/emblem DEMONSTRATED (demo12 + demo13, 2026-12-01); StartMenu finishing list CLOSED at desktop level
+
+Implementation: branch main-menu `fe65b86` (module menu_backdrop.rs;
+design docs/backdrop-design.md). The StartMenu SWF paints no
+background (the harness runs transparent over the app's clear colour,
+pixel-verified), so the emblem is a main-world render on a private
+layer: `meshes/interface/logo/logo.nif` read through the real asset
+path, converted with the engine's NIF pipeline, lit by the item-card
+rig's light, framed by a dedicated window camera (order −10,
+NoIndirectDrawing as on every rig camera) that lives only while the
+menu state does.
+
+Demo12 (binary md5 ff037052e624, commit fe65b86): the emblem renders —
+real dragon logo, correct facing (not mirrored), lit, menu list /
+Bethesda mark / version string all in place — but RIGHT of centre
+(~0.72 of width), behind the menu list, where the design places it
+left. Cause: the pan offset's sign in this rig's orientation. Fix:
+one-variable sign flip, commit `2fa07b0` (log line now reads
+pan −0.66).
+
+Demo13 (binary md5 4df004042941, commit 2fa07b0; screenshot
+startmenu-backdrop-demo13-20261201.png in the goal files): the emblem
+sits LEFT of centre, its centre at ≈0.23 of the width — the design's
+provisional placement (0.5 − 0.27 pan fraction) — clear of the menu
+list, facing correct, lit. Both builds survived runtime restarts
+mid-link and were re-verified by checksum before either demo ran
+(§210 rule).
+
+Bounds, stated plainly: the framing (pan fraction 0.27, item-rig
+lighting) is PROVISIONAL — it comes from the rig's conventions, not
+from a vanilla reference capture, and settles only when one exists
+(the same deferred-capture standing as K). The branch main-menu
+(HEAD 2fa07b0) remains UNMERGED. Phone verdict for the whole menu
+still owed (deferred by Dylan, §227).
+
+**The §219 item-4 finishing list is now closed at desktop level:**
+deletion (§220), untranslated labels (§222), sound events (§225),
+save previews (§226), backdrop/emblem (§228). Per Dylan's ordering,
+the next major slice is the original Inventory interface
+(design: docs/inventory-slice-design.md, §221).
