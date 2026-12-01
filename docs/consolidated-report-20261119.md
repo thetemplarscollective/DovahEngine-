@@ -16372,3 +16372,25 @@ restated as actions, not choices.
 GPU animation comparison, the fire diagnostic verdict,
 meaningful progress on original Inventory, and working
 Skyrim audio playback.
+
+## §220 — StartMenu finishing (1 of 5): safe deletion LIVE-VERIFIED on desktop (2026-12-01)
+
+The §217 residual "delete path implemented but not
+exercised live" is closed. Procedure (demo scripts
+run-menu-demo6/7): the demo save directory was backed up
+in full first; deletion was driven through the original
+panel by clicks (the panel's own [X] Delete bottom-bar
+button — an earlier run showed xdotool keyboard delivery
+to the SWF is unreliable under Xvfb, while CLIK
+bottom-bar buttons dispatch the same action); the SWF
+showed its own confirm ("Delete this save?" — B2
+translated); on Yes the host logged `DeleteSave(0) —
+deleted …/save-1794796467.json` and the on-disk file
+count dropped accordingly; the backup was then restored
+byte-for-byte (5 files) and verified. The
+`DoDeleteSaveUISanityCheck` path correctly did NOT fire
+(three saves remained — it is the last-save path only).
+Screenshot: `startmenu-m2-deleteconfirm-demo-20261201.png`.
+Remaining StartMenu finishing items (§219 item 4):
+backdrop/emblem, untranslated labels, save previews,
+sound events — Church's research is in flight.
