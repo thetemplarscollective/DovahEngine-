@@ -16877,3 +16877,32 @@ the engine will actually load.** Recorded in the design doc (branch
 main-menu 26251cf). Next: the player + bridge implementation against
 the stand-in's real inventory state; B8 (UpdateItem3D composite)
 remains its own sub-slice.
+
+### §231 — Inventory step 1 DONE (2026-12-01): vendored patch 0010 get_clip_variable, proven on the real Patch menu
+
+The selection-read gap (§230 research pass) is closed. Vendored
+patch 0010 (main 89e21ba; patch file + README entry in
+vendor/ruffle/) adds `Player::get_clip_variable`, the mirror of
+0006's setter, converting back through `ExternalValue::from_avm1`
+so AVM1 getter properties evaluate. The harness wrapper
+(`Harness::get_clip_variable`) and inventory-mode proof prints are
+on main-menu (10ceb43).
+
+Proof (harness inventory mode against the staged PATCH files —
+the exact bytes the engine loads): the M3 feed sequence lands
+(entryList injection: true), then the new getter reads
+`Menu_mc.InventoryLists_mc.ItemsList.selectedIndex` =
+Some(Number(0)) and `selectedEntry` = the full Iron Dagger entry
+object (text / count / filterFlag / enabled, plus the SWF-added
+clipIndex); a bogus path reads None. ItemSelect and
+RequestItemCardInfo — which carry no index — can now be resolved
+host-side exactly as the vanilla game resolves them.
+
+One implementation constraint the proof surfaced: the menu's
+ImportAssets2 URLs carry the game's casing (`Inventory components/
+ItemCard.swf` etc.) and the navigator's disk fetch is
+case-sensitive — the extract tree's lowercase names fail ENOENT
+and the imported characters never register. The player's prep
+thread must stage the components under their exact import-URL
+names (recorded in the design doc). Next: step 2, the
+ruffle_inventory.rs player against the stand-in's real state.
