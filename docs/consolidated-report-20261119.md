@@ -16818,3 +16818,36 @@ deletion (§220), untranslated labels (§222), sound events (§225),
 save previews (§226), backdrop/emblem (§228). Per Dylan's ordering,
 the next major slice is the original Inventory interface
 (design: docs/inventory-slice-design.md, §221).
+
+### §229 — FFmpeg LGPL production build LANDED + independently verified (2026-12-01; audio slice 2 prerequisite)
+
+Ultron built FFmpeg **8.1.4** from source (ffmpeg.org tarball,
+sha256 8155bdaf…f04bac) into `~/workspace/ffmpeg-lgpl/` under Dylan's
+§201 authorization: `--disable-gpl --disable-nonfree
+--disable-everything --disable-autodetect --disable-network`,
+static, with only the xWMA path enabled (demuxers xwma/wav/asf,
+decoder wmav2, encoder pcm_s16le, muxer wav, file protocol).
+Configure's own verdict: **"License: LGPL version 2.1 or later"**;
+no external libraries at all. Record:
+docs/ffmpeg-lgpl-build-ultron.md.
+
+Verification against the §202 baseline (system GPL 8.1.2), run with
+the new build's own binaries on the §202 samples: voice.xwm 5.10839 s
+mono 44,100 Hz, peak 0.7686 (§202: 5.11 s, 0.769); sample_music.xwm
+184.97016 s stereo 44,100 Hz, peak 0.5786 (§202: 184.97 s, 0.579) —
+the LGPL build reproduces the verified decoder route exactly.
+Jarvis independently re-ran the new ffprobe on the music sample
+(44,100 Hz / 2 ch / 184.970159 s) and confirmed the artifact set and
+license text on disk. Deviations (Ultron's, all recorded in his doc):
+--disable-x86asm (no nasm on the box; C DSP paths — the ARM64 build
+revisits asm for its target); peaks measured from decoded PCM rather
+than the excluded astats filter; 8.1.4 chosen over 9.x for baseline
+fidelity to §202.
+
+Ladder: the decoder prerequisite for audio slice 2 (environment +
+music) and slice 3 (voices) is IN PLACE on desktop. Not yet done:
+engine-side integration (decoding inside dovah-app against these
+static libs), any playback of music/voices in-game, and the Android
+ARM64 build of the same configuration. UI sounds (§225) remain the
+only audio demonstrated in the engine, still resolve-and-log on this
+device-less desktop.
