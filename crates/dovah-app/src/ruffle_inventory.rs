@@ -43,15 +43,36 @@
 //! import names; the menu itself is passed as bytes with that
 //! directory as its base path.
 //!
-//! Disclosed pass-1 gaps (never silently faked):
+//! B8 — the item card's 3D preview (step 4): the SWF has no
+//! 3D placeholder clip; the card's model area is transparent
+//! and the engine's render shows through (the StartMenu
+//! backdrop's composite, §228). A dedicated camera renders the
+//! item-model rig's layer into the window inside the movie's
+//! own `MouseRotationRect` — read from the movie itself via
+//! patch 0010 (`ItemMenu.PositionElements` sizes that rect
+//! from the item card's holder; its height is 0.55 × the stage
+//! height) — visible only while `UpdateItem3D(true)` holds.
+//! The render side mirrors the movie's selection into the
+//! stand-in's `SelectedItem` whenever it resolves a card
+//! request, so the rig shows the item the card shows.
+//! `StartMouseRotation` / `StopMouseRotation` bracket drags:
+//! while one is live, cursor motion turns the rig's yaw (the
+//! rig's own `drag_yaw`). `ZoomItemModel` adjusts the
+//! composite camera's distance multiplier; the call is wired,
+//! but the SWF only sends it from `onMouseWheel`, and the
+//! harness has no wheel event yet (the same gap as wheel list
+//! scrolling, below). Touch drag-rotation likewise awaits
+//! touch-move forwarding in the input router (press/release
+//! already arrive, so Start/Stop fire; no move stream exists
+//! between them yet).
 //!
-//! * B8 — `UpdateItem3D`: the item card's 3D preview is NOT
-//!   composited yet; the card renders without the model. B8 is
-//!   its own sub-slice in the build order (§230).
+//! Disclosed remaining gaps (never silently faked):
+//!
 //! * `ShowTweenMenu` (the character/tween menu) is logged and
 //!   not opened — a separate menu slice (§194 tracks it).
-//! * Mouse-wheel list scrolling: the harness has no wheel
-//!   event yet; lists scroll by drag and arrow keys.
+//! * Mouse-wheel input: the harness has no wheel event yet;
+//!   lists scroll by drag and arrow keys, and `ZoomItemModel`
+//!   cannot fire until wheel events exist.
 //! * Player health/magicka/stamina in `UpdatePlayerInfo` read
 //!   the engine's current actor model — base 100/100, matching
 //!   the HUD state; armor = Σ equipped armor ratings, damage =
@@ -64,12 +85,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use bevy::app::{App, Plugin, PostUpdate, Update};
+use bevy::app::{App, Plugin, PostUpdate, Startup, Update};
 use bevy::asset::{Assets, Handle, RenderAssetUsages};
-use bevy::camera::visibility::Visibility;
+use bevy::camera::visibility::{RenderLayers, Visibility};
+use bevy::camera::{
+    Camera, Camera3d, ClearColorConfig, PerspectiveProjection, Projection, Viewport,
+};
 use bevy::ecs::prelude::*;
 use bevy::image::Image;
 use bevy::input::keyboard::KeyCode;
+use bevy::math::UVec2;
 use bevy::mesh::Mesh;
 use bevy::pbr::StandardMaterial;
 use bevy::transform::components::Transform;
@@ -124,6 +149,17 @@ const COMPONENTS: [(&str, &str); 3] = [
 const ITEMS_LIST_PATH: &str = "Menu_mc.InventoryLists_mc.ItemsList";
 /// The lists holder clip (ShowItemsList lives here).
 const LISTS_HOLDER_PATH: &str = "Menu_mc.InventoryLists_mc";
+/// The menu object clip (the ItemMenu instance; position reads
+/// for the B8 rect live here).
+const MENU_PATH: &str = "Menu_mc";
+/// The mouse-rotation catcher clip: `ItemMenu.PositionElements`
+/// places it over the item card's holder, so its rectangle IS
+/// the engine-side 3D view's rectangle in vanilla (B8).
+const ROTATION_RECT_PATH: &str = "Menu_mc.MouseRotationRect";
+/// The SWF stage size the B8 rect is measured in (the menu's
+/// design size; the harness caps the render size to it).
+const STAGE_WIDTH: f32 = 1280.0;
+const STAGE_HEIGHT: f32 = 720.0;
 
 /// The prepared Ruffle inventory inputs: the B2-rewritten menu
 /// bytes, the synthesized fontlib, the staging directory (the
@@ -183,7 +219,7 @@ impl Default for RuffleInventoryState {
 /// calls are already resolved to a base form ID there (via the
 /// movie's `selectedEntry.formId`, patch 0010) — the main world
 /// never guesses which item the SWF means.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InventoryCall {
     /// Select/activate an item (equip toggle, eat, drink — the
     /// stand-in's `primary_action` decides), `amount` times.
@@ -197,6 +233,111 @@ pub enum InventoryCall {
     /// The menu asked to open the tween (character) menu — a
     /// separate slice; the consumer logs it as not-yet-served.
     ShowTweenMenu,
+    /// The movie's selection moved (resolved render-side from
+    /// `selectedEntry.formId` when the card info was requested)
+    /// — the main world mirrors it into `SelectedItem` so the
+    /// item-model rig shows the item the card shows (B8).
+    SelectItem(Option<u32>),
+    /// `UpdateItem3D(show)` — the engine-side 3D item view's
+    /// visibility for the current selection (B8).
+    Item3dVisible(bool),
+    /// The `MouseRotationRect` in stage coordinates, read from
+    /// the movie itself — the 3D view's viewport (B8).
+    Item3dRect {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    /// `ZoomItemModel(delta)` — wheel zoom for the 3D view (B8).
+    Item3dZoom(f32),
+    /// `StartMouseRotation` (true) / `StopMouseRotation`
+    /// (false) — a drag on the card's model area (B8).
+    Item3dRotate(bool),
+}
+
+/// The B8 3D-preview state the SWF drives through the calls
+/// mailbox: whether the engine-side item view shows, the
+/// `MouseRotationRect` it occupies (stage coordinates), the
+/// zoom distance multiplier (1.0 = the rig's own framing), and
+/// whether a rotation drag is live.
+#[derive(Debug, Clone, Resource)]
+pub struct Item3dPreview {
+    pub visible: bool,
+    pub rect: Option<(f32, f32, f32, f32)>,
+    pub zoom: f32,
+    pub rotating: bool,
+}
+
+impl Default for Item3dPreview {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            rect: None,
+            zoom: 1.0,
+            rotating: false,
+        }
+    }
+}
+
+/// Marker for the B8 composite camera: renders the item-model
+/// rig's layer (2) into the window inside the movie's
+/// `MouseRotationRect`, under the Ruffle frame (which is a UI
+/// node and therefore draws after every camera).
+#[derive(Component)]
+struct Item3dCamera;
+
+/// The zoom distance multiplier after one `ZoomItemModel`
+/// delta: Flash wheel deltas are positive for wheel-up, which
+/// zooms in (the view distance shrinks). One call scales the
+/// distance by 0.9 (up) or 1/0.9 (down), clamped to
+/// [0.45, 2.5] so the model can neither enter the camera nor
+/// leave the light's range. Pure — unit-tested.
+pub fn item3d_zoom_after(current: f32, delta: f32) -> f32 {
+    if delta == 0.0 {
+        return current;
+    }
+    let factor = if delta > 0.0 { 0.9 } else { 1.0 / 0.9 };
+    (current * factor).clamp(0.45, 2.5)
+}
+
+/// A stage-space rect → a Bevy viewport in physical window
+/// pixels: the Ruffle frame is a fullscreen node stretched to
+/// the window, so the stage (1280×720) maps linearly onto it.
+/// The rect is clamped to the stage; `None` when it is empty.
+/// Pure — unit-tested.
+pub fn stage_rect_to_viewport(
+    rect: (f32, f32, f32, f32),
+    window: (u32, u32),
+) -> Option<(UVec2, UVec2)> {
+    let (x, y, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 || window.0 == 0 || window.1 == 0 {
+        return None;
+    }
+    let sx = window.0 as f32 / STAGE_WIDTH;
+    let sy = window.1 as f32 / STAGE_HEIGHT;
+    let px = (x.max(0.0) * sx).round() as u32;
+    let py = (y.max(0.0) * sy).round() as u32;
+    let pw = ((w * sx).round() as u32).min(window.0.saturating_sub(px));
+    let ph = ((h * sy).round() as u32).min(window.1.saturating_sub(py));
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    Some((UVec2::new(px, py), UVec2::new(pw, ph)))
+}
+
+/// The B8 camera's transform: the rig camera's framing with
+/// the eye pulled along the view axis by the zoom multiplier
+/// around the model's centre (1.0 = the rig's own eye). Pure —
+/// unit-tested.
+pub fn item3d_camera_transform(
+    rig: &Transform,
+    center: bevy::math::Vec3,
+    zoom: f32,
+) -> Transform {
+    let mut out = *rig;
+    out.translation = center + (rig.translation - center) * zoom;
+    out
 }
 
 /// One host input event for the inventory player: mouse motion /
@@ -414,10 +555,16 @@ impl Plugin for RuffleInventoryPlugin {
         let input_mailbox = RuffleInventoryInputMailbox::default();
         app.init_resource::<RuffleInventoryState>()
             .init_resource::<RuffleInventoryActive>()
+            .init_resource::<Item3dPreview>()
             .insert_resource(frame_mailbox.clone())
             .insert_resource(calls_mailbox.clone())
             .insert_resource(input_mailbox.clone())
+            .add_systems(Startup, spawn_item3d_camera)
             .add_systems(OnEnter(AppState::InGame), prepare_ruffle_inventory_assets)
+            .add_systems(
+                Update,
+                sync_item3d_camera.run_if(in_state(AppState::InGame)),
+            )
             .add_systems(
                 Update,
                 drive_ruffle_inventory_state.run_if(in_state(AppState::InGame)),
@@ -614,6 +761,97 @@ fn drive_ruffle_inventory_state(
     }
 }
 
+/// Spawn the B8 composite camera (once, at Startup): layer 2
+/// to the window, no clear (the world beneath stays — the
+/// backdrop composite inverted: this camera draws OVER the
+/// world and UNDER the Ruffle frame's UI node), the v0.4.35
+/// indirect-draw cap like every rig camera. It starts inactive
+/// and is framed per frame by `sync_item3d_camera`.
+fn spawn_item3d_camera(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        bevy::render::view::NoIndirectDrawing,
+        Camera {
+            order: 1,
+            is_active: false,
+            clear_color: ClearColorConfig::None,
+            ..Default::default()
+        },
+        RenderLayers::layer(2),
+        Projection::Perspective(PerspectiveProjection {
+            fov: crate::item_model::ITEM_MODEL_FOV,
+            ..Default::default()
+        }),
+        Transform::default(),
+        Item3dCamera,
+    ));
+}
+
+/// Frame + gate the B8 camera every frame: it is active only
+/// while the OG inventory is the visible UI, the SWF holds
+/// `UpdateItem3D(true)`, the item-model rig exists, and the
+/// movie's `MouseRotationRect` is known. Its transform is the
+/// rig camera's own framing, zoom-adjusted around the model's
+/// centre; its viewport is the rect mapped onto the window.
+#[allow(clippy::too_many_arguments)]
+fn sync_item3d_camera(
+    state: Res<RuffleInventoryState>,
+    active: Res<RuffleInventoryActive>,
+    preview: Res<Item3dPreview>,
+    bounds: Res<crate::item_model::ItemModelBounds>,
+    // The Without filters make the two Transform queries
+    // provably disjoint for Bevy's conflict check (B0001):
+    // With<X> vs With<Y> alone is not provably disjoint,
+    // and the first full-suite run failed exactly there.
+    rig_cameras: Query<
+        &Transform,
+        (
+            With<crate::item_model::ItemModelCamera>,
+            Without<Item3dCamera>,
+        ),
+    >,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut cameras: Query<
+        (&mut Camera, &mut Transform),
+        (
+            With<Item3dCamera>,
+            Without<crate::item_model::ItemModelCamera>,
+        ),
+    >,
+) {
+    let Ok((mut camera, mut transform)) = cameras.single_mut() else {
+        return;
+    };
+    let framed = (|| {
+        if !ruffle_inventory_visible(active.0, state.open) || !preview.visible {
+            return None;
+        }
+        let rig = rig_cameras.single().ok()?;
+        let bounds = bounds.0?;
+        let rect = preview.rect?;
+        let window = windows.single().ok()?;
+        let viewport = stage_rect_to_viewport(
+            rect,
+            (window.physical_width(), window.physical_height()),
+        )?;
+        Some((viewport, *rig, bounds.center))
+    })();
+    match framed {
+        Some(((pos, size), rig_transform, center)) => {
+            camera.viewport = Some(Viewport {
+                physical_position: pos,
+                physical_size: size,
+                depth: 0.0..1.0,
+            });
+            *transform = item3d_camera_transform(&rig_transform, center, preview.zoom);
+            camera.is_active = true;
+        }
+        None => {
+            camera.is_active = false;
+        }
+    }
+}
+
 fn extract_ruffle_inventory(
     mut commands: Commands,
     state: Extract<Option<Res<RuffleInventoryState>>>,
@@ -649,7 +887,12 @@ struct RuffleInventoryPlayer {
     first_frame_logged: bool,
     slow_step_logged: bool,
     capture_none_logged: bool,
-    b8_logged: bool,
+    /// The selection last mirrored to the main world (B8's
+    /// `SelectItem` notes fire on change only).
+    last_synced_selection: Option<u32>,
+    /// The `MouseRotationRect` last sent to the main world
+    /// (B8's `Item3dRect` notes fire on change only).
+    rect_sent: Option<(f32, f32, f32, f32)>,
     build_started: Option<Instant>,
 }
 
@@ -684,6 +927,32 @@ fn selected_form_id(harness: &mut Harness) -> Option<u32> {
         Some(Value::Number(n)) => Some(*n as u32),
         _ => None,
     }
+}
+
+/// The `MouseRotationRect` in stage coordinates, read from the
+/// movie (patch 0010): `ItemMenu.PositionElements` places the
+/// catcher over the item card's holder — in vanilla this rect
+/// is where the engine draws the selected item's 3D view. The
+/// menu object's own offset is added (menus sit at the stage
+/// origin, but the read is cheap and exact). `None` when any
+/// component fails to read or the rect is empty.
+fn rotation_rect(harness: &mut Harness) -> Option<(f32, f32, f32, f32)> {
+    let mut num = |path: &str, name: &str| match harness.get_clip_variable(path, name) {
+        Some(Value::Number(n)) => Some(n as f32),
+        _ => None,
+    };
+    let (x, y, w, h) = (
+        num(ROTATION_RECT_PATH, "_x")?,
+        num(ROTATION_RECT_PATH, "_y")?,
+        num(ROTATION_RECT_PATH, "_width")?,
+        num(ROTATION_RECT_PATH, "_height")?,
+    );
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let menu_x = num(MENU_PATH, "_x").unwrap_or(0.0);
+    let menu_y = num(MENU_PATH, "_y").unwrap_or(0.0);
+    Some((x + menu_x, y + menu_y, w, h))
 }
 
 /// The numeric amount argument of an ItemSelect / ItemDrop call
@@ -733,7 +1002,8 @@ fn ruffle_inventory_render_system(
         first_frame_logged,
         slow_step_logged,
         capture_none_logged,
-        b8_logged,
+        last_synced_selection,
+        rect_sent,
         build_started,
     } = &mut *player;
 
@@ -909,8 +1179,18 @@ fn ruffle_inventory_render_system(
             },
             "RequestItemCardInfo" => {
                 // Answer with the REAL card for the movie's own
-                // selection (see the module docs).
-                let answered = selected_form_id(harness).and_then(|form_id| {
+                // selection (see the module docs). The same
+                // resolution mirrors the selection into the main
+                // world (B8) so the item-model rig shows the
+                // item the card shows.
+                let resolved = selected_form_id(harness);
+                if let Some(form_id) = resolved {
+                    if *last_synced_selection != Some(form_id) {
+                        *last_synced_selection = Some(form_id);
+                        out.push(InventoryCall::SelectItem(Some(form_id)));
+                    }
+                }
+                let answered = resolved.and_then(|form_id| {
                     applied_feed.as_ref().and_then(|feed| {
                         feed.form_ids
                             .iter()
@@ -952,17 +1232,41 @@ fn ruffle_inventory_render_system(
                     *saved_indices = Some(indices);
                 }
             }
-            // B8: the 3D item preview is its own sub-slice; the
-            // card renders without the model until then. Logged
-            // once, never faked.
-            "UpdateItem3D" | "ZoomItemModel" | "StartMouseRotation" | "StopMouseRotation" => {
-                if !*b8_logged {
-                    *b8_logged = true;
-                    crate::startup_log::log(
-                        "ruffle inventory: B8 3D-preview calls received — the card's model area stays empty until the B8 sub-slice",
-                    );
+            // B8: the engine-side 3D item view (see the module
+            // docs). UpdateItem3D carries one boolean;
+            // ZoomItemModel one wheel delta; Start/Stop bracket
+            // a rotation drag.
+            "UpdateItem3D" => {
+                let show = matches!(record.args.get(1), Some(Value::Bool(true)));
+                out.push(InventoryCall::Item3dVisible(show));
+                if show {
+                    // (Re)read the rotation rect: PositionElements
+                    // ran at InitExtensions, but the card holder's
+                    // x depends on the lists, so read it when the
+                    // view shows; notes fire on change only.
+                    if let Some(rect) = rotation_rect(harness) {
+                        if *rect_sent != Some(rect) {
+                            *rect_sent = Some(rect);
+                            out.push(InventoryCall::Item3dRect {
+                                x: rect.0,
+                                y: rect.1,
+                                w: rect.2,
+                                h: rect.3,
+                            });
+                        }
+                    }
                 }
             }
+            "ZoomItemModel" => match record.args.get(1) {
+                Some(Value::Number(delta)) => {
+                    out.push(InventoryCall::Item3dZoom(*delta as f32));
+                }
+                _ => crate::startup_log::log(
+                    "ruffle inventory: ZoomItemModel without a delta — ignored",
+                ),
+            },
+            "StartMouseRotation" => out.push(InventoryCall::Item3dRotate(true)),
+            "StopMouseRotation" => out.push(InventoryCall::Item3dRotate(false)),
             other => {
                 crate::startup_log::log(&format!(
                     "ruffle inventory: SWF→game call {other}({} args) — not served in this slice",
@@ -1007,6 +1311,8 @@ fn route_inventory_input(
     active: Res<RuffleInventoryActive>,
     assets: Option<Res<RuffleInventoryAssets>>,
     input: Res<RuffleInventoryInputMailbox>,
+    preview: Res<Item3dPreview>,
+    mut yaw: ResMut<crate::item_model::ItemModelYaw>,
     mut last_cursor: Local<Option<(f32, f32)>>,
 ) {
     if !ruffle_inventory_visible(active.0, state.open) {
@@ -1029,6 +1335,13 @@ fn route_inventory_input(
             texture_size,
         );
         if *last_cursor != Some((x, y)) {
+            // B8: while a rotation drag is live, cursor motion
+            // turns the rig's yaw (the rig's own drag scale).
+            if preview.rotating {
+                if let Some((lx, _)) = *last_cursor {
+                    yaw.0 += crate::item_model::drag_yaw(x - lx);
+                }
+            }
             *last_cursor = Some((x, y));
             events.push(InventoryInputEvent::MouseMove { x, y });
         }
@@ -1090,7 +1403,9 @@ fn consume_ruffle_inventory_calls(
     player: Query<&Transform, With<crate::scene::Player>>,
     mut sound_player: Option<ResMut<crate::ui_sound::UiSoundPlayer>>,
     shared_plugin: Option<Res<crate::SharedPlugin>>,
+    b8: (ResMut<crate::inventory::SelectedItem>, ResMut<Item3dPreview>),
 ) {
+    let (mut selected_item, mut preview) = b8;
     let pending = {
         let mut guard = calls.0.lock().expect("inventory calls mailbox lock");
         std::mem::take(&mut *guard)
@@ -1105,6 +1420,8 @@ fn consume_ruffle_inventory_calls(
                     continue;
                 };
                 let selected = crate::inventory::SelectedItem(Some(form_id));
+                // The rig's selection follows the acted item (B8).
+                selected_item.0 = Some(form_id);
                 // Equip is a toggle (once, whatever the amount);
                 // a consumable consumes the chosen amount, one
                 // primary action each (the stand-in's rule).
@@ -1133,6 +1450,7 @@ fn consume_ruffle_inventory_calls(
             }
             InventoryCall::ItemDrop { form_id, amount } => {
                 let selected = crate::inventory::SelectedItem(Some(form_id));
+                selected_item.0 = Some(form_id);
                 let (Some(assets_mut), Some(pickupables_mut), Some(dropped_mut)) = (
                     assets.as_deref_mut(),
                     pickupables.as_deref_mut(),
@@ -1180,6 +1498,25 @@ fn consume_ruffle_inventory_calls(
                 crate::startup_log::log(
                     "ruffle inventory: ShowTweenMenu — the tween menu is a separate slice, not served yet",
                 );
+            }
+            InventoryCall::SelectItem(form_id) => {
+                // B8: the rig follows the movie's selection.
+                selected_item.0 = form_id;
+            }
+            InventoryCall::Item3dVisible(show) => {
+                preview.visible = show;
+                if !show {
+                    preview.rotating = false;
+                }
+            }
+            InventoryCall::Item3dRect { x, y, w, h } => {
+                preview.rect = Some((x, y, w, h));
+            }
+            InventoryCall::Item3dZoom(delta) => {
+                preview.zoom = item3d_zoom_after(preview.zoom, delta);
+            }
+            InventoryCall::Item3dRotate(active) => {
+                preview.rotating = active;
             }
             InventoryCall::PlaySound(name) => {
                 if let (Some(player), Some(shared), Some(provider)) = (
@@ -1390,5 +1727,60 @@ mod tests {
         assert!(ruffle_inventory_visible(true, true));
         assert!(!ruffle_inventory_visible(false, true));
         assert!(!ruffle_inventory_visible(true, false));
+    }
+
+    #[test]
+    fn stage_rect_maps_onto_the_window() {
+        // The stand-in's derived rect at a stage-sized window:
+        // identity.
+        let (pos, size) = stage_rect_to_viewport((532.0, 8.0, 740.0, 410.0), (1280, 720))
+            .expect("rect must map");
+        assert_eq!(pos, UVec2::new(532, 8));
+        assert_eq!(size, UVec2::new(740, 410));
+        // A 2x window scales both axes.
+        let (pos, size) = stage_rect_to_viewport((532.0, 8.0, 740.0, 410.0), (2560, 1440))
+            .expect("rect must map");
+        assert_eq!(pos, UVec2::new(1064, 16));
+        assert_eq!(size, UVec2::new(1480, 820));
+        // A rect running off the stage's right edge clamps to
+        // the window.
+        let (pos, size) = stage_rect_to_viewport((1200.0, 0.0, 200.0, 100.0), (1280, 720))
+            .expect("rect must map");
+        assert_eq!(pos, UVec2::new(1200, 0));
+        assert_eq!(size, UVec2::new(80, 100));
+        // Empty rects and windows do not map.
+        assert_eq!(stage_rect_to_viewport((0.0, 0.0, 0.0, 10.0), (1280, 720)), None);
+        assert_eq!(stage_rect_to_viewport((0.0, 0.0, 10.0, 10.0), (0, 720)), None);
+    }
+
+    #[test]
+    fn zoom_steps_and_clamps() {
+        // Wheel up zooms in (distance shrinks); down reverses.
+        assert!((item3d_zoom_after(1.0, 3.0) - 0.9).abs() < 1e-6);
+        assert!((item3d_zoom_after(1.0, -3.0) - (1.0 / 0.9)).abs() < 1e-6);
+        // Magnitude does not matter — one step per call.
+        assert!((item3d_zoom_after(1.0, 1.0) - 0.9).abs() < 1e-6);
+        // A zero delta is a no-op.
+        assert_eq!(item3d_zoom_after(1.3, 0.0), 1.3);
+        // The clamps hold at both ends.
+        assert_eq!(item3d_zoom_after(0.45, 3.0), 0.45);
+        assert_eq!(item3d_zoom_after(2.5, -3.0), 2.5);
+    }
+
+    #[test]
+    fn item3d_transform_pulls_the_eye_around_the_center() {
+        use bevy::math::Vec3;
+        let rig = Transform::from_translation(Vec3::new(0.0, 0.25, -3.16));
+        let center = Vec3::new(0.0, 0.0, 0.0);
+        // Zoom 1.0 is the rig's own framing, untouched.
+        let same = item3d_camera_transform(&rig, center, 1.0);
+        assert_eq!(same.translation, rig.translation);
+        assert_eq!(same.rotation, rig.rotation);
+        // Zoom 0.5 halves the eye's distance from the centre.
+        let closer = item3d_camera_transform(&rig, center, 0.5);
+        assert!((closer.translation - Vec3::new(0.0, 0.125, -1.58)).length() < 1e-6);
+        // Zoom 2.0 doubles it.
+        let farther = item3d_camera_transform(&rig, center, 2.0);
+        assert!((farther.translation - Vec3::new(0.0, 0.5, -6.32)).length() < 1e-5);
     }
 }

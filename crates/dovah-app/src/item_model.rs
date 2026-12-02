@@ -119,6 +119,13 @@ pub struct ItemModelYaw(pub f32);
 #[derive(Debug, Default, Resource)]
 pub struct ItemModelSelection(pub Option<u32>);
 
+/// The bounds of the model the rig currently shows, set beside
+/// `ItemModelSelection` whenever parts spawn (`None` when the
+/// rig shows nothing). The B8 composite camera
+/// (`crate::ruffle_inventory`) frames from these.
+#[derive(Debug, Default, Resource)]
+pub struct ItemModelBounds(pub Option<ModelBounds>);
+
 /// A model's measured bounds: its center and its bounding
 /// sphere's radius (half the AABB diagonal).
 #[derive(Debug, Clone, Copy)]
@@ -344,6 +351,7 @@ pub fn spawn_item_model_on_open(
     selected: Res<SelectedItem>,
     mut modeled: ResMut<ItemModelSelection>,
     mut yaw: ResMut<ItemModelYaw>,
+    mut bounds_res: ResMut<ItemModelBounds>,
     item_target: Option<Res<ItemModelTarget>>,
     rig: Query<Entity, With<ItemModelEntity>>,
 ) {
@@ -356,6 +364,7 @@ pub fn spawn_item_model_on_open(
     let (root, camera, light) = spawn_item_model_rig(&mut commands, target);
     modeled.0 = selected.0;
     yaw.0 = DEFAULT_YAW;
+    bounds_res.0 = None;
     let Some(def) = selected.0.and_then(|b| catalog.def(b)) else {
         return;
     };
@@ -370,6 +379,7 @@ pub fn spawn_item_model_on_open(
     ) else {
         return;
     };
+    bounds_res.0 = Some(bounds);
     let (camera_transform, light_transform, intensity) = frame_transforms(&bounds);
     commands.entity(camera).insert(camera_transform);
     commands
@@ -394,6 +404,7 @@ pub fn rebuild_item_model_on_selection(
     selected: Res<SelectedItem>,
     mut modeled: ResMut<ItemModelSelection>,
     mut yaw: ResMut<ItemModelYaw>,
+    mut bounds_res: ResMut<ItemModelBounds>,
     roots: Query<Entity, With<ItemModelRoot>>,
     mut cameras: Query<&mut Transform, With<ItemModelCamera>>,
     light_entities: Query<Entity, With<ItemModelLight>>,
@@ -411,6 +422,7 @@ pub fn rebuild_item_model_on_selection(
     }
     modeled.0 = selected.0;
     yaw.0 = DEFAULT_YAW;
+    bounds_res.0 = None;
     let Some(def) = selected.0.and_then(|b| catalog.def(b)) else {
         return;
     };
@@ -428,6 +440,7 @@ pub fn rebuild_item_model_on_selection(
     ) else {
         return;
     };
+    bounds_res.0 = Some(bounds);
     let (camera_transform, light_transform, intensity) = frame_transforms(&bounds);
     if let Ok(mut transform) = cameras.single_mut() {
         *transform = camera_transform;

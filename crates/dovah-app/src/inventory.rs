@@ -1440,6 +1440,7 @@ impl Plugin for InventoryPlugin {
             .init_resource::<InventoryRequest>()
             .init_resource::<crate::item_model::ItemModelYaw>()
             .init_resource::<crate::item_model::ItemModelSelection>()
+            .init_resource::<crate::item_model::ItemModelBounds>()
             .add_systems(
                 Startup,
                 (

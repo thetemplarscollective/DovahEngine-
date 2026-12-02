@@ -208,3 +208,48 @@ RequestItemCardInfo — it will note selection changes into the
 calls mailbox so the main world keeps the stand-in's
 SelectedItem resource (which item_model's systems read) in step.
 Zoom/rotation drive the rig's existing yaw/zoom state.
+
+**B8 implementation (step 4, 2026-12-02, Jarvis — as built):**
+- Selection sync: the render side's RequestItemCardInfo
+  resolution also emits `InventoryCall::SelectItem` on change;
+  the consumer writes the stand-in's `SelectedItem` resource
+  (ItemSelect/ItemDrop arms write it too), so the existing
+  item_model rig follows the movie's selection.
+- The rect is read from the movie, not computed host-side:
+  `rotation_rect()` reads `Menu_mc.MouseRotationRect`
+  (`_x/_y/_width/_height`, patch 0010) plus the menu object's
+  own offset, on each `UpdateItem3D(true)`, sent on change as
+  `Item3dRect`. Proven from the Patch AS: PositionElements
+  sets the catcher's x/width from the ItemCard holder and its
+  height to 0.55 × Stage.visibleRect.height; the catcher's
+  onMouseDown/onMouseUp are what fire Start/StopMouseRotation
+  (MouseRotationInputCatcher.as) — plain mouse events, which
+  the harness has.
+- Composite: a dedicated camera (spawned at Startup, order 1,
+  `ClearColorConfig::None`, NoIndirectDrawing) renders layer 2
+  into the window with its viewport set from the rect
+  (`stage_rect_to_viewport`: the Ruffle frame is a fullscreen
+  node stretched to the window, so stage maps linearly). Its
+  transform is the rig camera's framing with the eye pulled
+  along the view axis by the zoom multiplier around the model
+  centre — the centre comes from a new `ItemModelBounds`
+  resource that item_model's spawn/rebuild systems now set
+  beside `ItemModelSelection`. Active only while the OG menu
+  is visible AND `UpdateItem3D(true)` holds AND the rig
+  exists. The rig's own render-target camera is untouched
+  (the stand-in keeps its texture).
+- Rotation: while `Item3dRotate(true)` holds, the input
+  router applies cursor-motion deltas to `ItemModelYaw` via
+  the rig's `drag_yaw` (the SWF still receives its mouse
+  events; both consume the same stream, as in vanilla).
+- Zoom: `Item3dZoom` steps a distance multiplier
+  (×0.9 per wheel-up call, clamped [0.45, 2.5]).
+- Disclosed residuals: the SWF sends ZoomItemModel only from
+  onMouseWheel and the harness has no wheel event yet, so the
+  zoom arm is wired but cannot fire until wheel events exist
+  (same harness gap as wheel list scrolling); touch
+  drag-rotation awaits touch-move forwarding in the router
+  (press/release arrive, so Start/Stop fire; no move stream
+  between them). Demonstration of all of B8 queues behind the
+  §234 renderer defect (the windowed desktop load dies before
+  InGame).
