@@ -17142,3 +17142,64 @@ Bounds: branches audio-slice1 and gpu-skinning were NOT
 pushed (the first is cherry-picked into main-menu
 already; the second stays isolated per §201). The push
 route now works for future pushes with no further setup.
+
+### §237 — Draft PR #1 REVIEWED + VERIFIED (2026-12-02): GPT's wheel-input change closes the §235 residual (branch codex/inventory-wheel @ 382ae6a, base main-menu 56acfbf)
+
+Within hours of the §236 push, GPT (working for Dylan in
+his own chat) fetched the repo and opened Draft PR #1,
+"Forward Inventory wheel input to the original Ruffle
+menu" — aimed at exactly the first disclosed residual in
+§235: the harness had no wheel event, so the original
+Inventory movie could neither scroll by wheel nor fire
+ZoomItemModel. Dylan showed Jarvis the PR; this is the
+independent review the PR itself requested.
+
+What the change does (4 files, +263/−29, one commit):
+- ruffle-harness re-exports Ruffle core's own
+  MouseWheelDelta and gains Harness::mouse_wheel →
+  PlayerEvent::MouseWheel — the native event, no invented
+  conversion (Ruffle owns pixel→line semantics).
+- ruffle_inventory gains InventoryInputEvent::MouseWheel,
+  drained render-side to the harness in mailbox order
+  (the frame's hover MouseMove is queued first, so the
+  movie's hit test sees current hover).
+- route_inventory_input reads Bevy's MouseWheel messages
+  ALWAYS: wheel.clear() on every not-visible/no-assets/
+  no-window exit, full read on the visible path, forward
+  only when the primary window is focused AND a cursor
+  position exists. The pure gate inventory_wheel_event
+  rejects other windows, zero deltas and non-finite
+  values; Line/Pixel units, sign and fractional magnitude
+  pass through intact. The movie keeps every decision —
+  list scroll vs ZoomItemModel — per §194.
+- Four new tests exercise the actual routing system in a
+  minimal App: units/sign/order, closed-menu non-replay,
+  other-window + invalid-delta rejection, and
+  no-cursor/no-focus consumption without later replay.
+
+Review findings: the diff conforms to the design rules
+(no host-side scroll math, no substitute behaviour, the
+§235 module-doc gap bullets updated honestly — wheel
+struck, touch-move still disclosed). One nit, non-
+blocking: mouse_wheel's doc comment says "send a mouse
+move first", which the router does but the method itself
+does not; the behaviour is correct.
+
+Verification (this machine, game assets present — the
+condition GPT's sandbox lacked): ruffle-harness suite
+**18 passed / 0 failed**; dovah-app --lib suite **651
+passed / 0 failed / 3 ignored** = the 647 B8 baseline +
+the PR's 4 tests. GPT's reported 622/29/3 is explained:
+their clone has no Skyrim assets, and the 29 failures
+are the asset-dependent tests. Two environment failures
+here en route (disk quota mid-build; a stale cross-
+worktree dovah-esm rlib, §210) were cured and are not
+PR findings.
+
+Verdict: APPROVED at the code + test level for merge
+into main-menu when Dylan decides (the PR is a draft;
+merging remains his call, as does main-menu → main).
+Still outstanding, unchanged: the original-menu visual
+demonstration (blocked by §234) and phone testing
+(deferred by Dylan). Touch drag-rotation remains the
+one open input gap.
