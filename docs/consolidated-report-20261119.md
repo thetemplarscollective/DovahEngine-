@@ -17203,3 +17203,58 @@ Still outstanding, unchanged: the original-menu visual
 demonstration (blocked by §234) and phone testing
 (deferred by Dylan). Touch drag-rotation remains the
 one open input gap.
+
+### §238 — Audio slice 2 VERIFIED + COMMITTED (2026-12-02): in-engine FFmpeg XWM/FUZ decoding matches the §202/§229 baselines EXACTLY (branch audio-slice2 @ 0064d9c)
+
+Ultron's implementation of the §229-follow-up design
+(docs/audio-slice2-integration-design.md) is complete
+and verified. Commit 0064d9c on branch audio-slice2
+(worktree dovah-ultron-wt, from main 4b71c31; Jarvis
+verified the commit on disk): exactly 3 files, 922
+insertions — crates/dovah-app/src/xwm.rs (+875, minimal
+FFI over the LGPL FFmpeg build: avformat/avcodec/
+swresample/avutil, avio_alloc_context memory reader, no
+temp files, decode → PCM s16 at the stream's own rate
+and channels → hand-wrapped 44-byte WAV header;
+fuz_xwm() splits FUZ into borrowed LIP + XWM slices;
+every FFmpeg error → None + log line, never a panic),
+build.rs (+40, ffmpeg_link() via DOVAH_FFMPEG_DIR
+defaulting to ~/workspace/ffmpeg-lgpl, static
+avformat/avcodec/swresample/avutil + m + pthread),
+lib.rs (+7, module registered; consumer wiring is the
+next step by design).
+
+Verification sequence (the §210-aware cure: lib build
+first, build-script run unit inspected BEFORE any test
+link — the newest unit's stdout carries the avformat/
+avcodec/avutil/swresample directives; no sibling build
+intervened, the earlier clobber did not recur):
+- Filtered xwm tests: **3 passed / 0 failed** (baseline,
+  FUZ malformed-header, garbage-decode).
+- Full dovah-app --lib suite: **634 passed / 0 failed /
+  3 ignored** (the total is main's, not main-menu's 647
+  — the menu branch carries its own extra tests).
+- Baseline values, measured by the in-engine decoder —
+  EXACT match to the §202/§229 CLI baselines, zero
+  deviation (not merely within tolerance): music
+  sample 8,157,184 frames, 184.97016 s, stereo 44.1 kHz,
+  peak 0.5786; FUZ voice 225,280 frames, 5.10839 s,
+  mono 44.1 kHz, peak 0.7686. The FUZ split is proven:
+  LIP = 7,944 B preserved, and the extracted XWM
+  payload is byte-identical to the standalone voice.xwm.
+  No tolerance was adjusted and the decoder was not
+  touched during verification.
+
+Ladder: engine-side XWM/FUZ decode is IMPLEMENTED +
+INDEPENDENTLY VERIFIED at desktop test level.
+decode_xwm_to_wav has no in-tree consumer yet (main
+carries no ui_sound module — slice 1 lives on
+audio-slice1 / main-menu), which is the designed state.
+Next audio steps, in Dylan's §197 order: MUSC/MUST
+wiring so music actually plays (slice 2's first
+consumer), then voices on dialogue (slice 3: subtitles
++ LIP), and the Android ARM64 build of the same FFmpeg
+configuration. Playback-with-ears and phone remain
+unverified for all audio. The branch is not pushed and
+not merged — both remain Dylan's call, alongside the
+§233 merge question.
