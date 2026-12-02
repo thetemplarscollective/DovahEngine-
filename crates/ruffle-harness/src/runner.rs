@@ -45,7 +45,8 @@ use image::RgbaImage;
 use ruffle_core::backend::locale::DeterministicLocaleBackend;
 use ruffle_core::backend::navigator::NullExecutor;
 use ruffle_core::events::{
-    KeyDescriptor, KeyLocation, LogicalKey, MouseButton, NamedKey, PhysicalKey, PlayerEvent,
+    KeyDescriptor, KeyLocation, LogicalKey, MouseButton, MouseWheelDelta, NamedKey, PhysicalKey,
+    PlayerEvent,
 };
 use ruffle_core::external::Value;
 use ruffle_core::limits::ExecutionLimit;
@@ -584,6 +585,13 @@ impl Harness {
     /// the hovered entry).
     pub fn mouse_move(&mut self, x: f64, y: f64) {
         self.handle_event(PlayerEvent::MouseMove { x, y });
+    }
+
+    /// Forward wheel units unchanged; Ruffle owns pixel-to-line conversion.
+    /// Send a mouse move first so the movie can choose list scrolling or
+    /// item-preview zoom using its own hit testing.
+    pub fn mouse_wheel(&mut self, delta: MouseWheelDelta) {
+        self.handle_event(PlayerEvent::MouseWheel { delta });
     }
 
     /// Press the left mouse button at stage coordinates.

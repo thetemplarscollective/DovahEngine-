@@ -28,7 +28,8 @@ pub use ruffle_core::external::Value;
 /// the engine injects taps and keys without a direct
 /// `ruffle_core` dependency.
 pub use ruffle_core::events::{
-    KeyDescriptor, KeyLocation, LogicalKey, MouseButton, NamedKey, PhysicalKey, PlayerEvent,
+    KeyDescriptor, KeyLocation, LogicalKey, MouseButton, MouseWheelDelta, NamedKey, PhysicalKey,
+    PlayerEvent,
 };
 pub use runner::{
     summarize, FrameTiming, Harness, HarnessConfig, HarnessError, MenuKey, SharedWgpu,
