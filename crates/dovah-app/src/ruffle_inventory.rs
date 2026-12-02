@@ -58,10 +58,10 @@
 //! `StartMouseRotation` / `StopMouseRotation` bracket drags:
 //! while one is live, cursor motion turns the rig's yaw (the
 //! rig's own `drag_yaw`). `ZoomItemModel` adjusts the
-//! composite camera's distance multiplier; the call is wired,
-//! but the SWF only sends it from `onMouseWheel`, and the
-//! harness has no wheel event yet (the same gap as wheel list
-//! scrolling, below). Touch drag-rotation likewise awaits
+//! composite camera's distance multiplier. Wheel events now reach
+//! the original movie with their line/pixel units preserved; its
+//! hit testing selects list scrolling or zoom. Runtime demonstration
+//! remains pending. Touch drag-rotation still awaits
 //! touch-move forwarding in the input router (press/release
 //! already arrive, so Start/Stop fire; no move stream exists
 //! between them yet).
@@ -70,9 +70,6 @@
 //!
 //! * `ShowTweenMenu` (the character/tween menu) is logged and
 //!   not opened — a separate menu slice (§194 tracks it).
-//! * Mouse-wheel input: the harness has no wheel event yet;
-//!   lists scroll by drag and arrow keys, and `ZoomItemModel`
-//!   cannot fire until wheel events exist.
 //! * Player health/magicka/stamina in `UpdatePlayerInfo` read
 //!   the engine's current actor model — base 100/100, matching
 //!   the HUD state; armor = Σ equipped armor ratings, damage =
@@ -98,7 +95,7 @@ use bevy::math::UVec2;
 use bevy::mesh::Mesh;
 use bevy::pbr::StandardMaterial;
 use bevy::transform::components::Transform;
-use bevy::input::mouse::MouseButton;
+use bevy::input::mouse::{MouseButton, MouseScrollUnit, MouseWheel};
 use bevy::input::touch::Touches;
 use bevy::input::ButtonInput;
 use bevy::picking::Pickable;
@@ -112,7 +109,7 @@ use bevy::ui::{Node, Val};
 use bevy::window::{PrimaryWindow, Window};
 use image::RgbaImage;
 use ruffle_harness::{
-    synthesize_fontlib, Harness, MenuKey, SharedWgpu, Value, SETTLE_FRAMES,
+    synthesize_fontlib, Harness, MenuKey, MouseWheelDelta, SharedWgpu, Value, SETTLE_FRAMES,
 };
 
 use crate::assets::AssetProvider;
@@ -341,7 +338,7 @@ pub fn item3d_camera_transform(
 }
 
 /// One host input event for the inventory player: mouse motion /
-/// buttons at stage coordinates, or a menu-navigation key.
+/// buttons at stage coordinates, a wheel delta, or a menu-navigation key.
 /// Queued in the main world, drained by the render system before
 /// the step.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -349,6 +346,7 @@ pub enum InventoryInputEvent {
     MouseMove { x: f32, y: f32 },
     MouseDown { x: f32, y: f32 },
     MouseUp { x: f32, y: f32 },
+    MouseWheel { delta: MouseWheelDelta },
     Key(MenuKey),
 }
 
@@ -1110,6 +1108,7 @@ fn ruffle_inventory_render_system(
             InventoryInputEvent::MouseMove { x, y } => harness.mouse_move(x as f64, y as f64),
             InventoryInputEvent::MouseDown { x, y } => harness.mouse_down(x as f64, y as f64),
             InventoryInputEvent::MouseUp { x, y } => harness.mouse_up(x as f64, y as f64),
+            InventoryInputEvent::MouseWheel { delta } => harness.mouse_wheel(delta),
             InventoryInputEvent::Key(key) => harness.press_key(key),
         }
     }
@@ -1297,6 +1296,19 @@ pub fn not_ruffle_inventory_active(
     )
 }
 
+/// Keep wheel units and sign intact. The original movie decides whether
+/// the hovered region scrolls the list or invokes ZoomItemModel.
+fn inventory_wheel_event(event: &MouseWheel, window: Entity) -> Option<InventoryInputEvent> {
+    if event.window != window || !event.y.is_finite() || event.y == 0.0 {
+        return None;
+    }
+    let delta = match event.unit {
+        MouseScrollUnit::Line => MouseWheelDelta::Lines(f64::from(event.y)),
+        MouseScrollUnit::Pixel => MouseWheelDelta::Pixels(f64::from(event.y)),
+    };
+    Some(InventoryInputEvent::MouseWheel { delta })
+}
+
 /// Route mouse + touch + keys to the Ruffle inventory player
 /// while its node is visible. Mouse motion matters here (CLIK
 /// hover highlights, list drag-scroll), so position changes are
@@ -1306,7 +1318,8 @@ fn route_inventory_input(
     touches: Res<Touches>,
     mouse: Res<ButtonInput<MouseButton>>,
     keyboard: Res<ButtonInput<KeyCode>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    windows: Query<(Entity, &Window), With<PrimaryWindow>>,
+    mut wheel: MessageReader<MouseWheel>,
     state: Res<RuffleInventoryState>,
     active: Res<RuffleInventoryActive>,
     assets: Option<Res<RuffleInventoryAssets>>,
@@ -1317,23 +1330,23 @@ fn route_inventory_input(
 ) {
     if !ruffle_inventory_visible(active.0, state.open) {
         *last_cursor = None;
+        wheel.clear();
         return;
     }
     let Some(assets) = assets.as_deref() else {
+        wheel.clear();
         return;
     };
-    let Ok(window) = windows.single() else {
+    let Ok((window_entity, window)) = windows.single() else {
+        wheel.clear();
         return;
     };
     let window_size = (window.width(), window.height());
     let texture_size = (assets.width, assets.height);
     let mut events = input.0.lock().expect("inventory input mailbox lock");
     if let Some(pos) = window.cursor_position() {
-        let (x, y) = crate::ruffle_dialogue::stage_coords_for_tap(
-            (pos.x, pos.y),
-            window_size,
-            texture_size,
-        );
+        let (x, y) =
+            crate::ruffle_dialogue::stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
         if *last_cursor != Some((x, y)) {
             // B8: while a rotation drag is live, cursor motion
             // turns the rig's yaw (the rig's own drag scale).
@@ -1352,23 +1365,26 @@ fn route_inventory_input(
             events.push(InventoryInputEvent::MouseUp { x, y });
         }
     }
+    // Always consume this reader, including events outside the menu/window,
+    // so opening the menu cannot replay scrolls from the previous frame.
+    for event in wheel.read() {
+        if window.focused && window.cursor_position().is_some() {
+            if let Some(event) = inventory_wheel_event(event, window_entity) {
+                events.push(event);
+            }
+        }
+    }
     for touch in touches.iter_just_pressed() {
         let pos = touch.position();
-        let (x, y) = crate::ruffle_dialogue::stage_coords_for_tap(
-            (pos.x, pos.y),
-            window_size,
-            texture_size,
-        );
+        let (x, y) =
+            crate::ruffle_dialogue::stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
         events.push(InventoryInputEvent::MouseMove { x, y });
         events.push(InventoryInputEvent::MouseDown { x, y });
     }
     for touch in touches.iter_just_released() {
         let pos = touch.position();
-        let (x, y) = crate::ruffle_dialogue::stage_coords_for_tap(
-            (pos.x, pos.y),
-            window_size,
-            texture_size,
-        );
+        let (x, y) =
+            crate::ruffle_dialogue::stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
         events.push(InventoryInputEvent::MouseUp { x, y });
     }
     if keyboard.just_pressed(KeyCode::Tab) || keyboard.just_pressed(KeyCode::Escape) {
@@ -1632,6 +1648,139 @@ fn update_ruffle_inventory_visibility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wheel_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_message::<MouseWheel>()
+            .init_resource::<Touches>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<RuffleInventoryInputMailbox>()
+            .init_resource::<Item3dPreview>()
+            .init_resource::<crate::item_model::ItemModelYaw>()
+            .insert_resource(RuffleInventoryState {
+                open: true,
+                ..Default::default()
+            })
+            .insert_resource(RuffleInventoryActive(true))
+            .insert_resource(RuffleInventoryAssets {
+                width: 1280,
+                height: 720,
+                menu_swf: Arc::new(Vec::new()),
+                fontlib: Arc::new(Vec::new()),
+                staging_dir: PathBuf::new(),
+                safe_insets: (0, 0, 0, 0),
+            })
+            .add_systems(Update, route_inventory_input);
+        let mut window = Window {
+            focused: true,
+            ..Default::default()
+        };
+        window.set_cursor_position(Some(bevy::math::Vec2::new(100.0, 100.0)));
+        let entity = app.world_mut().spawn((window, PrimaryWindow)).id();
+        (app, entity)
+    }
+
+    fn send_wheel(app: &mut App, window: Entity, unit: MouseScrollUnit, y: f32) {
+        app.world_mut().write_message(MouseWheel {
+            phase: bevy::input::touch::TouchPhase::Moved,
+            window,
+            unit,
+            x: 0.0,
+            y,
+        });
+    }
+
+    fn take_inputs(app: &App) -> Vec<InventoryInputEvent> {
+        std::mem::take(
+            &mut *app
+                .world()
+                .resource::<RuffleInventoryInputMailbox>()
+                .0
+                .lock()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn wheel_routes_after_hover_with_units_and_sign_intact() {
+        let (mut app, window) = wheel_app();
+        send_wheel(&mut app, window, MouseScrollUnit::Line, 3.0);
+        send_wheel(&mut app, window, MouseScrollUnit::Pixel, -12.5);
+        app.update();
+        let events = take_inputs(&app);
+        assert!(matches!(events[0], InventoryInputEvent::MouseMove { .. }));
+        assert!(matches!(
+            events[1],
+            InventoryInputEvent::MouseWheel {
+                delta: MouseWheelDelta::Lines(3.0)
+            }
+        ));
+        assert!(matches!(
+            events[2],
+            InventoryInputEvent::MouseWheel {
+                delta: MouseWheelDelta::Pixels(-12.5)
+            }
+        ));
+        assert_eq!(events.len(), 3);
+    }
+
+    #[test]
+    fn wheel_while_closed_is_not_replayed_on_open() {
+        let (mut app, window) = wheel_app();
+        app.world_mut().resource_mut::<RuffleInventoryState>().open = false;
+        send_wheel(&mut app, window, MouseScrollUnit::Line, 1.0);
+        app.update();
+        assert!(take_inputs(&app).is_empty());
+        app.world_mut().resource_mut::<RuffleInventoryState>().open = true;
+        app.update();
+        assert!(take_inputs(&app)
+            .iter()
+            .all(|e| !matches!(e, InventoryInputEvent::MouseWheel { .. })));
+    }
+
+    #[test]
+    fn wheel_rejects_other_windows_and_invalid_deltas() {
+        let (mut app, window) = wheel_app();
+        let other = app.world_mut().spawn_empty().id();
+        send_wheel(&mut app, other, MouseScrollUnit::Line, 1.0);
+        for y in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            send_wheel(&mut app, window, MouseScrollUnit::Line, y);
+        }
+        app.update();
+        assert!(take_inputs(&app)
+            .iter()
+            .all(|e| !matches!(e, InventoryInputEvent::MouseWheel { .. })));
+    }
+
+    #[test]
+    fn wheel_without_cursor_or_focus_is_consumed() {
+        for no_cursor in [true, false] {
+            let (mut app, window) = wheel_app();
+            {
+                let mut w = app.world_mut().get_mut::<Window>(window).unwrap();
+                if no_cursor {
+                    w.set_cursor_position(None);
+                } else {
+                    w.focused = false;
+                }
+            }
+            send_wheel(&mut app, window, MouseScrollUnit::Line, 1.0);
+            app.update();
+            assert!(take_inputs(&app)
+                .iter()
+                .all(|e| !matches!(e, InventoryInputEvent::MouseWheel { .. })));
+            {
+                let mut w = app.world_mut().get_mut::<Window>(window).unwrap();
+                w.focused = true;
+                w.set_cursor_position(Some(bevy::math::Vec2::new(100.0, 100.0)));
+            }
+            app.update();
+            assert!(take_inputs(&app)
+                .iter()
+                .all(|e| !matches!(e, InventoryInputEvent::MouseWheel { .. })));
+        }
+    }
 
     fn feed_for(specs: &[(u32, &str, ItemKind, i32)]) -> InventoryFeed {
         // Build a catalog + inventory by hand: the catalog's
