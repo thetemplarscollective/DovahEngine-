@@ -7,11 +7,51 @@
 //! Re-runs when the commit changes: `.git/HEAD` plus the
 //! branch ref it points at (a plain `git commit` updates the
 //! ref, not HEAD).
+//!
+//! Also emits the FFmpeg link directives for the xwm module
+//! (audio slice 2, §229/§232 design): the LGPL FFmpeg 8.1.4
+//! static build lives outside the repo; its location comes
+//! from `DOVAH_FFMPEG_DIR`, defaulting to
+//! `~/workspace/ffmpeg-lgpl` on the dev box. The Android
+//! ARM64 build of the same configure line will point the
+//! env var at its own install — no code change.
 
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Link the LGPL FFmpeg static libs (avformat, avcodec,
+/// swresample, avutil + the system m/pthread they need).
+/// A missing install is a loud cargo warning here and a
+/// link error naming the missing library later — never a
+/// silent skip, because the xwm decoder must not vanish
+/// from a build unnoticed.
+fn ffmpeg_link() {
+    println!("cargo:rerun-if-env-changed=DOVAH_FFMPEG_DIR");
+    let dir = match std::env::var("DOVAH_FFMPEG_DIR") {
+        Ok(d) if !d.trim().is_empty() => PathBuf::from(d),
+        _ => PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join("workspace")
+            .join("ffmpeg-lgpl"),
+    };
+    let lib_dir = dir.join("lib");
+    if !lib_dir.join("libavcodec.a").exists() {
+        println!(
+            "cargo:warning=DOVAH_FFMPEG_DIR: no libavcodec.a under {} — \
+             the xwm decoder needs the LGPL FFmpeg build (§229); \
+             set DOVAH_FFMPEG_DIR to its install prefix",
+            lib_dir.display()
+        );
+    }
+    println!("cargo:rustc-link-search=native={}", lib_dir.display());
+    for lib in ["avformat", "avcodec", "swresample", "avutil"] {
+        println!("cargo:rustc-link-lib=static={lib}");
+    }
+    println!("cargo:rustc-link-lib=m");
+    println!("cargo:rustc-link-lib=pthread");
+}
+
 fn main() {
+    ffmpeg_link();
     let manifest_dir = PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set"),
     );

@@ -162,6 +162,13 @@ pub mod vtxt;
 /// (private — the spawn path runs through `scene`, the
 /// system is registered by the player + screenshot plugins).
 mod water;
+/// XWM / FUZ decoding (audio slice 2): music + voice
+/// decoded in-engine through the LGPL FFmpeg static
+/// build (§229). No consumer yet — the MUSC/MUST and
+/// dialogue wiring is the next step — so the entry
+/// points are intentionally unused for now.
+#[allow(dead_code)]
+mod xwm;
 
 use assets::AssetProvider;
 use bevy::app::{App, PluginGroup, ScheduleRunnerPlugin, Startup, Update};
