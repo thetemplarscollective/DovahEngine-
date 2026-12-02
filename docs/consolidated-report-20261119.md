@@ -16976,3 +16976,47 @@ ui_sound) — none from §§230–232. Inventory step 3's demo
 binary finished building the same evening (md5 4dae8bce…,
 101m 32s, after two runtime-restart kills); the desktop
 demonstration runs next.
+
+### §234 — Inventory step 3 demo BLOCKED by a renderer defect (2026-12-02): pbr_prepass_pipeline validation error on the windowed desktop load
+
+Three attempts (binary md5 4dae8bce…, menu worktree build of
+21dd05a+23ac768), all identical in outcome: StartMenu →
+CONTINUE → confirm → ContinueLastSavedGame queued → cell
+load → during the Objects phase the app exits via its own
+device-error handler. Error, verbatim from the log: "In
+Device::create_render_pipeline, label =
+'pbr_prepass_pipeline' — Error matching ShaderStages(VERTEX)
+shader requirements against the pipeline: Location[0]
+Float32x3 interpolated as Some(Perspective) with sampling
+Some(Center) is not provided by the previous stage outputs."
+Then "exiting on wgpu device error (AppExit::error)".
+Attempt timings: load queued +338s → died +437s; +181s →
++253s (Objects 323/437, RSS 4,174 MB); +164s → +233s.
+Deterministic across runs; the varying times are load speed,
+not raciness.
+
+Bounds, stated plainly:
+- The inventory code is NOT implicated: "ruffle inventory:
+  prepared" never logged in any attempt — the failure is in
+  the world renderer's cell load, before OnEnter InGame.
+- Environment: windowed app on Xvfb + lavapipe, mesa
+  reinstalled fresh from the distro repo after two runtime
+  restarts. Whether this is a tree regression or stricter
+  validation in the newer mesa is NOT established; the last
+  verified windowed InGame arrival predates the current
+  binary, and recent inn renders (§§195/212/224) used the
+  screenshot path, not the windowed one.
+- Not a phone finding: nothing here touches v0.4.35-diag or
+  the phone renderer (Adreno), and no workaround was applied
+  — prepass was NOT disabled to force a pass.
+- Correction to the §233-era note to Dylan: attempt 1's exit
+  was this same wgpu error (+437s), not the runtime restart;
+  the restart landed seconds later and wiped the demo
+  packages while the exit was being read.
+
+Owner: renderer line. Next diagnostic step (not yet run):
+identify which mesh/material combination first requests the
+failing prepass variant during the inn load. The Inventory
+desktop demo (step 3) is blocked on this defect; B8 code
+work (step 4) proceeds, its demonstration queues behind the
+same defect.
