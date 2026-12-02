@@ -16953,3 +16953,26 @@ player, mailboxes, rebuild-on-open, stand-in as fallback):
 Next: step 3, the desktop demonstration (open with B in-game,
 equip/drop against real state, bottom-bar numbers against the
 stand-in's), then the B8 sub-slice.
+
+### §233 — Report #17 DELIVERED (2026-12-01): §219 execution, StartMenu closure, Inventory implementation
+
+Report #17 for GPT written to the goal files
+(dovahengine-report-for-gpt-20261201-v17.md), cutoff main
+f84dfab (§232) + main-menu 23ac768. Contents: the §219
+decisions with their execution state (§§220–232); StartMenu
+finishing list CLOSED at desktop level (§§220/222/225/226/
+228); the GPU-skinning gate verification (§223); the fire
+close-up verdict (§224) and the video-reference corroboration
+(§227); the FFmpeg LGPL production build (§229); Inventory
+steps 0–2 (§§230–232) with the B8 sketch; Dylan's deferral of
+phone runs recorded as his decision, not chased. Two asks:
+(1) merge main-menu into main after the Inventory desktop
+demo lands (Jarvis recommends yes); (2) B8 composite approach
+review (Jarvis recommends proceed as sketched). One claim in
+the report was verified before delivery by a clean rebuild:
+the dev-profile library's 8 warnings are all dead-code in
+pre-existing modules (anim, diskcache, particles, npc,
+ui_sound) — none from §§230–232. Inventory step 3's demo
+binary finished building the same evening (md5 4dae8bce…,
+101m 32s, after two runtime-restart kills); the desktop
+demonstration runs next.
