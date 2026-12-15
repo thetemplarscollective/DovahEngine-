@@ -17258,3 +17258,46 @@ configuration. Playback-with-ears and phone remain
 unverified for all audio. The branch is not pushed and
 not merged — both remain Dylan's call, alongside the
 §233 merge question.
+
+### §239 — §234 load-killer FIXED (2026-12-15): attribute-less particle birth mesh killed the shadow prepass pipeline (branch prepass-fix @ f3e8f9a)
+
+Dylan's directive 2026-12-15: "Start back up and dont
+stop until I have riverwood in my hands." First blocker
+was §234. Ultron reproduced it on the Dec 2 binary
+(death +195.7s, immediately after the first
+shadows=true light spawned at +193.6s; the pGreenMist01
+particle system had spawned at +174.7s) and proved the
+root cause: particle instances spawn during the cell
+load carrying an attribute-less mesh, and
+simulate_particles only fills that mesh once InGame.
+The first shadow-casting light makes Bevy specialize a
+pbr_prepass_pipeline for the empty mesh; the vertex
+layout is empty, wgpu rejects it (Location[0] Float32x3
+not provided), and the app exits before InGame. Not a
+mesa strictness change, not menu/inventory code — our
+own birth state.
+
+Fix (f3e8f9a on prepass-fix, from main-menu 56acfbf;
+one file, crates/dovah-app/src/particles.rs, +70/−4):
+empty_particle_mesh() births the mesh with zero
+vertices but the full attribute set (position / normal
+/ uv / colour + indices), the same set rebuild_mesh
+writes. Regression test
+birth_mesh_carries_the_full_attribute_set. No prepass
+disabled, no geometry removed, no quality change.
+
+Verification: fixed binary loads CONTINUE → Sleeping
+Giant Inn InGame (ingame enter +202.2s, inventory
+prepared, HUD up, zero validation errors — the
+Inventory step-3 demonstration is unblocked). Suite
+647 passed / 1 failed / 3 ignored; the one failure is
+environmental and pre-existing: the ui_sound test
+needs Sounds.bsa, archived off local disk 2026-12-12 —
+restoring it is on the Riverwood-drive list.
+
+Next in the drive: integrate main-menu + PR #1 wheel +
+audio-slice2 into one buildable tree, restore
+Sounds.bsa, build the APK for Dylan's S25 (his run is
+the proof and doubles as the GPU trial). Disk is the
+constraint: 102G used, quota ~104G; the Dec 12
+build-output cleanup choice is back in front of Dylan.
