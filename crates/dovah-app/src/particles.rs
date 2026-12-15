@@ -553,6 +553,38 @@ pub struct ParticleInstance {
     pub mesh: Handle<Mesh>,
 }
 
+/// The mesh a particle instance is born with: zero
+/// vertices, but the FULL attribute set `rebuild_mesh`
+/// writes (position / normal / uv / colour + indices).
+///
+/// This is load-bearing, not cosmetic (§234): instances
+/// spawn during the cell load, while `simulate_particles`
+/// only runs InGame, so the birth mesh is what the
+/// renderer first sees. A mesh with NO attributes has an
+/// empty vertex-buffer layout, and Bevy's prepass
+/// specialization then builds a pipeline whose vertex
+/// buffer provides none of the inputs the prepass vertex
+/// shader requires — wgpu rejects it ("Location[0]
+/// Float32x3 ... is not provided by the previous stage
+/// outputs") and the app exits on the device error. The
+/// first shadow-casting light to spawn during the load
+/// triggers it, because the shadow view is the first view
+/// that sees world-layer meshes (no camera does, mid-load).
+/// Empty attribute vectors give a valid layout and a
+/// zero-index draw until the first sim step fills it.
+fn empty_particle_mesh() -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, Vec::<[f32; 3]>::new());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, Vec::<[f32; 4]>::new());
+    mesh.insert_indices(Indices::U32(Vec::new()));
+    mesh
+}
+
 impl ParticleInstance {
     /// Build an instance for one placed system: pre-rolled
     /// sim, unlit material from the system's authored
@@ -584,10 +616,7 @@ impl ParticleInstance {
             double_sided: true,
             ..default()
         });
-        let mesh = meshes.add(Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-        ));
+        let mesh = meshes.add(empty_particle_mesh());
         (
             ParticleInstance {
                 def,
@@ -808,6 +837,43 @@ mod tests {
             emissive: [1.4235, 1.0935, 0.93],
             blend: AlphaBlend::Blend,
         }
+    }
+
+    #[test]
+    fn birth_mesh_carries_the_full_attribute_set() {
+        // §234 regression: the birth mesh must declare every
+        // attribute rebuild_mesh writes, even at zero
+        // vertices. An attribute-less mesh gives Bevy's
+        // prepass specialization an empty vertex-buffer
+        // layout; the first shadow-casting light during the
+        // cell load then builds a pipeline wgpu rejects
+        // (Location[0] Float32x3 not provided) and the app
+        // exits before InGame.
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let (instance, _material) = ParticleInstance::new(
+            flames_def(),
+            &Transform::IDENTITY,
+            None,
+            &mut meshes,
+            &mut materials,
+            42,
+        );
+        let mesh = meshes.get(&instance.mesh).expect("birth mesh exists");
+        for attribute in [
+            Mesh::ATTRIBUTE_POSITION,
+            Mesh::ATTRIBUTE_NORMAL,
+            Mesh::ATTRIBUTE_UV_0,
+            Mesh::ATTRIBUTE_COLOR,
+        ] {
+            assert!(
+                mesh.attribute(attribute).is_some(),
+                "birth mesh missing {}",
+                attribute.name
+            );
+        }
+        assert!(mesh.indices().is_some(), "birth mesh missing indices");
+        assert_eq!(mesh.count_vertices(), 0);
     }
 
     #[test]
