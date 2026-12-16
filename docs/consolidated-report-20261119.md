@@ -17381,3 +17381,5 @@ field; fix B8 preview size/placement at phone aspect;
 keycaps → mobile-appropriate (SetPlatform research).
 Fire stays as-is this round ("close"; production HDR
 still gated on the §158 reference comparison).
+Addendum 2026-12-16: Dylan confirmed the session
+ended by his choice ("No i js left") — no death.
