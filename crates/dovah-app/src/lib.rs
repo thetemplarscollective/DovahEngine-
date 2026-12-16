@@ -172,7 +172,12 @@ mod water;
 /// decoded in-engine through the LGPL FFmpeg static
 /// build (§229). No consumer yet — the MUSC/MUST and
 /// dialogue wiring is the next step — so the entry
-/// points are intentionally unused for now.
+/// points are intentionally unused for now. Gated off
+/// Android until the ARM64 build of the same FFmpeg
+/// configure line exists (the installed static libs are
+/// x86_64); nothing audible is lost, the decoder has no
+/// consumer yet.
+#[cfg(not(target_os = "android"))]
 #[allow(dead_code)]
 mod xwm;
 
