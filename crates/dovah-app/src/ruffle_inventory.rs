@@ -4,14 +4,16 @@
 //!
 //! Shape: cloned from the phone-verified dialogue player
 //! (`ruffle_dialogue`) — shared-device Ruffle player in the
-//! render world, mailboxes between the worlds, rebuild-on-open,
-//! and the Bevy stand-in stays as the fallback whenever the OG
-//! player cannot build (missing files, bad staging, build
-//! failure). The stand-in (`crate::inventory`) remains the single
-//! source of truth for state: this module only READS it to build
-//! feeds and WRITES it through the stand-in's own operations
-//! (`primary_action`, `drop_item`, `Inventory::equip` …), so the
-//! two UIs can never disagree about what an action does.
+//! render world, mailboxes between the worlds, rebuild-on-open.
+//! This is the ONLY inventory screen (v0.4.38: the Bevy
+//! stand-in UI is deleted — Dylan's phone verdict was that
+//! both menus being reachable is a defect). If prep or the
+//! player build fails, prep retries and the screen stays
+//! empty until the OG menu builds — never a fallback menu.
+//! `crate::inventory` remains the single source of truth for
+//! state: this module only READS it to build feeds and WRITES
+//! it through its own operations (`primary_action`,
+//! `drop_item`, `Inventory::equip` …).
 //!
 //! The bridge (proven §221/§230/§231 from the Patch files — the
 //! engine loads the Patch copies of all five files):
@@ -32,7 +34,7 @@
 //!   a wrong item's card must never render, even for a frame.
 //! * `ItemSelect(amount)` / `ItemDrop` resolve the same way and
 //!   are forwarded to the main world, which performs them through
-//!   the stand-in's logic. `CloseMenu` clears `InventoryOpen`.
+//!   the inventory logic. `CloseMenu` clears `InventoryOpen`.
 //!   `PlaySound` plays the original sound (System 13 slice 1).
 //!
 //! Staging: the menu's ImportAssets2 URLs carry the game's own
@@ -53,7 +55,7 @@
 //! from the item card's holder; its height is 0.55 × the stage
 //! height) — visible only while `UpdateItem3D(true)` holds.
 //! The render side mirrors the movie's selection into the
-//! stand-in's `SelectedItem` whenever it resolves a card
+//! `SelectedItem` whenever it resolves a card
 //! request, so the rig shows the item the card shows.
 //! `StartMouseRotation` / `StopMouseRotation` bracket drags:
 //! while one is live, cursor motion turns the rig's yaw (the
@@ -99,7 +101,7 @@ use bevy::input::mouse::{MouseButton, MouseScrollUnit, MouseWheel};
 use bevy::input::touch::Touches;
 use bevy::input::ButtonInput;
 use bevy::picking::Pickable;
-use bevy::prelude::{in_state, OnEnter};
+use bevy::prelude::in_state;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::renderer::{RenderAdapter, RenderDevice, RenderInstance, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
@@ -219,7 +221,7 @@ impl Default for RuffleInventoryState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum InventoryCall {
     /// Select/activate an item (equip toggle, eat, drink — the
-    /// stand-in's `primary_action` decides), `amount` times.
+    /// inventory logic's `primary_action` decides), `amount` times.
     ItemSelect { form_id: u32, amount: i32 },
     /// Drop `amount` of an item into the world.
     ItemDrop { form_id: u32, amount: i32 },
@@ -368,9 +370,9 @@ struct RuffleInventoryTexture {
     handle: Handle<Image>,
 }
 
-/// Whether a Ruffle inventory frame has ever arrived while the
-/// menu is open. The stand-in hides only while this is true — if
-/// the player never builds, the stand-in stays (the fallback).
+/// Whether a Ruffle inventory frame has ever arrived. Input
+/// routes to the OG menu only while this is true and the menu
+/// is open; before the first frame, Tab/Escape/BAG still close.
 #[derive(Debug, Default, Resource)]
 pub struct RuffleInventoryActive(pub bool);
 
@@ -495,6 +497,15 @@ pub fn build_feed(inventory: &Inventory, catalog: &ItemCatalog, version: u64) ->
             "effects".to_string(),
             Value::String(def.effects.join(", ")),
         );
+        // `skillText` is read UNGUARDED in the armor branch
+        // (ItemCard.as:198/:461) — absent, it renders the
+        // literal "undefined" Dylan saw on phone (§241). The
+        // host has no armor-class (Light/Heavy) data yet, so
+        // feed empty; the real label is a later slice.
+        // `soulLVL` is the same unguarded read for soul gems
+        // (ItemCard.as:414).
+        card.insert("skillText".to_string(), Value::String(String::new()));
+        card.insert("soulLVL".to_string(), Value::String(String::new()));
         card.insert("poisoned".to_string(), Value::Bool(false));
         card.insert("value".to_string(), Value::Number(def.value as f64));
         card.insert("weight".to_string(), Value::Number(def.weight as f64));
@@ -558,7 +569,13 @@ impl Plugin for RuffleInventoryPlugin {
             .insert_resource(calls_mailbox.clone())
             .insert_resource(input_mailbox.clone())
             .add_systems(Startup, spawn_item3d_camera)
-            .add_systems(OnEnter(AppState::InGame), prepare_ruffle_inventory_assets)
+            // Prep retries while the assets are absent (the fn
+            // throttles itself): no fallback UI exists, so a
+            // transient prep failure must not disable the menu.
+            .add_systems(
+                Update,
+                prepare_ruffle_inventory_assets.run_if(in_state(AppState::InGame)),
+            )
             .add_systems(
                 Update,
                 sync_item3d_camera.run_if(in_state(AppState::InGame)),
@@ -624,9 +641,11 @@ fn rewrite_or_raw(raw: Vec<u8>, table: &[(String, String)], label: &str) -> Vec<
 /// Read the inventory SWF + components + fonts from the game's
 /// data, B2-rewrite them, stage the components under their exact
 /// import names, synthesize the fontlib, and store the prepared
-/// assets. Runs on the first InGame entry; a no-op afterwards.
-/// Any failure logs a warning and leaves the assets absent — the
-/// Ruffle inventory stays off and the stand-in remains.
+/// assets. Runs on InGame entry and retries (throttled) while
+/// the assets are absent — there is no fallback UI, so a
+/// transient failure must not disable the menu for the run.
+/// Any failure logs a warning and leaves the assets absent for
+/// the next retry.
 fn prepare_ruffle_inventory_assets(
     mut provider: ResMut<AssetProvider>,
     target: Option<Res<ScreenshotTarget>>,
@@ -634,13 +653,22 @@ fn prepare_ruffle_inventory_assets(
     window: Query<&Window, With<PrimaryWindow>>,
     existing: Option<Res<RuffleInventoryAssets>>,
     mut commands: Commands,
+    mut last_attempt: Local<Option<Instant>>,
 ) {
     if existing.is_some() {
         return;
     }
+    // Throttle retries: prep reads archives, so a persistent
+    // failure (missing game data) must not spin the disk.
+    if let Some(at) = *last_attempt {
+        if at.elapsed() < std::time::Duration::from_secs(2) {
+            return;
+        }
+    }
+    *last_attempt = Some(Instant::now());
     let fail = |msg: String| {
-        eprintln!("warning: ruffle inventory: {msg} — the Bevy inventory stays");
-        crate::startup_log::log(&format!("ruffle inventory: FAILED — {msg}"));
+        eprintln!("warning: ruffle inventory: {msg} — will retry");
+        crate::startup_log::log(&format!("ruffle inventory: FAILED — {msg} (retrying)"));
     };
     let Some(menu_raw) = provider.read_file_latest(INVENTORY_SWF_PATH) else {
         fail(format!("{INVENTORY_SWF_PATH} not found in the game data"));
@@ -892,6 +920,10 @@ struct RuffleInventoryPlayer {
     /// (B8's `Item3dRect` notes fire on change only).
     rect_sent: Option<(f32, f32, f32, f32)>,
     build_started: Option<Instant>,
+    /// After a failed player build, the earliest next attempt
+    /// (backoff — a persistent failure must not rebuild, and
+    /// log, every frame; there is no fallback UI to show).
+    build_retry_after: Option<Instant>,
 }
 
 /// Apply a feed to the SWF. `full` (first feed after a build)
@@ -1003,9 +1035,15 @@ fn ruffle_inventory_render_system(
         last_synced_selection,
         rect_sent,
         build_started,
+        build_retry_after,
     } = &mut *player;
 
     if harness.is_none() {
+        if let Some(at) = *build_retry_after {
+            if Instant::now() < at {
+                return;
+            }
+        }
         let (Some(device), Some(queue), Some(adapter), Some(instance)) = (
             render_device.as_deref(),
             render_queue.as_deref(),
@@ -1050,8 +1088,10 @@ fn ruffle_inventory_render_system(
             }
             Err(e) => {
                 crate::startup_log::log(&format!(
-                    "ruffle inventory: FAILED — player build: {e} (the Bevy inventory stays)"
+                    "ruffle inventory: FAILED — player build: {e} (retrying in 2s)"
                 ));
+                *build_retry_after =
+                    Some(Instant::now() + std::time::Duration::from_secs(2));
                 return;
             }
         }
@@ -1277,23 +1317,10 @@ fn ruffle_inventory_render_system(
 }
 
 /// Whether the Ruffle inventory node is visible: it has
-/// delivered a frame and the menu is open. The input router,
-/// the visibility system, and the stand-in's input gate all use
-/// this one rule — input must reach exactly one inventory UI.
+/// delivered a frame and the menu is open. The input router
+/// and the visibility system use this one rule.
 pub fn ruffle_inventory_visible(active: bool, open: bool) -> bool {
     active && open
-}
-
-/// Run condition for the stand-in's in-menu input systems: they
-/// stand down while the OG menu is the visible one.
-pub fn not_ruffle_inventory_active(
-    active: Option<Res<RuffleInventoryActive>>,
-    open: Option<Res<InventoryOpen>>,
-) -> bool {
-    !ruffle_inventory_visible(
-        active.as_deref().map(|a| a.0).unwrap_or(false),
-        open.as_deref().map(|o| o.0).unwrap_or(false),
-    )
 }
 
 /// Keep wheel units and sign intact. The original movie decides whether
@@ -1326,9 +1353,20 @@ fn route_inventory_input(
     input: Res<RuffleInventoryInputMailbox>,
     preview: Res<Item3dPreview>,
     mut yaw: ResMut<crate::item_model::ItemModelYaw>,
+    mut open: ResMut<InventoryOpen>,
     mut last_cursor: Local<Option<(f32, f32)>>,
 ) {
     if !ruffle_inventory_visible(active.0, state.open) {
+        // Open but the OG player has not delivered a frame yet
+        // (prep/build still retrying — no fallback UI): the
+        // close keys must still work, or the player is trapped
+        // on an empty screen. BAG/B also close via the toggle.
+        if state.open
+            && (keyboard.just_pressed(KeyCode::Tab)
+                || keyboard.just_pressed(KeyCode::Escape))
+        {
+            open.0 = false;
+        }
         *last_cursor = None;
         wheel.clear();
         return;
@@ -1399,7 +1437,7 @@ fn route_inventory_input(
 }
 
 /// Consume the SWF→game calls from the render world, performing
-/// them through the stand-in's own operations (see the module
+/// them through the inventory logic's own operations (see the module
 /// docs). An equip/drop/use re-feeds on the next frame via the
 /// inventory's change tick.
 #[allow(clippy::too_many_arguments)]
@@ -1440,7 +1478,7 @@ fn consume_ruffle_inventory_calls(
                 selected_item.0 = Some(form_id);
                 // Equip is a toggle (once, whatever the amount);
                 // a consumable consumes the chosen amount, one
-                // primary action each (the stand-in's rule).
+                // primary action each (the inventory logic's rule).
                 let times = match def.kind {
                     ItemKind::Food | ItemKind::Potion => amount.max(1),
                     _ => 1,
@@ -1605,43 +1643,22 @@ fn upload_ruffle_inventory_frame(
     active.0 = true;
 }
 
-/// Show the Ruffle inventory node and hide the stand-in's root
-/// while the OG menu is visible; the reverse otherwise. Set
-/// unconditionally every frame (PostUpdate — no flash).
+/// Show the Ruffle inventory node while the OG menu is
+/// visible. There is no stand-in root to hide any more
+/// (v0.4.38). Set unconditionally every frame (PostUpdate —
+/// no flash).
 fn update_ruffle_inventory_visibility(
     state: Res<RuffleInventoryState>,
     active: Res<RuffleInventoryActive>,
-    mut ruffle_nodes: Query<
-        &mut Visibility,
-        (
-            With<RuffleInventoryRoot>,
-            Without<crate::inventory::InventoryUiRoot>,
-        ),
-    >,
-    mut bevy_nodes: Query<
-        &mut Visibility,
-        (
-            With<crate::inventory::InventoryUiRoot>,
-            Without<RuffleInventoryRoot>,
-        ),
-    >,
+    mut ruffle_nodes: Query<&mut Visibility, With<RuffleInventoryRoot>>,
 ) {
-    let ruffle_visible = ruffle_inventory_visible(active.0, state.open);
-    let ruffle_visibility = if ruffle_visible {
+    let visibility = if ruffle_inventory_visible(active.0, state.open) {
         Visibility::Visible
     } else {
         Visibility::Hidden
     };
-    let bevy_visibility = if ruffle_visible {
-        Visibility::Hidden
-    } else {
-        Visibility::Visible
-    };
-    for mut visibility in &mut ruffle_nodes {
-        *visibility = ruffle_visibility;
-    }
-    for mut visibility in &mut bevy_nodes {
-        *visibility = bevy_visibility;
+    for mut node_visibility in &mut ruffle_nodes {
+        *node_visibility = visibility;
     }
 }
 
@@ -1658,6 +1675,7 @@ mod tests {
             .init_resource::<RuffleInventoryInputMailbox>()
             .init_resource::<Item3dPreview>()
             .init_resource::<crate::item_model::ItemModelYaw>()
+            .insert_resource(InventoryOpen(true))
             .insert_resource(RuffleInventoryState {
                 open: true,
                 ..Default::default()
@@ -1852,6 +1870,11 @@ mod tests {
         assert_eq!(card["name"], Value::String("Iron Dagger".to_string()));
         assert_eq!(card["damage"], Value::Number(4.0));
         assert_eq!(card["effects"], Value::String("Restore Health".to_string()));
+        // Unguarded reads in ItemCard.as — absent renders
+        // "undefined" (§241); fed empty until the host has
+        // armor-class / soul-level data.
+        assert_eq!(card["skillText"], Value::String(String::new()));
+        assert_eq!(card["soulLVL"], Value::String(String::new()));
         assert_eq!(card["poisoned"], Value::Bool(false));
         assert_eq!(card["value"], Value::Number(10.0));
         assert_eq!(card["weight"], Value::Number(2.5));

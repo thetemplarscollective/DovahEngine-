@@ -865,8 +865,7 @@ fn dialogue_keys(
 /// Rebuild the dialogue UI when the conversation state changed
 /// (a topic was selected) or the interface icons finished
 /// loading (the Goodbye button's Tab icon). The whole panel is
-/// rebuilt — a few dozen nodes, cheaper than diffing rows —
-/// like `refresh_inventory_ui`.
+/// rebuilt — a few dozen nodes, cheaper than diffing rows.
 fn refresh_dialogue_ui(
     mut commands: Commands,
     open: Res<DialogueOpen>,

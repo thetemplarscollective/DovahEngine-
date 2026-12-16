@@ -1,46 +1,24 @@
-//! Inventory (M17, true vanilla layout): the player's bag —
-//! items, gold, equipment — and the inventory screen.
+//! Inventory: the player's bag — items, gold, equipment —
+//! state and logic. The inventory SCREEN is Skyrim's own
+//! `inventorymenu.swf` running in Ruffle (`ruffle_inventory`,
+//! §194); the Bevy stand-in screen that used to live here is
+//! deleted (v0.4.38, §241 — both menus reachable on phone was
+//! a defect). This module owns the state (`Inventory`,
+//! `ItemCatalog`, `InventoryOpen`, selection/tab/focus), the
+//! record parsing, and the operations the OG menu routes
+//! through (`primary_action`, `drop_item`, equip/use). BAG/B
+//! toggles `InventoryOpen`; the OG player follows it. NO
+//! character doll — vanilla has none (the doll is a mod
+//! thing); the doll renderer (player_model.rs) stays intact
+//! for the character/level-up screens. Ten categories
+//! INCLUDING Scrolls (Favorites is the Q menu, not a
+//! category).
 //!
-//! The screen IS Skyrim's inventory (Dylan: "I want the original
-//! system"), built from the game's own Interface.bsa menus
-//! (interface-extract/ — the .swf dumps are the authority, and
-//! every position below cites them): the category list + item
-//! list side by side on the LEFT (categories x=20, items x=230
-//! at the 1280x720 stage), the SELECTED ITEM's 3D model on the
-//! right (rotatable on mouse drag — item_model.rs), the item
-//! card below it (holder x=532, y=434.3), the bottom bar at
-//! y=645 (Damage / Armor / Carry Weight / Gold). NO character
-//! doll — vanilla has none (the doll is a mod thing); the doll
-//! renderer (player_model.rs) stays intact for the
-//! character/level-up screens, it is just not shown here. Ten
-//! categories INCLUDING Scrolls (Favorites is the Q menu, not a
-//! category). The tabs/doll redesign core that shipped in
-//! v0.4.4 is gone.
-//!
-//! Controls (vanilla PC): Left/Right switch focus between the
-//! category and item lists, Up/Down navigate the focused list
-//! (both lists wrap), E equips/uses (or focuses the items when
-//! the categories are focused), R drops, Tab closes, B toggles,
-//! Esc closes. Tapping a category row selects it and focuses
-//! the items; tapping a row selects it, tapping the selected
-//! row equips/uses it; the bottom-bar buttons are tappable
-//! (the touch path for E / R / close). The lists are CENTERED:
-//! the selected row sits at a fixed position and the list
-//! scrolls around it, as in the game's CenteredScrollingList.
-//!
-//! The stage is 1280x720 (the .swf stage); `UiScale` (window
-//! height / 720) scales every position, size, and font at build
-//! time, so the menu keeps its proportions at any resolution.
-//!
-//! Font: fonts_en.swf holds glyph outlines only — NO
-//! extractable TTF (settled 2026-11-15) — so the screen keeps
-//! the current font. The key icons (E / R / Tab) ARE the game's
-//! own textures, loaded at runtime from Interface.bsa
-//! (`interface/exported/*.png.dds`) — never bundled, the same
-//! rule as the HUD art. The equipped arrow, dividers, and panel
-//! backgrounds are vector shapes in the .swf, so they are drawn
-//! with UI primitives (">" for the arrow — the default font has
-//! no triangle glyph).
+//! `UiScale` (window height / 720) is the shared menu scale
+//! the dialogue screen reads; the key icons (E / R / Tab) are
+//! the game's own textures, loaded at runtime from
+//! Interface.bsa (`interface/exported/*.png.dds`) — never
+//! bundled, the same rule as the HUD art.
 //!
 //! Data comes from the game's own records, parsed with the layouts
 //! proven by `item_probe` / `item_probe2` against the real
@@ -80,24 +58,18 @@
 use crate::npc;
 use bevy::app::{App, Plugin, Startup, Update};
 use bevy::asset::{Assets, Handle};
-use bevy::color::Color;
 use bevy::diagnostic::FrameCount;
 use bevy::ecs::prelude::*;
 use bevy::image::Image;
 use bevy::input::keyboard::KeyCode;
 use bevy::input::ButtonInput;
-use bevy::math::{Quat, Vec2, Vec3};
+use bevy::math::{Quat, Vec3};
 use bevy::mesh::Mesh;
 use bevy::pbr::{MeshMaterial3d, StandardMaterial};
-use bevy::picking::events::PointerClick;
 use bevy::render::mesh::{Mesh3d, VertexAttributeValues};
-use bevy::text::{FontSize, Justify, TextColor, TextFont, TextLayout};
+use bevy::text::FontSize;
 use bevy::transform::components::Transform;
-use bevy::ui::widget::{ImageNode, Text};
-use bevy::ui::{
-    AlignItems, BackgroundColor, BorderColor, FlexDirection, JustifyContent, Node, Overflow,
-    PositionType, ScrollPosition, Val,
-};
+use bevy::ui::Val;
 use bevy::window::{PrimaryWindow, Window};
 use dovah_esm::{Plugin as EsmPlugin, Record};
 use std::collections::HashMap;
@@ -1375,54 +1347,6 @@ pub struct InventorySeed {
     pub tab: Option<InventoryTab>,
 }
 
-/// Marker for the inventory UI root (despawned on close).
-#[derive(Component)]
-pub struct InventoryUiRoot;
-
-/// Marker for the scrollable item list (its `ScrollPosition`
-/// is the centered-list offset, computed from the selection at
-/// build time).
-#[derive(Component)]
-struct InventoryList;
-
-/// Marker for one item row in the list.
-#[derive(Component)]
-struct InventoryRow {
-    base_form_id: u32,
-}
-
-/// Marker for one category row in the category list.
-#[derive(Component)]
-struct InventoryCategoryRow {
-    tab: InventoryTab,
-}
-
-/// Marker for one bottom-bar button: the primary action (the
-/// touch path for E), Drop (the touch path for R), or Close
-/// (the touch path for Tab).
-#[derive(Component)]
-struct InventoryBarButton {
-    action: BarAction,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BarAction {
-    Primary,
-    Drop,
-    Close,
-}
-
-/// One bottom-bar button's spec: the action, the key icon
-/// (the game's texture, when Interface.bsa provided it), the
-/// key's fallback text, the label (`None` hides the button),
-/// and the fixed x slot (78/168/258 — a hidden button leaves
-/// its slot empty, it does not shift the others).
-struct BarButtonSpec {
-    action: BarAction,
-    label: Option<&'static str>,
-    x: f32,
-}
-
 pub struct InventoryPlugin;
 
 impl Plugin for InventoryPlugin {
@@ -1463,15 +1387,12 @@ impl Plugin for InventoryPlugin {
                     log_bag_press_outcome,
                     diag_inventory_window,
                     crate::texdecode::diag_texture_activity,
-                    refresh_inventory_ui,
-                    // While the original SWF inventory is the
-                    // visible UI (§194), its input systems stand
-                    // down — input reaches exactly one UI. The
-                    // toggle above stays ungated: it owns
-                    // InventoryOpen, which the OG player follows.
-                    inventory_keys.run_if(crate::ruffle_inventory::not_ruffle_inventory_active),
-                    inventory_drop_key
-                        .run_if(crate::ruffle_inventory::not_ruffle_inventory_active),
+                    // No stand-in UI systems: the original SWF
+                    // inventory (§194) is the only inventory
+                    // screen (v0.4.38 — Dylan's phone verdict:
+                    // both menus reachable is a defect). The
+                    // toggle above owns InventoryOpen, which
+                    // the OG player follows.
                     rebuild_doll_if_dirty,
                     crate::item_model::spawn_item_model_on_open,
                     crate::item_model::rebuild_item_model_on_selection,
@@ -1571,7 +1492,6 @@ pub fn apply_inventory_seed(
     mut focus: ResMut<InventoryFocus>,
     mut scale: ResMut<UiScale>,
     mut icons: ResMut<InterfaceIcons>,
-    item_target: Option<Res<crate::item_model::ItemModelTarget>>,
     screenshot_target: Option<Res<crate::screenshot::ScreenshotTarget>>,
 ) {
     let Some(seed) = seed else {
@@ -1608,7 +1528,6 @@ pub fn apply_inventory_seed(
     }
     if seed.open_inventory {
         open_inventory_ui(
-            &mut commands,
             &mut images,
             assets.as_deref_mut(),
             &catalog,
@@ -1617,24 +1536,25 @@ pub fn apply_inventory_seed(
             &mut selected,
             &selected_tab,
             &mut focus,
-            scale.0,
-            item_target.as_deref(),
             &mut icons,
         );
     }
     commands.remove_resource::<InventorySeed>();
 }
 
-/// Open the inventory: spawn the UI (the item-model rig spawns
-/// in Update — `spawn_item_model_on_open` — the first frame
-/// the inventory is open). Shared by the toggle system and the
+/// Open the inventory: flip the open flag the original SWF
+/// player follows (`ruffle_inventory` builds on open; the
+/// item-model rig spawns in Update — `spawn_item_model_on_open`
+/// — the first frame the inventory is open). There is NO
+/// stand-in UI any more (v0.4.38): if the OG player cannot
+/// build yet, the screen stays empty while prep retries —
+/// never a fallback menu. Shared by the toggle system and the
 /// screenshot seed. The first visible item is selected, as in
 /// the game — the card is never empty on open when the tab has
 /// items. The key icons load on the first open (see
 /// `InterfaceIcons`).
 #[allow(clippy::too_many_arguments)]
 fn open_inventory_ui(
-    commands: &mut Commands,
     images: &mut Assets<Image>,
     assets: Option<&mut crate::assets::AssetProvider>,
     catalog: &ItemCatalog,
@@ -1643,8 +1563,6 @@ fn open_inventory_ui(
     selected: &mut SelectedItem,
     selected_tab: &SelectedTab,
     focus: &mut InventoryFocus,
-    scale: f32,
-    item_target: Option<&crate::item_model::ItemModelTarget>,
     icons: &mut InterfaceIcons,
 ) {
     if open.0 {
@@ -1660,26 +1578,14 @@ fn open_inventory_ui(
             *icons = load_interface_icons(images, assets);
         }
     }
-    spawn_inventory_ui(
-        commands,
-        catalog,
-        inventory,
-        selected,
-        selected_tab,
-        focus,
-        scale,
-        item_target,
-        icons,
-    );
     crate::startup_log::log("inventory opened");
 }
 
-/// Close the inventory: despawn the UI and the item-model rig.
-/// (The doll is not shown in the inventory — nothing to
-/// despawn for it.)
+/// Close the inventory: clear the open flag (the OG player
+/// drops itself) and despawn the item-model rig. (The doll is
+/// not shown in the inventory — nothing to despawn for it.)
 fn close_inventory_ui(
     commands: &mut Commands,
-    ui_roots: &Query<Entity, With<InventoryUiRoot>>,
     item_model_entities: &Query<Entity, With<crate::item_model::ItemModelEntity>>,
     open: &mut InventoryOpen,
 ) {
@@ -1687,9 +1593,6 @@ fn close_inventory_ui(
         return;
     }
     open.0 = false;
-    for entity in ui_roots.iter() {
-        commands.entity(entity).despawn();
-    }
     for entity in item_model_entities.iter() {
         commands.entity(entity).despawn();
     }
@@ -1697,8 +1600,8 @@ fn close_inventory_ui(
 }
 
 /// Toggle the inventory on the BAG button (touch) or B (keyboard).
-/// Opening spawns the UI (the item-model rig follows in
-/// Update); closing despawns them both.
+/// Opening flips the flag the OG player follows (the item-model
+/// rig follows in Update); closing clears it and despawns the rig.
 #[allow(clippy::too_many_arguments)]
 fn toggle_inventory(
     mut commands: Commands,
@@ -1712,10 +1615,7 @@ fn toggle_inventory(
     mut selected: ResMut<SelectedItem>,
     selected_tab: Res<SelectedTab>,
     mut focus: ResMut<InventoryFocus>,
-    scale: Res<UiScale>,
-    item_target: Option<Res<crate::item_model::ItemModelTarget>>,
     mut icons: ResMut<InterfaceIcons>,
-    ui_roots: Query<Entity, With<InventoryUiRoot>>,
     item_model_entities: Query<Entity, With<crate::item_model::ItemModelEntity>>,
 ) {
     let bag_pressed = keyboard.just_pressed(KeyCode::KeyB)
@@ -1724,10 +1624,9 @@ fn toggle_inventory(
         return;
     }
     if open.0 {
-        close_inventory_ui(&mut commands, &ui_roots, &item_model_entities, &mut open);
+        close_inventory_ui(&mut commands, &item_model_entities, &mut open);
     } else {
         open_inventory_ui(
-            &mut commands,
             &mut images,
             assets.as_deref_mut(),
             &catalog,
@@ -1736,8 +1635,6 @@ fn toggle_inventory(
             &mut selected,
             &selected_tab,
             &mut focus,
-            scale.0,
-            item_target.as_deref(),
             &mut icons,
         );
     }
@@ -1890,10 +1787,7 @@ fn apply_inventory_requests(
     mut selected: ResMut<SelectedItem>,
     selected_tab: Res<SelectedTab>,
     mut focus: ResMut<InventoryFocus>,
-    scale: Res<UiScale>,
-    item_target: Option<Res<crate::item_model::ItemModelTarget>>,
     mut icons: ResMut<InterfaceIcons>,
-    ui_roots: Query<Entity, With<InventoryUiRoot>>,
     item_model_entities: Query<Entity, With<crate::item_model::ItemModelEntity>>,
     mut request: ResMut<InventoryRequest>,
 ) {
@@ -1903,7 +1797,6 @@ fn apply_inventory_requests(
     match action {
         InventoryAction::Open => {
             open_inventory_ui(
-                &mut commands,
                 &mut images,
                 assets.as_deref_mut(),
                 &catalog,
@@ -1912,78 +1805,13 @@ fn apply_inventory_requests(
                 &mut selected,
                 &selected_tab,
                 &mut focus,
-                scale.0,
-                item_target.as_deref(),
                 &mut icons,
             );
         }
         InventoryAction::Close => {
-            close_inventory_ui(&mut commands, &ui_roots, &item_model_entities, &mut open);
+            close_inventory_ui(&mut commands, &item_model_entities, &mut open);
         }
     }
-}
-
-/// Rebuild the inventory UI when anything it shows changed
-/// while open: the inventory (a pickup, an equip, a consumed
-/// potion, a drop), the tab, the selection (the card + model
-/// follow the selection, so a row click or arrow key rebuilds
-/// too), or the focus. The whole UI is rebuilt — a few dozen
-/// nodes, cheaper than diffing rows — while the item-model rig
-/// stays put (it is not part of the UI root). The list scroll
-/// is recomputed from the selection at build time (the
-/// centered list), so no scroll offset is preserved.
-// Bevy systems take their inputs as parameters by design; the
-// count is the dependency list, not a smell to refactor away.
-#[allow(clippy::too_many_arguments)]
-fn refresh_inventory_ui(
-    mut commands: Commands,
-    inventory: Res<Inventory>,
-    catalog: Res<ItemCatalog>,
-    open: Res<InventoryOpen>,
-    mut selected: ResMut<SelectedItem>,
-    selected_tab: Res<SelectedTab>,
-    focus: Res<InventoryFocus>,
-    scale: Res<UiScale>,
-    item_target: Option<Res<crate::item_model::ItemModelTarget>>,
-    icons: Res<InterfaceIcons>,
-    ui_roots: Query<Entity, With<InventoryUiRoot>>,
-) {
-    if !open.0 {
-        return;
-    }
-    if !inventory.is_changed()
-        && !selected_tab.is_changed()
-        && !selected.is_changed()
-        && !focus.is_changed()
-    {
-        return;
-    }
-    // The selection must be visible under the current tab: a
-    // consumed/dropped selected item, or a tab switch away from
-    // it, moves the selection to the first visible item (or
-    // none, when the tab is empty).
-    let visible = visible_stacks(&inventory, &catalog, selected_tab.0);
-    let selection_visible = selected
-        .0
-        .map(|base| visible.iter().any(|s| s.base_form_id == base))
-        .unwrap_or(false);
-    if !selection_visible {
-        selected.0 = visible.first().map(|s| s.base_form_id);
-    }
-    for entity in ui_roots.iter() {
-        commands.entity(entity).despawn();
-    }
-    spawn_inventory_ui(
-        &mut commands,
-        &catalog,
-        &inventory,
-        &selected,
-        &selected_tab,
-        &focus,
-        scale.0,
-        item_target.as_deref(),
-        &icons,
-    );
 }
 
 /// The primary action on the selected item, the game's E key:
@@ -2203,163 +2031,6 @@ pub fn drop_item(
     true
 }
 
-/// Keyboard control while the inventory is open, the PC game's
-/// keys: Left/Right switch focus between the category and item
-/// lists, Up/Down navigate the focused list, E equips/uses
-/// (or focuses the items when the categories are focused), Tab
-/// and Escape close. Both lists WRAP at the ends (the game's
-/// centered lists cycle — a judgment call from how the game
-/// behaves, not something the .swf proves). (B is the toggle
-/// system's key; the BAG touch button closes too. R is the
-/// drop key — it lives in `inventory_drop_key`, split out
-/// because one system holding the key handling AND the drop
-/// spawner's resources exceeds Bevy's 16-parameter system
-/// limit.) No-op while the inventory is closed.
-#[allow(clippy::too_many_arguments)]
-fn inventory_keys(
-    mut commands: Commands,
-    keyboard: Res<ButtonInput<KeyCode>>,
-    catalog: Res<ItemCatalog>,
-    mut inventory: ResMut<Inventory>,
-    mut open: ResMut<InventoryOpen>,
-    mut selected: ResMut<SelectedItem>,
-    mut selected_tab: ResMut<SelectedTab>,
-    mut focus: ResMut<InventoryFocus>,
-    mut dirty: ResMut<DollDirty>,
-    ui_roots: Query<Entity, With<InventoryUiRoot>>,
-    item_model_entities: Query<Entity, With<crate::item_model::ItemModelEntity>>,
-) {
-    if !open.0 {
-        return;
-    }
-    if keyboard.just_pressed(KeyCode::Escape) || keyboard.just_pressed(KeyCode::Tab) {
-        close_inventory_ui(&mut commands, &ui_roots, &item_model_entities, &mut open);
-        return;
-    }
-    if keyboard.just_pressed(KeyCode::ArrowLeft) || keyboard.just_pressed(KeyCode::ArrowRight) {
-        *focus = match *focus {
-            InventoryFocus::Categories => InventoryFocus::Items,
-            InventoryFocus::Items => InventoryFocus::Categories,
-        };
-        // Focusing the items with no selection picks the first
-        // visible item (the card is never empty when the tab
-        // has items).
-        if *focus == InventoryFocus::Items && selected.0.is_none() {
-            selected.0 = visible_stacks(&inventory, &catalog, selected_tab.0)
-                .first()
-                .map(|s| s.base_form_id);
-        }
-    }
-    if keyboard.just_pressed(KeyCode::KeyE) {
-        match *focus {
-            InventoryFocus::Categories => {
-                *focus = InventoryFocus::Items;
-                if selected.0.is_none() {
-                    selected.0 = visible_stacks(&inventory, &catalog, selected_tab.0)
-                        .first()
-                        .map(|s| s.base_form_id);
-                }
-            }
-            InventoryFocus::Items => {
-                primary_action(&mut inventory, &catalog, &selected, &mut dirty);
-            }
-        }
-    }
-    if keyboard.just_pressed(KeyCode::ArrowUp) || keyboard.just_pressed(KeyCode::ArrowDown) {
-        let up = keyboard.just_pressed(KeyCode::ArrowUp);
-        match *focus {
-            InventoryFocus::Categories => {
-                let current = InventoryTab::ALL
-                    .iter()
-                    .position(|t| *t == selected_tab.0)
-                    .unwrap_or(0);
-                let len = InventoryTab::ALL.len();
-                let next = if up {
-                    (current + len - 1) % len
-                } else {
-                    (current + 1) % len
-                };
-                selected_tab.0 = InventoryTab::ALL[next];
-                selected.0 = visible_stacks(&inventory, &catalog, selected_tab.0)
-                    .first()
-                    .map(|s| s.base_form_id);
-            }
-            InventoryFocus::Items => {
-                let visible = visible_stacks(&inventory, &catalog, selected_tab.0);
-                if visible.is_empty() {
-                    return;
-                }
-                let current = selected
-                    .0
-                    .and_then(|base| visible.iter().position(|s| s.base_form_id == base));
-                let next = match (up, current) {
-                    (true, Some(i)) => (i + visible.len() - 1) % visible.len(),
-                    (true, None) => 0,
-                    (false, Some(i)) => (i + 1) % visible.len(),
-                    (false, None) => 0,
-                };
-                selected.0 = Some(visible[next].base_form_id);
-            }
-        }
-    }
-}
-
-/// The drop key (R) while the inventory is open: drops one of
-/// the selected item at the player's feet. Split from
-/// `inventory_keys` for the 16-parameter system limit (see
-/// above). No-op while the inventory is closed, and a no-op
-/// when the drop cannot spawn (no provider, no player, no
-/// ground model) — `drop_item` refuses instead of losing the
-/// item.
-#[allow(clippy::too_many_arguments)]
-fn inventory_drop_key(
-    mut commands: Commands,
-    keyboard: Res<ButtonInput<KeyCode>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut assets: Option<ResMut<crate::assets::AssetProvider>>,
-    catalog: Res<ItemCatalog>,
-    mut inventory: ResMut<Inventory>,
-    open: Res<InventoryOpen>,
-    selected: Res<SelectedItem>,
-    mut pickupables: Option<ResMut<crate::interact::Pickupables>>,
-    mut dropped_ids: Option<ResMut<DroppedRefIds>>,
-    mut dirty: ResMut<DollDirty>,
-    player: Query<&Transform, With<crate::scene::Player>>,
-) {
-    if !open.0 || !keyboard.just_pressed(KeyCode::KeyR) {
-        return;
-    }
-    let (Some(assets), Some(pickupables), Some(dropped_ids)) = (
-        assets.as_deref_mut(),
-        pickupables.as_deref_mut(),
-        dropped_ids.as_deref_mut(),
-    ) else {
-        return;
-    };
-    let Ok(player_transform) = player.single() else {
-        return;
-    };
-    let player_transform = *player_transform;
-    // The destructured bindings are already `&mut` (from
-    // `as_deref_mut`) — pass them straight through.
-    drop_item(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-        &mut images,
-        assets,
-        &catalog,
-        &mut inventory,
-        &selected,
-        pickupables,
-        dropped_ids,
-        &mut dirty,
-        &player_transform,
-    );
-}
-
 /// Respawn the doll when an equip/unequip/drop dirtied it
 /// (the flag is consumed here — one rebuild per frame at most,
 /// however many changes stacked up). The parts are despawned
@@ -2404,69 +2075,11 @@ fn rebuild_doll_if_dirty(
     );
 }
 
-/// The gold the game uses for highlights (the selected
-/// category, the equipped marker).
-const GOLD: Color = Color::srgb(0.85, 0.7, 0.35);
-/// The list/card/bar background: the .swf's black fill
-/// (0,0,0,153) — 60% opaque.
-const PANEL_BG: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
-/// The panel border: the .swf's grey fill (153,153,153,153).
-const PANEL_BORDER: Color = Color::srgba(0.6, 0.6, 0.6, 0.6);
-/// The category row divider: the .swf's fill (215,215,215,92).
-const DIVIDER: Color = Color::srgba(0.84, 0.84, 0.84, 0.36);
-/// Unselected row text (white, dimmed — the selected row reads
-/// full white).
-const TEXT_DIM: Color = Color::srgba(1.0, 1.0, 1.0, 0.7);
-/// The card/bottom-bar label grey (#999999, the .swf's label
-/// color).
-const LABEL_GREY: Color = Color::srgb(0.6, 0.6, 0.6);
-
 /// The vanilla menu stage (the .swf stage): 1280x720. Every
 /// layout constant below is a stage pixel; `px()` scales it by
 /// `UiScale` at build time.
 pub const STAGE_WIDTH: f32 = 1280.0;
 pub const STAGE_HEIGHT: f32 = 720.0;
-/// Category list: x=20, w=210 (inventorylists.swf).
-pub const CATEGORY_LIST_X: f32 = 20.0;
-pub const CATEGORY_LIST_W: f32 = 210.0;
-/// The "CATEGORY" label at (15,22) size 22; the list starts at
-/// y=60.
-pub const CATEGORY_LABEL_X: f32 = 15.0;
-pub const CATEGORY_LABEL_Y: f32 = 22.0;
-pub const CATEGORY_LIST_TOP: f32 = 60.0;
-/// Category rows: 40 px pitch; the selected row is 80 px tall
-/// (Entry7 at y=280, Entry8 at y=360).
-pub const CATEGORY_ROW_H: f32 = 40.0;
-pub const CATEGORY_ROW_SELECTED_H: f32 = 80.0;
-/// Items list: x=230, w=270 (inventorylists.swf); the list
-/// starts at y=28.
-pub const ITEM_LIST_X: f32 = 230.0;
-pub const ITEM_LIST_W: f32 = 270.0;
-pub const ITEM_LIST_TOP: f32 = 28.0;
-/// Item rows: 35 px pitch; the selected row is 65 px tall
-/// (Entry9 at y=315, Entry10 at y=380). The selected row sits
-/// at a fixed y=315 when the list scrolls (the centered list).
-pub const ITEM_ROW_H: f32 = 35.0;
-pub const ITEM_ROW_SELECTED_H: f32 = 65.0;
-pub const ITEM_SELECTED_Y: f32 = 315.0;
-/// Item model viewport: x=532 (aligned with the card), y=8,
-/// 740x410 — derived from the card + catcher positions; the
-/// .swf has no exact viewport rect.
-pub const MODEL_VIEW_X: f32 = 532.0;
-pub const MODEL_VIEW_Y: f32 = 8.0;
-pub const MODEL_VIEW_W: f32 = 740.0;
-pub const MODEL_VIEW_H: f32 = 410.0;
-/// Item card: holder at (532, 434.3), 428 wide; slim 153 /
-/// wide 185 tall (itemcard.swf).
-pub const CARD_X: f32 = 532.0;
-pub const CARD_Y: f32 = 434.3;
-pub const CARD_W: f32 = 428.0;
-pub const CARD_H_SLIM: f32 = 153.0;
-pub const CARD_H_WIDE: f32 = 185.0;
-/// Bottom bar: y=645, 75 tall (bottombar.swf).
-pub const BOTTOM_BAR_Y: f32 = 645.0;
-pub const BOTTOM_BAR_H: f32 = 75.0;
-
 /// Stage px -> scaled px.
 pub(crate) fn px(scale: f32, stage_px: f32) -> Val {
     Val::Px(stage_px * scale)
@@ -2538,816 +2151,6 @@ fn ensure_interface_icons(
     if let Some(assets) = assets.as_deref_mut() {
         *icons = load_interface_icons(&mut images, assets);
     }
-}
-
-/// Spawn the inventory UI — the game's own layout, from the
-/// .swf dumps (see the module doc): the category + item lists
-/// on the left, the selected item's 3D model on the right, the
-/// item card below it, the bottom bar at y=645. Positions are
-/// stage pixels scaled by `scale`; the stage is centered in
-/// the window (full-screen at 1280x720). The root has NO
-/// background — the world shows through, as in the game; only
-/// the lists, the card, and the bottom bar carry panels. The
-/// list scroll is the centered offset, computed from the
-/// selection (the selected row sits at ITEM_SELECTED_Y when
-/// the list can scroll that far).
-#[allow(clippy::too_many_arguments)]
-fn spawn_inventory_ui(
-    commands: &mut Commands,
-    catalog: &ItemCatalog,
-    inventory: &Inventory,
-    selected: &SelectedItem,
-    selected_tab: &SelectedTab,
-    focus: &InventoryFocus,
-    scale: f32,
-    item_target: Option<&crate::item_model::ItemModelTarget>,
-    // Unused on touch (no key prompts since v0.4.14); kept in
-    // the signature for a future PC mode.
-    _icons: &InterfaceIcons,
-) {
-    let _ = focus; // The focus drives the keys, not the look:
-                   // the game shows no focus highlight of its own.
-    let weight = inventory.total_weight(catalog);
-    let visible = visible_stacks(inventory, catalog, selected_tab.0);
-    let selected_def = selected.0.and_then(|b| catalog.def(b));
-    let selected_index = selected
-        .0
-        .and_then(|b| visible.iter().position(|s| s.base_form_id == b));
-    // The bottom bar's totals, as the game shows them: the
-    // equipped weapon's damage and the summed armor rating.
-    let damage = inventory
-        .equipped_weapon
-        .and_then(|b| catalog.def(b))
-        .map(|d| d.damage)
-        .unwrap_or(0);
-    let armor: f32 = inventory
-        .equipped_armor
-        .values()
-        .filter_map(|b| catalog.def(*b))
-        .map(|d| d.armor_rating)
-        .sum();
-    let primary_label = selected_def.and_then(primary_action_label);
-    // The centered scroll (screen px — the stage math times
-    // the scale): the selected row's content offset is its
-    // index times the 35 px pitch (every row above it is the
-    // short kind); the content is one selected row taller.
-    let content_h = visible.len() as f32 * ITEM_ROW_H
-        + if selected.0.is_some() {
-            ITEM_ROW_SELECTED_H - ITEM_ROW_H
-        } else {
-            0.0
-        };
-    let viewport_h = BOTTOM_BAR_Y - ITEM_LIST_TOP;
-    let scroll_y = match selected_index {
-        Some(i) => {
-            centered_scroll_y(
-                i as f32 * ITEM_ROW_H,
-                ITEM_SELECTED_Y,
-                content_h,
-                viewport_h,
-            ) * scale
-        }
-        None => 0.0,
-    };
-    commands
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..Default::default()
-            },
-            InventoryUiRoot,
-        ))
-        .with_children(|root| {
-            root.spawn(Node {
-                width: px(scale, STAGE_WIDTH),
-                height: px(scale, STAGE_HEIGHT),
-                ..Default::default()
-            })
-            .with_children(|stage| {
-                // The category list: panel + "CATEGORY" label +
-                // ten rows. The panel runs the full height
-                // (the .swf background is 754 tall — it runs
-                // under the bottom bar, which draws over it).
-                stage
-                    .spawn((
-                        Node {
-                            width: px(scale, CATEGORY_LIST_W),
-                            height: px(scale, STAGE_HEIGHT),
-                            position_type: PositionType::Absolute,
-                            left: px(scale, CATEGORY_LIST_X),
-                            top: Val::Px(0.0),
-                            border: bevy::ui::UiRect::right(px(scale, 1.0)),
-                            ..Default::default()
-                        },
-                        BackgroundColor(PANEL_BG),
-                        BorderColor::all(PANEL_BORDER),
-                    ))
-                    .with_children(|panel| {
-                        panel.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(scale, CATEGORY_LABEL_X),
-                                top: px(scale, CATEGORY_LABEL_Y),
-                                ..Default::default()
-                            },
-                            Text::new("CATEGORY"),
-                            TextFont {
-                                font_size: fs(scale, 22.0),
-                                ..Default::default()
-                            },
-                            TextColor(Color::WHITE),
-                        ));
-                        panel
-                            .spawn(Node {
-                                position_type: PositionType::Absolute,
-                                left: px(scale, CATEGORY_LABEL_X),
-                                top: px(scale, CATEGORY_LIST_TOP),
-                                flex_direction: FlexDirection::Column,
-                                ..Default::default()
-                            })
-                            .with_children(|list| {
-                                for tab in InventoryTab::ALL {
-                                    let is_selected = selected_tab.0 == tab;
-                                    let row_h = if is_selected {
-                                        CATEGORY_ROW_SELECTED_H
-                                    } else {
-                                        CATEGORY_ROW_H
-                                    };
-                                    list.spawn((
-                                        Node {
-                                            width: px(scale, 192.0),
-                                            height: px(scale, row_h),
-                                            flex_shrink: 0.0,
-                                            ..Default::default()
-                                        },
-                                        InventoryCategoryRow { tab },
-                                    ))
-                                    .observe(on_category_click)
-                                    .with_children(|row| {
-                                        // The divider under the
-                                        // name (unselected rows
-                                        // only — the selected
-                                        // entry has none): a
-                                        // faint line at y=20,
-                                        // behind the text, so
-                                        // it shows to the right
-                                        // of the name.
-                                        if !is_selected {
-                                            row.spawn((
-                                                Node {
-                                                    position_type: PositionType::Absolute,
-                                                    left: Val::Px(0.0),
-                                                    top: px(scale, 20.0),
-                                                    width: px(scale, 153.0),
-                                                    height: px(scale, 2.0),
-                                                    ..Default::default()
-                                                },
-                                                BackgroundColor(DIVIDER),
-                                            ));
-                                        }
-                                        row.spawn((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: px(scale, 2.0),
-                                                top: px(
-                                                    scale,
-                                                    if is_selected { 24.6 } else { 8.2 },
-                                                ),
-                                                ..Default::default()
-                                            },
-                                            Text::new(tab.label()),
-                                            TextFont {
-                                                font_size: fs(
-                                                    scale,
-                                                    if is_selected { 26.0 } else { 20.0 },
-                                                ),
-                                                ..Default::default()
-                                            },
-                                            TextColor(if is_selected { GOLD } else { TEXT_DIM }),
-                                            // No wrap: a wrapped
-                                            // name would spill
-                                            // onto the next row
-                                            // (the default font
-                                            // is wider than the
-                                            // game's condensed
-                                            // one).
-                                            TextLayout::no_wrap(),
-                                        ));
-                                    });
-                                }
-                            });
-                    });
-                // The items list: panel + the scrollable
-                // centered list. The list area is 252 wide at
-                // (5, 28), running to the bottom bar.
-                stage
-                    .spawn((
-                        Node {
-                            width: px(scale, ITEM_LIST_W),
-                            height: px(scale, STAGE_HEIGHT),
-                            position_type: PositionType::Absolute,
-                            left: px(scale, ITEM_LIST_X),
-                            top: Val::Px(0.0),
-                            border: bevy::ui::UiRect::right(px(scale, 1.0)),
-                            ..Default::default()
-                        },
-                        BackgroundColor(PANEL_BG),
-                        BorderColor::all(PANEL_BORDER),
-                    ))
-                    .with_children(|panel| {
-                        let mut list = panel.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(scale, 5.0),
-                                top: px(scale, ITEM_LIST_TOP),
-                                width: px(scale, 252.0),
-                                height: px(scale, viewport_h),
-                                flex_direction: FlexDirection::Column,
-                                overflow: Overflow::scroll_y(),
-                                ..Default::default()
-                            },
-                            InventoryList,
-                            ScrollPosition(Vec2::new(0.0, scroll_y)),
-                        ));
-                        list.with_children(|list| {
-                            for stack in &visible {
-                                let Some(def) = catalog.def(stack.base_form_id) else {
-                                    continue;
-                                };
-                                let is_selected = selected.0 == Some(stack.base_form_id);
-                                let equipped = inventory.is_equipped(stack.base_form_id);
-                                let row_h = if is_selected {
-                                    ITEM_ROW_SELECTED_H
-                                } else {
-                                    ITEM_ROW_H
-                                };
-                                list.spawn((
-                                    Node {
-                                        width: Val::Percent(100.0),
-                                        height: px(scale, row_h),
-                                        flex_shrink: 0.0,
-                                        ..Default::default()
-                                    },
-                                    InventoryRow {
-                                        base_form_id: stack.base_form_id,
-                                    },
-                                ))
-                                .observe(on_row_click)
-                                .with_children(|row| {
-                                    // The equipped marker (">"
-                                    // — the default font has
-                                    // no triangle glyph) in
-                                    // the 20 px slot at the
-                                    // row's left.
-                                    row.spawn((
-                                        Node {
-                                            position_type: PositionType::Absolute,
-                                            left: Val::Px(0.0),
-                                            top: px(scale, if is_selected { 24.6 } else { 9.7 }),
-                                            width: px(scale, 20.0),
-                                            ..Default::default()
-                                        },
-                                        Text::new(if equipped { ">" } else { "" }),
-                                        TextFont {
-                                            font_size: fs(scale, 20.0),
-                                            ..Default::default()
-                                        },
-                                        TextColor(GOLD),
-                                    ));
-                                    // The game's count format:
-                                    // "Iron Arrow (25)".
-                                    let count = if stack.count > 1 {
-                                        format!(" ({})", stack.count)
-                                    } else {
-                                        String::new()
-                                    };
-                                    row.spawn((
-                                        Node {
-                                            position_type: PositionType::Absolute,
-                                            left: px(scale, 22.0),
-                                            top: px(scale, if is_selected { 20.6 } else { 5.7 }),
-                                            ..Default::default()
-                                        },
-                                        Text::new(format!("{}{}", def.name, count)),
-                                        TextFont {
-                                            font_size: fs(scale, 20.0),
-                                            ..Default::default()
-                                        },
-                                        TextColor(if is_selected {
-                                            Color::WHITE
-                                        } else {
-                                            TEXT_DIM
-                                        }),
-                                        // No wrap: a long name
-                                        // ("Potion of Minor
-                                        // Healing") wraps onto
-                                        // the next row without
-                                        // this — the default
-                                        // font is wider than
-                                        // the game's condensed
-                                        // one, so the name may
-                                        // run a few px past
-                                        // the list edge
-                                        // instead.
-                                        TextLayout::no_wrap(),
-                                    ));
-                                });
-                            }
-                        });
-                    });
-                // The selected item's 3D model (item_model.rs):
-                // the render target, draggable to rotate.
-                // Absent when there is no target (the headless
-                // test app) — the card still shows.
-                if let Some(target) = item_target {
-                    stage
-                        .spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(scale, MODEL_VIEW_X),
-                                top: px(scale, MODEL_VIEW_Y),
-                                width: px(scale, MODEL_VIEW_W),
-                                height: px(scale, MODEL_VIEW_H),
-                                ..Default::default()
-                            },
-                            ImageNode::new(target.image.clone()),
-                        ))
-                        .observe(crate::item_model::on_item_model_drag);
-                }
-                // The item card: type line, name, stats, and
-                // the effects/description block on wide cards.
-                // Nothing shows when nothing is selected (an
-                // empty tab) — the game shows no card either.
-                if let Some(def) = selected_def {
-                    let wide = card_is_wide(def);
-                    let card_h = if wide { CARD_H_WIDE } else { CARD_H_SLIM };
-                    stage
-                        .spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: px(scale, CARD_X),
-                                top: px(scale, CARD_Y),
-                                width: px(scale, CARD_W),
-                                height: px(scale, card_h),
-                                border: bevy::ui::UiRect::all(px(scale, 1.0)),
-                                ..Default::default()
-                            },
-                            BackgroundColor(PANEL_BG),
-                            BorderColor::all(PANEL_BORDER),
-                        ))
-                        .with_children(|card| {
-                            // The type line (the .swf's skill
-                            // line slot — see type_label).
-                            card.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: px(scale, 31.0),
-                                    top: px(scale, 10.5),
-                                    ..Default::default()
-                                },
-                                Text::new(def.kind.type_label()),
-                                TextFont {
-                                    font_size: fs(scale, 16.0),
-                                    ..Default::default()
-                                },
-                                TextColor(LABEL_GREY),
-                            ));
-                            card.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: px(scale, 20.3),
-                                    top: px(scale, 36.3),
-                                    width: px(scale, 392.0),
-                                    ..Default::default()
-                                },
-                                Text::new(def.name.clone()),
-                                TextFont {
-                                    font_size: fs(scale, 30.0),
-                                    ..Default::default()
-                                },
-                                TextColor(Color::WHITE),
-                                // No wrap: a wrapped name
-                                // would run onto the stats
-                                // row (a long name may run
-                                // past the card edge instead
-                                // — the default font is wider
-                                // than the game's condensed
-                                // one).
-                                TextLayout::no_wrap(),
-                            ));
-                            // The stats row: one label + value
-                            // per stat, the label right-aligned
-                            // in the field ending at its value.
-                            // (label, value, label_x, value_x)
-                            // v0.4.14: VALUE sits 24px right of
-                            // the .swf x — Bevy's wider font
-                            // lets the WEIGHT value run into the
-                            // VALUE label ("30.0VALUE").
-                            let stats: Vec<(&str, String, f32, f32)> = match def.kind {
-                                ItemKind::Weapon => vec![
-                                    ("DAMAGE", format!("{}", def.damage), 16.1, 88.0),
-                                    ("WEIGHT", format!("{:.1}", def.weight), 146.5, 208.8),
-                                    ("VALUE", format!("{}", def.value), 290.8, 347.1),
-                                ],
-                                ItemKind::Armor => vec![
-                                    ("ARMOR", format!("{}", def.armor_rating as i32), 20.6, 88.0),
-                                    ("WEIGHT", format!("{:.1}", def.weight), 140.9, 208.8),
-                                    ("VALUE", format!("{}", def.value), 290.8, 347.1),
-                                ],
-                                _ => vec![
-                                    ("WEIGHT", format!("{:.1}", def.weight), 63.9, 140.0),
-                                    ("VALUE", format!("{}", def.value), 222.9, 278.5),
-                                ],
-                            };
-                            for (label, value, label_x, value_x) in stats {
-                                card.spawn((
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        left: px(scale, label_x),
-                                        top: px(scale, 84.9),
-                                        width: px(scale, value_x - label_x),
-                                        ..Default::default()
-                                    },
-                                    Text::new(label),
-                                    TextFont {
-                                        font_size: fs(scale, 16.0),
-                                        ..Default::default()
-                                    },
-                                    TextColor(LABEL_GREY),
-                                    TextLayout::justify(Justify::Right),
-                                ));
-                                card.spawn((
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        left: px(scale, value_x),
-                                        top: px(scale, 77.2),
-                                        ..Default::default()
-                                    },
-                                    Text::new(value),
-                                    TextFont {
-                                        font_size: fs(scale, 30.0),
-                                        ..Default::default()
-                                    },
-                                    TextColor(Color::WHITE),
-                                ));
-                            }
-                            // The effects/description block
-                            // (wide cards only).
-                            match def.kind {
-                                ItemKind::Ingredient => {
-                                    // The 2x2 grid: x=11/214,
-                                    // y=119.5/147.7, size 18.
-                                    for (i, effect) in def.effects.iter().take(4).enumerate() {
-                                        let x = if i % 2 == 0 { 11.0 } else { 214.0 };
-                                        let y = if i < 2 { 119.5 } else { 147.7 };
-                                        card.spawn((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: px(scale, x),
-                                                top: px(scale, y),
-                                                width: px(scale, 200.0),
-                                                ..Default::default()
-                                            },
-                                            Text::new(effect.clone()),
-                                            TextFont {
-                                                font_size: fs(scale, 18.0),
-                                                ..Default::default()
-                                            },
-                                            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
-                                            TextLayout::no_wrap(),
-                                        ));
-                                    }
-                                }
-                                ItemKind::Book => {
-                                    if let Some(description) = &def.description {
-                                        card.spawn((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: px(scale, 31.5),
-                                                top: px(scale, 121.7),
-                                                width: px(scale, 369.0),
-                                                ..Default::default()
-                                            },
-                                            Text::new(description.clone()),
-                                            TextFont {
-                                                font_size: fs(scale, 20.0),
-                                                ..Default::default()
-                                            },
-                                            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
-                                        ));
-                                    }
-                                }
-                                _ => {
-                                    // Potion/food effects: one
-                                    // line each at (11, 111),
-                                    // size 20 — the field
-                                    // fits two lines.
-                                    for (i, effect) in def.effects.iter().take(2).enumerate() {
-                                        card.spawn((
-                                            Node {
-                                                position_type: PositionType::Absolute,
-                                                left: px(scale, 11.0),
-                                                top: px(scale, 111.0 + i as f32 * 26.0),
-                                                width: px(scale, 407.0),
-                                                ..Default::default()
-                                            },
-                                            Text::new(effect.clone()),
-                                            TextFont {
-                                                font_size: fs(scale, 20.0),
-                                                ..Default::default()
-                                            },
-                                            TextColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
-                                            TextLayout::no_wrap(),
-                                        ));
-                                    }
-                                }
-                            }
-                        });
-                }
-                // The bottom bar: buttons left, player info
-                // right. Spawned last so it draws over the
-                // list panels (the .swf's BottomBar_mc is
-                // above InventoryLists_mc in depth).
-                stage
-                    .spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: px(scale, BOTTOM_BAR_Y),
-                            width: px(scale, STAGE_WIDTH),
-                            height: px(scale, BOTTOM_BAR_H),
-                            border: bevy::ui::UiRect::top(px(scale, 1.0)),
-                            ..Default::default()
-                        },
-                        BackgroundColor(PANEL_BG),
-                        BorderColor::all(PANEL_BORDER),
-                    ))
-                    .with_children(|bar| {
-                        // The buttons: Equip / Drop / Close
-                        // at x=78/168/258, y=15 (bottombar.swf's
-                        // Button0-2 slots). Fixed slots: a
-                        // hidden button leaves its slot empty,
-                        // it does not shift the others. No key
-                        // icons — there are no keys on a phone
-                        // (v0.4.13); the word is the tap target.
-                        let buttons = [
-                            BarButtonSpec {
-                                action: BarAction::Primary,
-                                label: primary_label,
-                                x: 78.0,
-                            },
-                            BarButtonSpec {
-                                action: BarAction::Drop,
-                                label: selected_def.map(|_| "Drop"),
-                                x: 168.0,
-                            },
-                            BarButtonSpec {
-                                action: BarAction::Close,
-                                label: Some("Close"),
-                                x: 258.0,
-                            },
-                        ];
-                        for spec in buttons {
-                            let Some(label) = spec.label else {
-                                continue;
-                            };
-                            let mut button = bar.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: px(scale, spec.x),
-                                    top: px(scale, 15.0),
-                                    flex_direction: FlexDirection::Row,
-                                    align_items: AlignItems::Center,
-                                    column_gap: px(scale, 4.0),
-                                    ..Default::default()
-                                },
-                                InventoryBarButton {
-                                    action: spec.action,
-                                },
-                            ));
-                            // Two observers (the 16-parameter
-                            // system limit): the action
-                            // buttons carry the drop spawner,
-                            // the close button carries the
-                            // despawn queries.
-                            match spec.action {
-                                BarAction::Close => {
-                                    button.observe(on_bar_close_click);
-                                }
-                                _ => {
-                                    button.observe(on_bar_action_click);
-                                }
-                            }
-                            // No key prompt: the .swf's buttons
-                            // carry a key icon ([E]/[R]/[Tab]),
-                            // but there are no keys on a phone
-                            // — the word is the tap target
-                            // (v0.4.13: "E Equip / R Drop / Tab
-                            // Close" on touch). The buttons keep
-                            // their click observers.
-                            button.with_children(|button| {
-                                button.spawn((
-                                    Text::new(label),
-                                    TextFont {
-                                        font_size: fs(scale, 20.0),
-                                        ..Default::default()
-                                    },
-                                    TextColor(Color::WHITE),
-                                ));
-                            });
-                        }
-                        // The player info (bottombar.swf's
-                        // PlayerInfoCard at (670, 16)):
-                        // Damage / Armor / Carry Weight /
-                        // Gold. The .swf's field rects are
-                        // sized for the game's condensed
-                        // font — with the wider default
-                        // font, "Carry Weight" wraps and
-                        // the carry value collides with the
-                        // Gold label, so the pairs are
-                        // re-spaced into fixed slots (label
-                        // left-aligned, value after it)
-                        // instead of the .swf's overlapping
-                        // fields. The order and the leftmost
-                        // anchor (x=631) follow the .swf.
-                        // Carry weight shows as "77/300"
-                        // (no decimal, no spaces) — the
-                        // game's format.
-                        let info: [(&str, String, f32, f32); 4] = [
-                            ("Damage", format!("{damage}"), 631.0, 707.0),
-                            ("Armor", format!("{}", armor as i32), 780.0, 846.0),
-                            (
-                                "Carry Weight",
-                                format!("{weight:.0}/{CARRY_CAPACITY:.0}"),
-                                920.0,
-                                1044.0,
-                            ),
-                            ("Gold", format!("{}", inventory.gold), 1144.0, 1195.0),
-                        ];
-                        for (label, value, label_x, value_x) in info {
-                            bar.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: px(scale, label_x),
-                                    top: px(scale, 16.0 + 5.0),
-                                    ..Default::default()
-                                },
-                                Text::new(label),
-                                TextFont {
-                                    font_size: fs(scale, 16.0),
-                                    ..Default::default()
-                                },
-                                TextColor(LABEL_GREY),
-                                TextLayout::no_wrap(),
-                            ));
-                            bar.spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: px(scale, value_x),
-                                    top: px(scale, 16.0 + 2.0),
-                                    ..Default::default()
-                                },
-                                Text::new(value),
-                                TextFont {
-                                    font_size: fs(scale, 20.0),
-                                    ..Default::default()
-                                },
-                                TextColor(Color::WHITE),
-                                TextLayout::no_wrap(),
-                            ));
-                        }
-                    });
-            });
-        });
-}
-
-/// Click a category row: switch to it (the selection moves to
-/// the new category's first visible item) and focus the items.
-fn on_category_click(
-    event: On<PointerClick>,
-    rows: Query<&InventoryCategoryRow>,
-    mut selected_tab: ResMut<SelectedTab>,
-    mut selected: ResMut<SelectedItem>,
-    mut focus: ResMut<InventoryFocus>,
-    inventory: Res<Inventory>,
-    catalog: Res<ItemCatalog>,
-) {
-    let Ok(row) = rows.get(event.event_target()) else {
-        return;
-    };
-    selected_tab.0 = row.tab;
-    *focus = InventoryFocus::Items;
-    selected.0 = visible_stacks(&inventory, &catalog, row.tab)
-        .first()
-        .map(|s| s.base_form_id);
-}
-
-/// Click a row: select that item — or, when it is already
-/// selected, run the primary action on it (equip / eat /
-/// drink). The second tap is the phone's E key. Either way the
-/// items list takes focus.
-fn on_row_click(
-    event: On<PointerClick>,
-    rows: Query<&InventoryRow>,
-    mut selected: ResMut<SelectedItem>,
-    mut focus: ResMut<InventoryFocus>,
-    mut inventory: ResMut<Inventory>,
-    catalog: Res<ItemCatalog>,
-    mut dirty: ResMut<DollDirty>,
-) {
-    let Ok(row) = rows.get(event.event_target()) else {
-        return;
-    };
-    *focus = InventoryFocus::Items;
-    if selected.0 == Some(row.base_form_id) {
-        primary_action(&mut inventory, &catalog, &selected, &mut dirty);
-    } else {
-        selected.0 = Some(row.base_form_id);
-    }
-}
-
-/// Click a bottom-bar action button: the primary action (E) or
-/// Drop (R), the touch paths for the keyboard keys. (Close has
-/// its own observer — the 16-parameter system limit.)
-#[allow(clippy::too_many_arguments)]
-fn on_bar_action_click(
-    event: On<PointerClick>,
-    buttons: Query<&InventoryBarButton>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut assets: Option<ResMut<crate::assets::AssetProvider>>,
-    catalog: Res<ItemCatalog>,
-    mut inventory: ResMut<Inventory>,
-    selected: Res<SelectedItem>,
-    mut dirty: ResMut<DollDirty>,
-    mut pickupables: Option<ResMut<crate::interact::Pickupables>>,
-    mut dropped_ids: Option<ResMut<DroppedRefIds>>,
-    player: Query<&Transform, With<crate::scene::Player>>,
-) {
-    let Ok(button) = buttons.get(event.event_target()) else {
-        return;
-    };
-    match button.action {
-        BarAction::Primary => {
-            primary_action(&mut inventory, &catalog, &selected, &mut dirty);
-        }
-        BarAction::Drop => {
-            let (Some(assets), Some(pickupables), Some(dropped_ids)) = (
-                assets.as_deref_mut(),
-                pickupables.as_deref_mut(),
-                dropped_ids.as_deref_mut(),
-            ) else {
-                return;
-            };
-            let Ok(player_transform) = player.single() else {
-                return;
-            };
-            let player_transform = *player_transform;
-            // The destructured bindings are already `&mut`
-            // (from `as_deref_mut`) — pass them straight
-            // through.
-            drop_item(
-                &mut commands,
-                &mut meshes,
-                &mut materials,
-                &mut images,
-                assets,
-                &catalog,
-                &mut inventory,
-                &selected,
-                pickupables,
-                dropped_ids,
-                &mut dirty,
-                &player_transform,
-            );
-        }
-        BarAction::Close => {} // This observer never runs on
-                               // the close button (it carries on_bar_close_click).
-    }
-}
-
-/// Click the bottom-bar Close button: close the inventory (the
-/// touch path for Tab).
-fn on_bar_close_click(
-    event: On<PointerClick>,
-    buttons: Query<&InventoryBarButton>,
-    mut commands: Commands,
-    mut open: ResMut<InventoryOpen>,
-    ui_roots: Query<Entity, With<InventoryUiRoot>>,
-    item_model_entities: Query<Entity, With<crate::item_model::ItemModelEntity>>,
-) {
-    let Ok(button) = buttons.get(event.event_target()) else {
-        return;
-    };
-    if button.action != BarAction::Close {
-        return;
-    }
-    close_inventory_ui(&mut commands, &ui_roots, &item_model_entities, &mut open);
 }
 
 /// The compass-heading helper lives in touch.rs; this module's
@@ -4008,21 +2811,6 @@ mod tests {
     }
 
     #[test]
-    fn layout_constants_match_the_swf() {
-        // The .swf-proven geometry, pinned against drift:
-        // categories x=20, items x=230, card at (532, 434.3),
-        // bottom bar at y=645 (1280x720 stage).
-        assert_eq!(CATEGORY_LIST_X, 20.0);
-        assert_eq!(ITEM_LIST_X, 230.0);
-        assert_eq!(CARD_X, 532.0);
-        assert_eq!(CARD_Y, 434.3);
-        assert_eq!(BOTTOM_BAR_Y, 645.0);
-        assert_eq!(MODEL_VIEW_W, 740.0);
-        assert_eq!(STAGE_WIDTH, 1280.0);
-        assert_eq!(STAGE_HEIGHT, 720.0);
-    }
-
-    #[test]
     fn centered_scroll_y_centers_and_clamps() {
         // A long list (700 px content, 617 viewport): the
         // selected row at content offset 350 centers at 315.
@@ -4382,8 +3170,59 @@ mod tests {
             Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0)),
             crate::scene::Player,
         ));
-        app.add_systems(Update, inventory_drop_key);
+        app.add_systems(Update, drop_on_r);
         app
+    }
+
+    /// Test-local drop driver: the stand-in's R-key system is
+    /// deleted (v0.4.38 — the OG menu drops through
+    /// `ItemDrop`), but `drop_item` itself is shared logic and
+    /// keeps its proof here.
+    #[allow(clippy::too_many_arguments)]
+    fn drop_on_r(
+        mut commands: Commands,
+        keyboard: Res<ButtonInput<KeyCode>>,
+        mut meshes: ResMut<Assets<Mesh>>,
+        mut materials: ResMut<Assets<StandardMaterial>>,
+        mut images: ResMut<Assets<Image>>,
+        mut assets: Option<ResMut<crate::assets::AssetProvider>>,
+        catalog: Res<ItemCatalog>,
+        mut inventory: ResMut<Inventory>,
+        open: Res<InventoryOpen>,
+        selected: Res<SelectedItem>,
+        mut pickupables: Option<ResMut<crate::interact::Pickupables>>,
+        mut dropped_ids: Option<ResMut<DroppedRefIds>>,
+        mut dirty: ResMut<DollDirty>,
+        player: Query<&Transform, With<crate::scene::Player>>,
+    ) {
+        if !open.0 || !keyboard.just_pressed(KeyCode::KeyR) {
+            return;
+        }
+        let (Some(assets), Some(pickupables), Some(dropped_ids)) = (
+            assets.as_deref_mut(),
+            pickupables.as_deref_mut(),
+            dropped_ids.as_deref_mut(),
+        ) else {
+            return;
+        };
+        let Ok(player_transform) = player.single() else {
+            return;
+        };
+        let player_transform = *player_transform;
+        drop_item(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut images,
+            assets,
+            &catalog,
+            &mut inventory,
+            &selected,
+            pickupables,
+            dropped_ids,
+            &mut dirty,
+            &player_transform,
+        );
     }
 
     #[test]
