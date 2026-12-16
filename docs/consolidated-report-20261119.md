@@ -17383,3 +17383,47 @@ Fire stays as-is this round ("close"; production HDR
 still gated on the §158 reference comparison).
 Addendum 2026-12-16: Dylan confirmed the session
 ended by his choice ("No i js left") — no death.
+
+### §242 — v0.4.38 DELIVERED (2026-12-16): menu-usability slice — stand-in deleted, OG menus native-res + magnified, keycaps hidden, "undefined" fixed
+
+Church researched (Patch AS evidence), Ultron
+implemented on riverwood-build (5256a21, cdd1bd7,
+3ce800e, e2a0e1b; version bump 0c5a4c1). Findings
+that shaped it: the card's "undefined" was the
+missing skillText field (ItemCard.as:198, unguarded;
+soulLVL same bug at :414 — both fed empty now,
+Light/Heavy label is a later slice). No touch
+platform exists and SetPlatform≠0 kills mouse-driven
+nav (BSScrollingList.as:482), so platform stays
+(0,false) and the [E]/[R]/[F] art is hidden per
+frame via ButtonArt._visible=false, labels kept.
+Both SWFs are authored 1280×720 with anchored
+layout — native-res ShowAll gives sharpness (uniform
+1.5× + letterbox on phone), size comes from in-movie
+clip magnification: Inventory Menu_mc ×aspect-excess
+(phone 1.219, cap 1.25, bottom-anchored), StartMenu
+MainList 140% about its right/bottom anchor. NoScale
+sf2.0 was probe-rejected (bottom bar falls off a
+540-high stage). Touch mapping is now the letterbox
+inverse; B8 preview rect maps through the same
+transform (was a distorting linear stretch); drag
+moves forward (hover follows finger, preview rotates
+by touch). Grey category panel is authored
+ListBackground art, softened via _alpha=35. Stand-in
+inventory UI deleted outright (inventory.rs net
+−1,351 lines) — OG is the only inventory screen.
+Suite 655/0/3 (composition changed: −1 stand-in test,
++1 letterbox test). Desktop phone-aspect (2340×1080)
+screenshots verified: sharp, bigger, no undefined,
+no keycaps, preview sane (~/workspace/menu-probe/).
+Bounds: confirm/save-list magnification removed as
+unproven (vanilla size, their keycaps remain);
+safe-area insets still zero (no Android source in
+tree); Dialogue/HUD still render at the old capped
+resolution — same treatment owed; category list
+bottom rows sit partly behind the bottom bar under
+magnification (scrollable). APK 534,456,993 B,
+sha256 bdb948bf…, aapt versionName 0.4.38, isGame +
+appCategory present; delivered in chat 2026-12-16.
+Next gate: Dylan's S25 run — menu size/sharpness,
+tap accuracy, inventory open cost, session length.
