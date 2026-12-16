@@ -17346,3 +17346,38 @@ verified; phone proof is Dylan's run, which doubles
 as the GPU-cap trial (standard route; stop + log +
 note where on any loss). The v0.4.35-diag experiment
 remains preserved as its own artifact.
+
+### §241 — v0.4.37 PHONE VERDICT (2026-12-16, Dylan's S25 screenshots): it runs — menu, inn, inventory, Riverwood exterior, no death reported; menus not mobile-usable yet
+
+Dylan ran v0.4.37 the same night and sent five
+screenshots. What they prove: (1) StartMenu on phone —
+emblem, CONTINUE/NEW/LOAD/CREDITS/QUIT, v0.4.37
+version string; menu text small, right-aligned.
+(2) Sleeping Giant Inn interior with touch controls,
+Delphine/Orgnar/Embry present, hearth smoke/embers —
+Dylan: "Fire is close". (3) Riverwood exterior street
+with HUD bars; a red placeholder capsule mid-distance.
+(4) Original Inventory SWF open in the inn: categories,
+iron set with equip markers, IRON ARMOR card (25/30/
+125), bottom bar — but small/low-resolution, a grey
+translucent block over the left panel, "undefined" at
+the item card's top-left, PC keycaps (E/R/F), and the
+B8 3D item preview rendering huge and dark at top-
+right. (5) The OLD stand-in inventory also still opens
+(CATEGORY list, Equip/Drop/Close) — both menus are
+reachable on phone. No GPU death reported on this run
+(death tally stays 28; one run is not sustained-session
+proof, and session length is unreported).
+
+Dylan's direction: "the old menu is still there the
+original Skyrim ui is so low res and small its nit
+mobile compatible, the menu is not mobile usable too?
+So we need to make it better". v0.4.38 fix list:
+remove the stand-in inventory path (OG only); render
+OG menus at native phone resolution (the 1280×720 cap
+is the low-res cause); scale the stage up for touch
+(StartMenu included); fix the card's "undefined"
+field; fix B8 preview size/placement at phone aspect;
+keycaps → mobile-appropriate (SetPlatform research).
+Fire stays as-is this round ("close"; production HDR
+still gated on the §158 reference comparison).
