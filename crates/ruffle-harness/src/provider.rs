@@ -137,6 +137,10 @@ impl StubProvider {
         item.insert("name".to_string(), Value::String("Iron Dagger".to_string()));
         item.insert("damage".to_string(), Value::Number(4.0));
         item.insert("effects".to_string(), Value::String(String::new()));
+        // Unguarded ItemCard.as reads — absent renders
+        // "undefined" (§241); the engine feed sends these too.
+        item.insert("skillText".to_string(), Value::String(String::new()));
+        item.insert("soulLVL".to_string(), Value::String(String::new()));
         item.insert("poisoned".to_string(), Value::Bool(false));
         item.insert("value".to_string(), Value::Number(10.0));
         item.insert("weight".to_string(), Value::Number(2.5));

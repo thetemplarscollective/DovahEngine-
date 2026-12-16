@@ -51,7 +51,7 @@ use ruffle_core::events::{
 use ruffle_core::external::Value;
 use ruffle_core::limits::ExecutionLimit;
 use ruffle_core::tag_utils::{movie_from_path, SwfMovie};
-use ruffle_core::{FloatDuration, Player, PlayerBuilder};
+use ruffle_core::{FloatDuration, Player, PlayerBuilder, StageAlign, StageScaleMode};
 use ruffle_render_wgpu::backend::WgpuRenderBackend;
 use ruffle_render_wgpu::descriptors::Descriptors;
 use ruffle_render_wgpu::target::TextureTarget;
@@ -118,6 +118,21 @@ pub struct HarnessConfig {
     pub width: u32,
     pub height: u32,
     pub frame_rate: f64,
+    /// Viewport scale factor (device px per stage unit) and
+    /// stage scale mode. Defaults preserve the historical
+    /// behaviour: ShowAll at 1.0 (the 1280x720 design stage
+    /// letterboxed into the viewport). NoScale with a factor
+    /// > 1 makes the logical stage smaller than the design
+    /// size — the menus' anchored layout then renders
+    /// relatively larger (the v0.4.38 touch scale-up trial).
+    pub scale_factor: f64,
+    pub scale_mode: StageScaleMode,
+    /// Stage alignment (empty = centred, the Flash default).
+    /// NoScale needs LEFT|TOP: centred alignment offsets the
+    /// stage by (viewport − movie×scale)/2, which pushes the
+    /// anchored layout off the top-left and leaves a gap at
+    /// the bottom-right (v0.4.38 probe).
+    pub align: StageAlign,
 }
 
 impl HarnessConfig {
@@ -128,6 +143,9 @@ impl HarnessConfig {
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
             frame_rate: DEFAULT_FRAME_RATE,
+            scale_factor: 1.0,
+            scale_mode: StageScaleMode::ShowAll,
+            align: StageAlign::empty(),
         }
     }
 }
@@ -258,6 +276,9 @@ impl Harness {
             config.width,
             config.height,
             config.frame_rate,
+            config.scale_factor,
+            config.scale_mode,
+            config.align,
             renderer,
         )
     }
@@ -296,6 +317,9 @@ impl Harness {
             width,
             height,
             frame_rate,
+            1.0,
+            StageScaleMode::ShowAll,
+            StageAlign::empty(),
             renderer,
         )
     }
@@ -322,6 +346,42 @@ impl Harness {
         height: u32,
         frame_rate: f64,
     ) -> Result<Self, HarnessError> {
+        Self::new_shared_viewport(
+            shared,
+            swf_bytes,
+            fontlib_bytes,
+            movie_name,
+            base_path,
+            width,
+            height,
+            frame_rate,
+            1.0,
+            StageScaleMode::ShowAll,
+            StageAlign::empty(),
+        )
+    }
+
+    /// [`Harness::new_shared`] with an explicit viewport scale
+    /// factor + stage scale mode (v0.4.38 menu sizing): the
+    /// render target is `width`x`height` device pixels; with
+    /// NoScale the logical stage is `width/scale_factor` x
+    /// `height/scale_factor`, so a factor above the
+    /// design-height ratio renders the anchored layout
+    /// relatively larger at full device resolution.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_shared_viewport(
+        shared: SharedWgpu,
+        swf_bytes: &[u8],
+        fontlib_bytes: &[u8],
+        movie_name: &str,
+        base_path: PathBuf,
+        width: u32,
+        height: u32,
+        frame_rate: f64,
+        scale_factor: f64,
+        scale_mode: StageScaleMode,
+        align: StageAlign,
+    ) -> Result<Self, HarnessError> {
         if fontlib_bytes.is_empty() {
             return Err(HarnessError::EmptyFontlib);
         }
@@ -345,6 +405,9 @@ impl Harness {
             width,
             height,
             frame_rate,
+            scale_factor,
+            scale_mode,
+            align,
             renderer,
         )
     }
@@ -352,6 +415,7 @@ impl Harness {
     /// The shared core: executor, navigator (fontlib from memory),
     /// provider (stub GameDelegate), and the player itself. Every
     /// constructor funnels through here, so the bridge is one copy.
+    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         movie: SwfMovie,
         fontlib: Vec<u8>,
@@ -359,6 +423,9 @@ impl Harness {
         width: u32,
         height: u32,
         frame_rate: f64,
+        scale_factor: f64,
+        scale_mode: StageScaleMode,
+        align: StageAlign,
         renderer: WgpuRenderBackend<TextureTarget>,
     ) -> Result<Self, HarnessError> {
         let executor = NullExecutor::new();
@@ -372,7 +439,11 @@ impl Harness {
             .with_navigator(navigator)
             .with_external_interface(Box::new(provider))
             .with_movie(movie)
-            .with_viewport_dimensions(width, height, 1.0)
+            .with_viewport_dimensions(width, height, scale_factor)
+            // Forced: the host owns the scale mode (the menus
+            // must not reset it from AS mid-layout).
+            .with_scale_mode(scale_mode, true)
+            .with_align(align, true)
             .with_frame_rate(Some(frame_rate))
             .build();
         Ok(Self {
@@ -804,6 +875,13 @@ impl Harness {
     /// `bDontHide = true` so every category shows.
     pub fn drive_inventory_demo(&mut self) -> bool {
         self.call_root_function("InitExtensions", vec![]);
+        // Match the engine's drive order (SetPlatform(0, false)
+        // — platform 0 keeps mouse-driven nav, which touch
+        // rides on).
+        self.call_root_function(
+            "SetPlatform",
+            vec![Value::Number(0.0), Value::Bool(false)],
+        );
         let mut categories: Vec<Value> = Vec::new();
         for (text, flag) in [
             ("All", 511.0),

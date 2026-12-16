@@ -35,3 +35,6 @@ pub use runner::{
     summarize, FrameTiming, Harness, HarnessConfig, HarnessError, MenuKey, SharedWgpu,
     TimingSummary, DEFAULT_FRAME_RATE, DEFAULT_HEIGHT, DEFAULT_WIDTH, DRIVE_FRAMES, SETTLE_FRAMES,
 };
+/// The stage scale mode for viewport sizing (v0.4.38 menu
+/// scale-up). Re-exported for the same reason as `Value`.
+pub use ruffle_core::{StageAlign, StageScaleMode};

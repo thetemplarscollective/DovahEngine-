@@ -1,7 +1,15 @@
 //! `ruffle-harness` binary (M1): load `hudmenu.gfx`, drive it with
 //! stub game data, capture frames as PNGs.
 //!
-//! Usage: `ruffle-harness [swf] [fontlib] [out-dir] [total-frames] [mode]`
+//! Usage: `ruffle-harness [swf] [fontlib] [out-dir] [total-frames] [mode]
+//! [width] [height] [scale-factor] [scale-mode]`
+//!
+//! * `width`/`height` — viewport device pixels (default
+//!   1280x720); `scale-factor` — device px per stage unit
+//!   (default 1.0); `scale-mode` — `showall` (default),
+//!   `noscale`, `noborder`, `exactfit`. The v0.4.38 menu
+//!   sizing probe: phone aspect is 2340x1080; NoScale at
+//!   factor 2.0 gives a 1170x540 logical stage.
 //!
 //! * `swf` — default `interface-extract/study/hudmenu.gfx`
 //! * `fontlib` — default
@@ -147,7 +155,40 @@ fn run() -> Result<(), String> {
         .max(SETTLE_FRAMES + DRIVE_FRAMES + 1);
     let mode: &str = args.get(4).map(|s| s.as_str()).unwrap_or("demo");
 
-    let config = HarnessConfig::new(PathBuf::from(&swf), PathBuf::from(&fontlib));
+    let mut config = HarnessConfig::new(PathBuf::from(&swf), PathBuf::from(&fontlib));
+    if let Some(w) = args.get(5).and_then(|s| s.parse().ok()) {
+        config.width = w;
+    }
+    if let Some(h) = args.get(6).and_then(|s| s.parse().ok()) {
+        config.height = h;
+    }
+    if let Some(sf) = args.get(7).and_then(|s| s.parse().ok()) {
+        config.scale_factor = sf;
+    }
+    if let Some(sm) = args.get(8) {
+        config.scale_mode = match sm.as_str() {
+            "noscale" => ruffle_harness::StageScaleMode::NoScale,
+            "noborder" => ruffle_harness::StageScaleMode::NoBorder,
+            "exactfit" => ruffle_harness::StageScaleMode::ExactFit,
+            _ => ruffle_harness::StageScaleMode::ShowAll,
+        };
+    }
+    if let Some(al) = args.get(9) {
+        config.align = match al.as_str() {
+            "topleft" => ruffle_harness::StageAlign::LEFT | ruffle_harness::StageAlign::TOP,
+            _ => ruffle_harness::StageAlign::empty(),
+        };
+    }
+    println!(
+        "viewport: {}x{} scale_factor={} scale_mode={:?} align={:?} (logical {:.0}x{:.0})",
+        config.width,
+        config.height,
+        config.scale_factor,
+        config.scale_mode,
+        config.align,
+        config.width as f64 / config.scale_factor,
+        config.height as f64 / config.scale_factor,
+    );
     println!("ruffle-harness M1: swf={swf} fontlib={fontlib} out={out_dir}");
 
     let started = Instant::now();
@@ -235,6 +276,24 @@ fn run() -> Result<(), String> {
                 "  get bogus path: {:?}",
                 harness.get_clip_variable("Menu_mc.NoSuchClip", "selectedIndex")
             );
+            // B8 rect + bottom-bar structure at this viewport
+            // (v0.4.38 sizing/keycap probe).
+            for path in [
+                "Menu_mc.MouseRotationRect",
+                "Menu_mc.BottomBar_mc",
+                "Menu_mc.BottomBar_mc.Button0",
+                "Menu_mc.BottomBar_mc.Button1",
+                "Menu_mc.InventoryLists_mc.CategoriesListHolder",
+                "Menu_mc.InventoryLists_mc.ItemsListHolder",
+            ] {
+                println!("  {}", harness.clip_children(path));
+                for var in ["_x", "_y", "_width", "_height", "_visible", "_alpha"] {
+                    println!(
+                        "  get {path}.{var}: {:?}",
+                        harness.get_clip_variable(path, var)
+                    );
+                }
+            }
         }
         "dialogue" => {
             println!("mode: dialogue (canned Delphine greeting + topics)");
@@ -255,6 +314,37 @@ fn run() -> Result<(), String> {
         }
         _ => {
             harness.drive_hud_demo();
+        }
+    }
+    // v0.4.38 sizing/keycap probe: CLIP_SET="path.var=value;..."
+    // applies host clip-variable sets after the drive (Menu_mc
+    // magnification, keycap-art _visible, ListBackground _alpha)
+    // so one binary can trial each lever and screenshot the result.
+    if let Ok(spec) = std::env::var("CLIP_SET") {
+        for entry in spec.split(';').filter(|s| !s.is_empty()) {
+            if let Some((lhs, raw)) = entry.split_once('=') {
+                if let Some((path, var)) = lhs.rsplit_once('.') {
+                    let value = if let Ok(n) = raw.parse::<f64>() {
+                        ruffle_harness::Value::Number(n)
+                    } else if raw == "true" || raw == "false" {
+                        ruffle_harness::Value::Bool(raw == "true")
+                    } else {
+                        ruffle_harness::Value::String(raw.to_string())
+                    };
+                    let ok = harness.set_clip_variable(path, var, value);
+                    println!("  CLIP_SET {path}.{var}={raw} -> {ok}");
+                }
+            }
+        }
+    }
+    if let Ok(spec) = std::env::var("CLIP_GET") {
+        for entry in spec.split(';').filter(|s| !s.is_empty()) {
+            if let Some((path, var)) = entry.rsplit_once('.') {
+                println!(
+                    "  CLIP_GET {path}.{var} = {:?}",
+                    harness.get_clip_variable(path, var)
+                );
+            }
         }
     }
     // State right after the drive (before any frame steps): did the
