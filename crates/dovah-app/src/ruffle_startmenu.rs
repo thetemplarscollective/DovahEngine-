@@ -142,8 +142,7 @@ use image::RgbaImage;
 use ruffle_harness::{synthesize_fontlib, Harness, MenuKey, SharedWgpu, Value, SETTLE_FRAMES};
 
 use crate::assets::AssetProvider;
-use crate::ruffle::{movie_steps_due, HUD_MAX_HEIGHT, HUD_MAX_WIDTH};
-use crate::ruffle_dialogue::stage_coords_for_tap;
+use crate::ruffle::{movie_steps_due, MenuViewport};
 use crate::save::{list_saves, LoadRequested, SaveDir};
 use crate::{AppState, SharedPlugin};
 
@@ -208,8 +207,6 @@ pub struct StartMenuSoundSupportSlot(
 /// the render world holds them by refcount.
 #[derive(Debug, Clone)]
 pub struct StartMenuAssets {
-    pub width: u32,
-    pub height: u32,
     pub startmenu_swf: Arc<Vec<u8>>,
     pub fontlib: Arc<Vec<u8>>,
     pub base_path: PathBuf,
@@ -237,6 +234,12 @@ pub struct StartMenuState {
     pub open: bool,
     pub saves_exist: bool,
     pub delta_secs: f32,
+    /// Native-resolution viewport (v0.4.38), snapshotted from
+    /// the primary window by the drive system — asset prep
+    /// runs on a background thread with no window. `None`
+    /// until the window reports a physical size; the player
+    /// build waits for it.
+    pub viewport: Option<MenuViewport>,
 }
 
 impl Default for StartMenuState {
@@ -245,6 +248,7 @@ impl Default for StartMenuState {
             open: false,
             saves_exist: false,
             delta_secs: 0.0,
+            viewport: None,
         }
     }
 }
@@ -536,11 +540,9 @@ impl Plugin for RuffleStartMenuPlugin {
                 let result = prepare_startmenu_assets(&data_dir);
                 match &result {
                     Ok(assets) => crate::startup_log::log(&format!(
-                        "ruffle start menu: assets prepared (swf {} bytes, fontlib {} bytes, {}x{})",
+                        "ruffle start menu: assets prepared (swf {} bytes, fontlib {} bytes)",
                         assets.startmenu_swf.len(),
-                        assets.fontlib.len(),
-                        assets.width,
-                        assets.height
+                        assets.fontlib.len()
                     )),
                     Err(e) => crate::startup_log::log(&format!(
                         "ruffle start menu: FAILED — asset preparation: {e} (falling through to the load)"
@@ -673,8 +675,6 @@ fn prepare_startmenu_assets(data_dir: &std::path::Path) -> Result<StartMenuAsset
         .ok_or_else(|| format!("{FONTS_SWF_PATH} not found in the game data"))?;
     let fontlib = synthesize_fontlib(&fonts_swf).map_err(|e| format!("fontlib synthesis: {e}"))?;
     Ok(StartMenuAssets {
-        width: HUD_MAX_WIDTH,
-        height: HUD_MAX_HEIGHT,
         startmenu_swf: Arc::new(startmenu_swf),
         fontlib: Arc::new(fontlib),
         base_path: data_dir.to_path_buf(),
@@ -706,12 +706,21 @@ fn refresh_startmenu_saves(
 fn drive_startmenu_state(
     time: Res<Time>,
     slot: Res<StartMenuAssetsSlot>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     mut state: ResMut<StartMenuState>,
     mut next_state: ResMut<NextState<AppState>>,
     mut fell_through: Local<bool>,
 ) {
     state.open = true;
     state.delta_secs = time.delta_secs();
+    if state.viewport.is_none() {
+        if let Ok(window) = windows.single() {
+            let (w, h) = (window.physical_width(), window.physical_height());
+            if w > 0 && h > 0 {
+                state.viewport = Some(MenuViewport::for_window((w, h)));
+            }
+        }
+    }
     if !*fell_through {
         let failed = matches!(
             slot.0.lock().expect("start menu assets slot lock").as_ref(),
@@ -745,27 +754,28 @@ fn route_startmenu_input(
     if !state.open || !active.0 {
         return;
     }
-    let (width, height) = {
+    {
         let guard = slot.0.lock().expect("start menu assets slot lock");
-        match guard.as_ref() {
-            Some(Ok(assets)) => (assets.width, assets.height),
-            _ => return,
+        if !matches!(guard.as_ref(), Some(Ok(_))) {
+            return;
         }
+    }
+    let Some(viewport) = state.viewport else {
+        return;
     };
     let Ok(window) = windows.single() else {
         return;
     };
-    let window_size = (window.width(), window.height());
-    let texture_size = (width, height);
+    let sf = window.scale_factor();
     let mut events = input.0.lock().expect("start menu input mailbox lock");
     for touch in touches.iter_just_pressed() {
         let pos = touch.position();
-        let (x, y) = stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+        let (x, y) = viewport.stage_coords((pos.x, pos.y), sf);
         events.push(StartMenuInputEvent::Tap { x, y });
     }
     if mouse.just_pressed(MouseButton::Left) {
         if let Some(pos) = window.cursor_position() {
-            let (x, y) = stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+            let (x, y) = viewport.stage_coords((pos.x, pos.y), sf);
             events.push(StartMenuInputEvent::Tap { x, y });
         }
     }
@@ -1264,6 +1274,30 @@ struct RuffleStartMenuPlayer {
     build_started: Option<Instant>,
 }
 
+/// Touch magnification for the start menu's interactive
+/// clips (v0.4.38, §241): 140% with offsets that keep each
+/// clip's authored right/bottom anchor fixed, so the lists
+/// grow left/up from their vanilla position. Whole-`Menu_mc`
+/// magnification was rejected — it pushes the Bethesda logo
+/// off the left edge. MainList's offset is measured from the
+/// movie (entry right edge 201.3, list bottom ~97 in list
+/// space; harness probe at phone aspect); the save-list and
+/// confirm offsets derive from their clip widths (354/239)
+/// the same way. Host input needs no compensation: Ruffle
+/// hit-tests through clip transforms.
+fn apply_menu_magnification(harness: &mut Harness) {
+    for (path, dx, dy) in [
+        ("MenuHolder.Menu_mc.MainList", -80.0, -39.0),
+        ("MenuHolder.Menu_mc.SaveLoadListHolder", -142.0, -240.0),
+        ("MenuHolder.Menu_mc.ConfirmPanel_mc", -96.0, -240.0),
+    ] {
+        harness.set_clip_variable(path, "_xscale", Value::Number(140.0));
+        harness.set_clip_variable(path, "_yscale", Value::Number(140.0));
+        harness.set_clip_variable(path, "_x", Value::Number(dx));
+        harness.set_clip_variable(path, "_y", Value::Number(dy));
+    }
+}
+
 fn ruffle_startmenu_render_system(
     mut player: NonSendMut<RuffleStartMenuPlayer>,
     slot: Option<Res<StartMenuAssetsSlot>>,
@@ -1307,6 +1341,9 @@ fn ruffle_startmenu_render_system(
         build_started,
     } = &mut *player;
     if harness.is_none() {
+        let Some(viewport) = state.viewport else {
+            return; // window size not reported yet (v0.4.38)
+        };
         let (Some(device), Some(queue), Some(adapter), Some(instance)) = (
             render_device.as_deref(),
             render_queue.as_deref(),
@@ -1328,8 +1365,8 @@ fn ruffle_startmenu_render_system(
             &assets.fontlib,
             "startmenu.swf",
             assets.base_path.clone(),
-            assets.width,
-            assets.height,
+            viewport.width,
+            viewport.height,
             30.0,
         ) {
             Ok(mut built) => {
@@ -1339,7 +1376,7 @@ fn ruffle_startmenu_render_system(
                 *harness = Some(built);
                 crate::startup_log::log(&format!(
                     "ruffle start menu: player built on the shared device ({}x{})",
-                    assets.width, assets.height
+                    viewport.width, viewport.height
                 ));
             }
             Err(e) => {
@@ -1375,6 +1412,7 @@ fn ruffle_startmenu_render_system(
                 "SetPlatform",
                 vec![Value::Number(0.0), Value::Bool(false)],
             );
+            apply_menu_magnification(harness);
             harness.call(
                 "sendMenuProperties",
                 vec![

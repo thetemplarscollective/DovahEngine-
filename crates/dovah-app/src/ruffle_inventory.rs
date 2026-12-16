@@ -118,7 +118,7 @@ use crate::assets::AssetProvider;
 use crate::inventory::{
     Inventory, InventoryOpen, InventoryTab, ItemCatalog, ItemKind, CARRY_CAPACITY,
 };
-use crate::ruffle::{movie_steps_due, HUD_MAX_HEIGHT, HUD_MAX_WIDTH};
+use crate::ruffle::{movie_steps_due, MenuViewport};
 use crate::screenshot::ScreenshotTarget;
 use crate::AppState;
 
@@ -155,10 +155,8 @@ const MENU_PATH: &str = "Menu_mc";
 /// places it over the item card's holder, so its rectangle IS
 /// the engine-side 3D view's rectangle in vanilla (B8).
 const ROTATION_RECT_PATH: &str = "Menu_mc.MouseRotationRect";
-/// The SWF stage size the B8 rect is measured in (the menu's
-/// design size; the harness caps the render size to it).
-const STAGE_WIDTH: f32 = 1280.0;
-const STAGE_HEIGHT: f32 = 720.0;
+/// (The SWF stage is 1280×720; see `MenuViewport` for how it
+/// maps to the window at native resolution.)
 
 /// The prepared Ruffle inventory inputs: the B2-rewritten menu
 /// bytes, the synthesized fontlib, the staging directory (the
@@ -167,8 +165,8 @@ const STAGE_HEIGHT: f32 = 720.0;
 /// once per app run, on the first InGame entry.
 #[derive(Debug, Clone, Resource)]
 pub struct RuffleInventoryAssets {
-    pub width: u32,
-    pub height: u32,
+    /// Native-resolution viewport + magnification (v0.4.38).
+    pub viewport: MenuViewport,
     pub menu_swf: Arc<Vec<u8>>,
     pub fontlib: Arc<Vec<u8>>,
     pub staging_dir: PathBuf,
@@ -300,28 +298,16 @@ pub fn item3d_zoom_after(current: f32, delta: f32) -> f32 {
     (current * factor).clamp(0.45, 2.5)
 }
 
-/// A stage-space rect → a Bevy viewport in physical window
-/// pixels: the Ruffle frame is a fullscreen node stretched to
-/// the window, so the stage (1280×720) maps linearly onto it.
-/// The rect is clamped to the stage; `None` when it is empty.
-/// Pure — unit-tested.
+/// An authored stage-space rect → a Bevy viewport in physical
+/// window pixels, through the menu viewport's magnification +
+/// ShowAll letterbox (v0.4.38; previously a linear stretch of
+/// the 1280×720 texture, which distorted the preview on wide
+/// phones). `None` when empty/offscreen. Pure — unit-tested.
 pub fn stage_rect_to_viewport(
     rect: (f32, f32, f32, f32),
-    window: (u32, u32),
+    viewport: &MenuViewport,
 ) -> Option<(UVec2, UVec2)> {
-    let (x, y, w, h) = rect;
-    if w <= 0.0 || h <= 0.0 || window.0 == 0 || window.1 == 0 {
-        return None;
-    }
-    let sx = window.0 as f32 / STAGE_WIDTH;
-    let sy = window.1 as f32 / STAGE_HEIGHT;
-    let px = (x.max(0.0) * sx).round() as u32;
-    let py = (y.max(0.0) * sy).round() as u32;
-    let pw = ((w * sx).round() as u32).min(window.0.saturating_sub(px));
-    let ph = ((h * sy).round() as u32).min(window.1.saturating_sub(py));
-    if pw == 0 || ph == 0 {
-        return None;
-    }
+    let ((px, py), (pw, ph)) = viewport.stage_rect_to_device(rect)?;
     Some((UVec2::new(px, py), UVec2::new(pw, ph)))
 }
 
@@ -724,17 +710,18 @@ fn prepare_ruffle_inventory_assets(
     let window_size = window
         .single()
         .ok()
-        .map(|w| (w.width() as u32, w.height() as u32));
+        .map(|w| (w.physical_width(), w.physical_height()));
     let (width, height) = inventory_size_for(target_size, window_size);
+    let viewport = MenuViewport::for_window((width, height));
     crate::startup_log::log(&format!(
-        "ruffle inventory: prepared inventorymenu.swf ({} bytes) + fontlib ({} bytes) at {width}x{height}; components staged at {}",
+        "ruffle inventory: prepared inventorymenu.swf ({} bytes) + fontlib ({} bytes) at {width}x{height} (mag {:.3}); components staged at {}",
         menu_swf.len(),
         fontlib.len(),
+        viewport.mag,
         staging_dir.display()
     ));
     commands.insert_resource(RuffleInventoryAssets {
-        width,
-        height,
+        viewport,
         menu_swf: Arc::new(menu_swf),
         fontlib: Arc::new(fontlib),
         staging_dir,
@@ -742,14 +729,14 @@ fn prepare_ruffle_inventory_assets(
     });
 }
 
-/// The render size: screenshot target, then window, then the
-/// 1280×720 default — each dimension capped at the SWF design
-/// size (the dialogue's rule).
+/// The render size: screenshot target, then the window's
+/// physical size, then the 1280×720 default. Native
+/// resolution since v0.4.38 (§241: the old design-size cap
+/// upscaled blurry on the phone); the sane-max clamp only
+/// guards against a bogus window report.
 fn inventory_size_for(target_size: Option<(u32, u32)>, window_size: Option<(u32, u32)>) -> (u32, u32) {
-    let (w, h) = target_size
-        .or(window_size)
-        .unwrap_or((HUD_MAX_WIDTH, HUD_MAX_HEIGHT));
-    (w.clamp(1, HUD_MAX_WIDTH), h.clamp(1, HUD_MAX_HEIGHT))
+    let (w, h) = target_size.or(window_size).unwrap_or((1280, 720));
+    (w.clamp(1, 4096), h.clamp(1, 4096))
 }
 
 /// Snapshot the open flag + a fresh feed into
@@ -824,6 +811,7 @@ fn sync_item3d_camera(
     state: Res<RuffleInventoryState>,
     active: Res<RuffleInventoryActive>,
     preview: Res<Item3dPreview>,
+    assets: Option<Res<RuffleInventoryAssets>>,
     bounds: Res<crate::item_model::ItemModelBounds>,
     // The Without filters make the two Transform queries
     // provably disjoint for Bevy's conflict check (B0001):
@@ -836,7 +824,6 @@ fn sync_item3d_camera(
             Without<Item3dCamera>,
         ),
     >,
-    windows: Query<&Window, With<PrimaryWindow>>,
     mut cameras: Query<
         (&mut Camera, &mut Transform),
         (
@@ -855,11 +842,8 @@ fn sync_item3d_camera(
         let rig = rig_cameras.single().ok()?;
         let bounds = bounds.0?;
         let rect = preview.rect?;
-        let window = windows.single().ok()?;
-        let viewport = stage_rect_to_viewport(
-            rect,
-            (window.physical_width(), window.physical_height()),
-        )?;
+        let assets = assets.as_deref()?;
+        let viewport = stage_rect_to_viewport(rect, &assets.viewport)?;
         Some((viewport, *rig, bounds.center))
     })();
     match framed {
@@ -966,7 +950,7 @@ fn selected_form_id(harness: &mut Harness) -> Option<u32> {
 /// menu object's own offset is added (menus sit at the stage
 /// origin, but the read is cheap and exact). `None` when any
 /// component fails to read or the rect is empty.
-fn rotation_rect(harness: &mut Harness) -> Option<(f32, f32, f32, f32)> {
+fn rotation_rect(harness: &mut Harness, viewport: &MenuViewport) -> Option<(f32, f32, f32, f32)> {
     let mut num = |path: &str, name: &str| match harness.get_clip_variable(path, name) {
         Some(Value::Number(n)) => Some(n as f32),
         _ => None,
@@ -980,9 +964,59 @@ fn rotation_rect(harness: &mut Harness) -> Option<(f32, f32, f32, f32)> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
+    // Authored stage coordinates: the clip's local rect plus
+    // any authored Menu_mc offset, with the host's own
+    // magnification offset removed (the device mapping
+    // re-applies magnification + letterbox).
+    let (dx, dy) = viewport.mag_offset();
     let menu_x = num(MENU_PATH, "_x").unwrap_or(0.0);
     let menu_y = num(MENU_PATH, "_y").unwrap_or(0.0);
-    Some((x + menu_x, y + menu_y, w, h))
+    Some((
+        x + (menu_x - dx) / viewport.mag,
+        y + (menu_y - dy) / viewport.mag,
+        w,
+        h,
+    ))
+}
+
+/// Mobile usability pass on the original movie (v0.4.38,
+/// §241), applied host-side after SetPlatform(0, false) —
+/// platform 0 is the only mode with mouse-driven nav, which
+/// touch rides on, so the PC keycap art is hidden instead of
+/// switching platform. Magnification scales `Menu_mc` about
+/// the stage bottom (see `MenuViewport`); the list-background
+/// alpha softens the authored translucent grey panel, which
+/// reads as a hard grey block over the bright inn. All three
+/// levers were probe-verified in the harness binary at phone
+/// aspect before landing here.
+fn apply_menu_usability(harness: &mut Harness, viewport: &MenuViewport) {
+    if viewport.mag > 1.0 {
+        let (dx, dy) = viewport.mag_offset();
+        let pct = (viewport.mag * 100.0) as f64;
+        harness.set_clip_variable(MENU_PATH, "_xscale", Value::Number(pct));
+        harness.set_clip_variable(MENU_PATH, "_yscale", Value::Number(pct));
+        harness.set_clip_variable(MENU_PATH, "_x", Value::Number(dx as f64));
+        harness.set_clip_variable(MENU_PATH, "_y", Value::Number(dy as f64));
+    }
+    for holder in [
+        "Menu_mc.InventoryLists_mc.CategoriesListHolder.ListBackground",
+        "Menu_mc.InventoryLists_mc.ItemsListHolder.ListBackground",
+    ] {
+        harness.set_clip_variable(holder, "_alpha", Value::Number(35.0));
+    }
+    hide_keycap_art(harness);
+}
+
+/// Hide the bottom bar's PC keycap art (labels stay — they
+/// are the touch targets' text).
+fn hide_keycap_art(harness: &mut Harness) {
+    for i in 0..4 {
+        harness.set_clip_variable(
+            &format!("Menu_mc.BottomBar_mc.Button{i}.ButtonArt"),
+            "_visible",
+            Value::Bool(false),
+        );
+    }
 }
 
 /// The numeric amount argument of an ItemSelect / ItemDrop call
@@ -1065,8 +1099,8 @@ fn ruffle_inventory_render_system(
             &assets.fontlib,
             "inventorymenu.swf",
             assets.staging_dir.clone(),
-            assets.width,
-            assets.height,
+            assets.viewport.width,
+            assets.viewport.height,
             30.0,
         ) {
             Ok(mut built) => {
@@ -1083,7 +1117,7 @@ fn ruffle_inventory_render_system(
                 *harness = Some(built);
                 crate::startup_log::log(&format!(
                     "ruffle inventory: player built on the shared device ({}x{})",
-                    assets.width, assets.height
+                    assets.viewport.width, assets.viewport.height
                 ));
             }
             Err(e) => {
@@ -1110,6 +1144,7 @@ fn ruffle_inventory_render_system(
                 "SetPlatform",
                 vec![Value::Number(0.0), Value::Bool(false)],
             );
+            apply_menu_usability(harness, &assets.viewport);
             if let Some(feed) = &state.feed {
                 apply_feed(harness, feed, true);
                 *applied_feed_version = feed.version;
@@ -1152,6 +1187,11 @@ fn ruffle_inventory_render_system(
             InventoryInputEvent::Key(key) => harness.press_key(key),
         }
     }
+
+    // The bottom-bar button art can be re-shown by the SWF's
+    // own RefreshArt on highlight changes; re-hide the PC
+    // keycaps every frame (four clip sets, negligible).
+    hide_keycap_art(harness);
 
     let force_first = !*first_frame_logged;
     let (steps, new_accum) = movie_steps_due(*time_accum, state.delta_secs, force_first);
@@ -1283,7 +1323,7 @@ fn ruffle_inventory_render_system(
                     // ran at InitExtensions, but the card holder's
                     // x depends on the lists, so read it when the
                     // view shows; notes fire on change only.
-                    if let Some(rect) = rotation_rect(harness) {
+                    if let Some(rect) = rotation_rect(harness, &assets.viewport) {
                         if *rect_sent != Some(rect) {
                             *rect_sent = Some(rect);
                             out.push(InventoryCall::Item3dRect {
@@ -1355,6 +1395,7 @@ fn route_inventory_input(
     mut yaw: ResMut<crate::item_model::ItemModelYaw>,
     mut open: ResMut<InventoryOpen>,
     mut last_cursor: Local<Option<(f32, f32)>>,
+    mut last_touch_x: Local<Option<f32>>,
 ) {
     if !ruffle_inventory_visible(active.0, state.open) {
         // Open but the OG player has not delivered a frame yet
@@ -1368,6 +1409,7 @@ fn route_inventory_input(
             open.0 = false;
         }
         *last_cursor = None;
+        *last_touch_x = None;
         wheel.clear();
         return;
     }
@@ -1379,12 +1421,10 @@ fn route_inventory_input(
         wheel.clear();
         return;
     };
-    let window_size = (window.width(), window.height());
-    let texture_size = (assets.width, assets.height);
+    let sf = window.scale_factor();
     let mut events = input.0.lock().expect("inventory input mailbox lock");
     if let Some(pos) = window.cursor_position() {
-        let (x, y) =
-            crate::ruffle_dialogue::stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
         if *last_cursor != Some((x, y)) {
             // B8: while a rotation drag is live, cursor motion
             // turns the rig's yaw (the rig's own drag scale).
@@ -1414,15 +1454,32 @@ fn route_inventory_input(
     }
     for touch in touches.iter_just_pressed() {
         let pos = touch.position();
-        let (x, y) =
-            crate::ruffle_dialogue::stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        *last_touch_x = Some(x);
         events.push(InventoryInputEvent::MouseMove { x, y });
         events.push(InventoryInputEvent::MouseDown { x, y });
     }
+    // Touch drag: forward moves so hover selection follows the
+    // finger and a B8 rotation drag actually turns the model
+    // on the phone (previously press/release only).
+    for touch in touches.iter() {
+        if touches.just_pressed(touch.id()) {
+            continue;
+        }
+        let pos = touch.position();
+        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        if preview.rotating {
+            if let Some(lx) = *last_touch_x {
+                yaw.0 += crate::item_model::drag_yaw(x - lx);
+            }
+        }
+        *last_touch_x = Some(x);
+        events.push(InventoryInputEvent::MouseMove { x, y });
+    }
     for touch in touches.iter_just_released() {
         let pos = touch.position();
-        let (x, y) =
-            crate::ruffle_dialogue::stage_coords_for_tap((pos.x, pos.y), window_size, texture_size);
+        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        *last_touch_x = None;
         events.push(InventoryInputEvent::MouseUp { x, y });
     }
     if keyboard.just_pressed(KeyCode::Tab) || keyboard.just_pressed(KeyCode::Escape) {
@@ -1682,8 +1739,7 @@ mod tests {
             })
             .insert_resource(RuffleInventoryActive(true))
             .insert_resource(RuffleInventoryAssets {
-                width: 1280,
-                height: 720,
+                viewport: MenuViewport::for_window((1280, 720)),
                 menu_swf: Arc::new(Vec::new()),
                 fontlib: Arc::new(Vec::new()),
                 staging_dir: PathBuf::new(),
@@ -1903,26 +1959,44 @@ mod tests {
 
     #[test]
     fn stage_rect_maps_onto_the_window() {
-        // The stand-in's derived rect at a stage-sized window:
-        // identity.
-        let (pos, size) = stage_rect_to_viewport((532.0, 8.0, 740.0, 410.0), (1280, 720))
-            .expect("rect must map");
+        // Stage-sized window: identity, no magnification.
+        let vp = MenuViewport::for_window((1280, 720));
+        assert_eq!(vp.mag, 1.0);
+        let (pos, size) =
+            stage_rect_to_viewport((532.0, 8.0, 740.0, 410.0), &vp).expect("rect must map");
         assert_eq!(pos, UVec2::new(532, 8));
         assert_eq!(size, UVec2::new(740, 410));
-        // A 2x window scales both axes.
-        let (pos, size) = stage_rect_to_viewport((532.0, 8.0, 740.0, 410.0), (2560, 1440))
-            .expect("rect must map");
+        // A 2x 16:9 window scales uniformly.
+        let vp = MenuViewport::for_window((2560, 1440));
+        let (pos, size) =
+            stage_rect_to_viewport((532.0, 8.0, 740.0, 410.0), &vp).expect("rect must map");
         assert_eq!(pos, UVec2::new(1064, 16));
         assert_eq!(size, UVec2::new(1480, 820));
-        // A rect running off the stage's right edge clamps to
-        // the window.
-        let (pos, size) = stage_rect_to_viewport((1200.0, 0.0, 200.0, 100.0), (1280, 720))
-            .expect("rect must map");
-        assert_eq!(pos, UVec2::new(1200, 0));
-        assert_eq!(size, UVec2::new(80, 100));
-        // Empty rects and windows do not map.
-        assert_eq!(stage_rect_to_viewport((0.0, 0.0, 0.0, 10.0), (1280, 720)), None);
-        assert_eq!(stage_rect_to_viewport((0.0, 0.0, 10.0, 10.0), (0, 720)), None);
+        // Phone aspect: letterbox + magnification. The rect
+        // lands inside the window, wider than the plain
+        // ShowAll mapping, bottom-anchored.
+        let vp = MenuViewport::for_window((2340, 1080));
+        assert!(vp.mag > 1.2 && vp.mag < 1.25);
+        let (pos, size) =
+            stage_rect_to_viewport((602.0, 0.0, 428.0, 297.0), &vp).expect("rect must map");
+        assert!(pos.x + size.x <= 2340 && pos.y + size.y <= 1080);
+        assert!(size.x > 428 * 3 / 2, "magnified past ShowAll 1.5x");
+        // Empty rects do not map.
+        assert_eq!(stage_rect_to_viewport((0.0, 0.0, 0.0, 10.0), &vp), None);
+    }
+
+    #[test]
+    fn stage_coords_invert_the_letterbox() {
+        // Phone: stage centre maps from window centre; the
+        // letterbox margin clamps to the stage edge.
+        let vp = MenuViewport::for_window((2340, 1080));
+        let (x, y) = vp.stage_coords((1170.0, 540.0), 1.0);
+        assert!((x - 640.0).abs() < 0.01 && (y - 360.0).abs() < 0.01);
+        let (x, _) = vp.stage_coords((10.0, 540.0), 1.0);
+        assert_eq!(x, 0.0);
+        // Logical coords with a scale factor land identically.
+        let (x, y) = vp.stage_coords((390.0, 180.0), 3.0);
+        assert!((x - 640.0).abs() < 0.01 && (y - 360.0).abs() < 0.01);
     }
 
     #[test]

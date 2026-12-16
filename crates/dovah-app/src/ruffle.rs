@@ -107,6 +107,117 @@ use crate::{AppState, SharedPlugin};
 pub const HUD_MAX_WIDTH: u32 = 1280;
 pub const HUD_MAX_HEIGHT: u32 = 720;
 
+/// The authored stage size of every Skyrim menu SWF (v0.4.38
+/// menu sizing): Ruffle's ShowAll mode fits this stage into the
+/// viewport uniformly, centred, letterboxed — the layout inside
+/// is anchored (GlobalFunc.Lock), never scaled by the stage.
+pub const MENU_STAGE_WIDTH: f32 = 1280.0;
+pub const MENU_STAGE_HEIGHT: f32 = 720.0;
+
+/// How a menu movie maps onto the window (v0.4.38, §241):
+/// rendered at the window's native physical resolution (the
+/// old 1280×720 cap upscaled blurry on the phone), ShowAll
+/// letterbox, plus an in-movie magnification of the menu clip
+/// so text/touch targets grow on wide phone screens. The
+/// magnification is aspect-derived: a window wider than 16:9
+/// has letterbox margin to spend, and magnifying by exactly
+/// the aspect excess makes the menu fill the width while the
+/// bottom-anchored offset keeps the bottom bar on screen
+/// (only empty authored background crops at the top). At or
+/// below 16:9 the magnification is 1.0 — desktop unchanged.
+/// NoScale was trialled and rejected: the authored interiors
+/// assume a 720-high stage (bottom bar sits at y=645 and
+/// falls off a 540-high stage).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuViewport {
+    /// Render-target size in physical pixels (= window size).
+    pub width: u32,
+    pub height: u32,
+    /// Device px per stage unit under ShowAll.
+    pub scale: f32,
+    /// Letterbox offset of the stage origin, physical px.
+    pub offset: (f32, f32),
+    /// In-movie clip magnification (1.0 = none).
+    pub mag: f32,
+}
+
+impl MenuViewport {
+    /// The viewport for a window of `physical` pixels. Pure.
+    pub fn for_window(physical: (u32, u32)) -> Self {
+        let (w, h) = (physical.0.max(1), physical.1.max(1));
+        let scale = (w as f32 / MENU_STAGE_WIDTH).min(h as f32 / MENU_STAGE_HEIGHT);
+        let offset = (
+            (w as f32 - MENU_STAGE_WIDTH * scale) / 2.0,
+            (h as f32 - MENU_STAGE_HEIGHT * scale) / 2.0,
+        );
+        let aspect_excess = (w as f32 / h as f32) / (MENU_STAGE_WIDTH / MENU_STAGE_HEIGHT);
+        let mag = aspect_excess.clamp(1.0, 1.25);
+        Self {
+            width: w,
+            height: h,
+            scale,
+            offset,
+            mag,
+        }
+    }
+
+    /// The clip offset (stage units) that centres the
+    /// magnification horizontally and anchors it to the stage
+    /// bottom, so the bottom bar never leaves the screen.
+    pub fn mag_offset(&self) -> (f32, f32) {
+        (
+            -MENU_STAGE_WIDTH * (self.mag - 1.0) / 2.0,
+            -MENU_STAGE_HEIGHT * (self.mag - 1.0),
+        )
+    }
+
+    /// A tap/cursor at logical window coordinates → SWF stage
+    /// coordinates. The magnification lives inside the movie
+    /// (Ruffle hit-tests through clip transforms), so the host
+    /// mapping is only the ShowAll letterbox inverse. Clamped
+    /// to the stage. Pure.
+    pub fn stage_coords(&self, tap_logical: (f32, f32), window_scale_factor: f32) -> (f32, f32) {
+        let sf = if window_scale_factor > 0.0 {
+            window_scale_factor
+        } else {
+            1.0
+        };
+        let px = tap_logical.0 * sf;
+        let py = tap_logical.1 * sf;
+        (
+            ((px - self.offset.0) / self.scale).clamp(0.0, MENU_STAGE_WIDTH),
+            ((py - self.offset.1) / self.scale).clamp(0.0, MENU_STAGE_HEIGHT),
+        )
+    }
+
+    /// A rect in authored (unmagnified) stage coordinates → a
+    /// Bevy viewport in physical window pixels, applying the
+    /// in-movie magnification and the letterbox. `None` when
+    /// empty or fully offscreen. Pure.
+    pub fn stage_rect_to_device(
+        &self,
+        rect: (f32, f32, f32, f32),
+    ) -> Option<((u32, u32), (u32, u32))> {
+        let (x, y, w, h) = rect;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let (dx, dy) = self.mag_offset();
+        let px = self.offset.0 + (x * self.mag + dx) * self.scale;
+        let py = self.offset.1 + (y * self.mag + dy) * self.scale;
+        let pw = w * self.mag * self.scale;
+        let ph = h * self.mag * self.scale;
+        let x0 = px.round().clamp(0.0, self.width as f32) as u32;
+        let y0 = py.round().clamp(0.0, self.height as f32) as u32;
+        let x1 = (px + pw).round().clamp(0.0, self.width as f32) as u32;
+        let y1 = (py + ph).round().clamp(0.0, self.height as f32) as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(((x0, y0), (x1 - x0, y1 - y0)))
+    }
+}
+
 /// The movie's frame rate (the SWF is 30 fps). The render system
 /// steps the movie on this clock, not Bevy's frame clock, so the
 /// meter fade-in anims play at vanilla speed on a 60 fps display.
