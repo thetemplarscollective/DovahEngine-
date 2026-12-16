@@ -17301,3 +17301,48 @@ Sounds.bsa, build the APK for Dylan's S25 (his run is
 the proof and doubles as the GPU trial). Disk is the
 constraint: 102G used, quota ~104G; the Dec 12
 build-output cleanup choice is back in front of Dylan.
+
+### §240 — v0.4.37 APK BUILT + DELIVERED (2026-12-15): the integrated Riverwood build is in Dylan's hands
+
+Same-day execution of Dylan's directive, in order:
+(1) §234 fixed (§239). (2) Integration on branch
+riverwood-build (worktree dovah-build-wt): prepass-fix
+f3e8f9a + cherry-picked PR #1 wheel (97fcb48) +
+cherry-picked audio-slice2 (fa4484c) — git merge into
+the vendor-symlink worktree fails as documented,
+cherry-picks were clean. (3) Dylan chose "clean the
+old build targets only": dovahengine-build-0419/target
+(52G folder-measured) and church-clockfire-wt/target
+(3.5G) deleted after preserving a local copy of the
+v0.4.35-diag APK (goal files, dovahengine-v0.4.35-
+diag.apk); disk 104G → 91G used (folder sizes overstate
+under compression, as the Dec 12 audit warned).
+(4) Sounds.bsa restored from the Drive archive,
+byte-exact (1,535,523,399 B). (5) Integrated suite:
+**655 passed / 0 failed / 3 ignored** = 647 menu
+baseline + 1 prepass regression + 4 wheel + 3 xwm.
+(6) Version 0.4.37 (0.4.36 stays reserved for the
+§156 acceptance build); xwm gated off Android in
+lib.rs + build.rs until the ARM64 FFmpeg build exists
+(installed static libs are x86_64; decoder has no
+consumer yet, nothing audible lost) — commit 607b840.
+(7) APK build: the NDK's clang-18 binary was missing
+(dangling symlink); restored from the official r27c
+zip. cargo apk build --lib exit 0, signed, verified.
+
+Artifact: dovahengine-v0.4.37.apk, 535,702,177 B,
+sha256 d3c29256be860ebbea3a8f1f43ff474aae7205bcd19c46
+4f1522287ed425845d; aapt: versionName 0.4.37,
+isGame=true, appCategory present (patched cargo-apk
+intact). Delivered to Dylan in chat 2026-12-15.
+
+Contents: original StartMenu + Inventory (B8 preview,
+wheel) + HUD/Dialogue, UI sounds, Riverwood/inn with
+Waves 1–3 tree fixes, movement slice 2, §234 fix,
+NoIndirectDrawing cap. Not in: music/voices playback
+(decoder unwired), combat/forge (halted), magic/
+skills/map menus. Ladder: IMPLEMENTED + desktop-
+verified; phone proof is Dylan's run, which doubles
+as the GPU-cap trial (standard route; stop + log +
+note where on any loss). The v0.4.35-diag experiment
+remains preserved as its own artifact.
