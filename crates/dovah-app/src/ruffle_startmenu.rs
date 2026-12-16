@@ -1274,28 +1274,26 @@ struct RuffleStartMenuPlayer {
     build_started: Option<Instant>,
 }
 
-/// Touch magnification for the start menu's interactive
-/// clips (v0.4.38, §241): 140% with offsets that keep each
-/// clip's authored right/bottom anchor fixed, so the lists
-/// grow left/up from their vanilla position. Whole-`Menu_mc`
+/// Touch magnification for the start menu's main list
+/// (v0.4.38, §241): 140% with the offset that keeps the
+/// list's authored right/bottom anchor fixed, so it grows
+/// left/up from its vanilla position. Whole-`Menu_mc`
 /// magnification was rejected — it pushes the Bethesda logo
-/// off the left edge. MainList's offset is measured from the
-/// movie (entry right edge 201.3, list bottom ~97 in list
-/// space; harness probe at phone aspect); the save-list and
-/// confirm offsets derive from their clip widths (354/239)
-/// the same way. Host input needs no compensation: Ruffle
-/// hit-tests through clip transforms.
+/// off the left edge. The offset is measured from the movie
+/// (entry right edge 201.3, list bottom ~97 in list space;
+/// harness probe at phone aspect + app demo). The save-list
+/// holder and confirm panel are NOT magnified: width-derived
+/// offsets for them pushed the confirm text offscreen in
+/// the app demo, and unproven scale does not ship — they
+/// stay vanilla size until measured the same way. Host
+/// input needs no compensation: Ruffle hit-tests through
+/// clip transforms.
 fn apply_menu_magnification(harness: &mut Harness) {
-    for (path, dx, dy) in [
-        ("MenuHolder.Menu_mc.MainList", -80.0, -39.0),
-        ("MenuHolder.Menu_mc.SaveLoadListHolder", -142.0, -240.0),
-        ("MenuHolder.Menu_mc.ConfirmPanel_mc", -96.0, -240.0),
-    ] {
-        harness.set_clip_variable(path, "_xscale", Value::Number(140.0));
-        harness.set_clip_variable(path, "_yscale", Value::Number(140.0));
-        harness.set_clip_variable(path, "_x", Value::Number(dx));
-        harness.set_clip_variable(path, "_y", Value::Number(dy));
-    }
+    let path = "MenuHolder.Menu_mc.MainList";
+    harness.set_clip_variable(path, "_xscale", Value::Number(140.0));
+    harness.set_clip_variable(path, "_yscale", Value::Number(140.0));
+    harness.set_clip_variable(path, "_x", Value::Number(-80.0));
+    harness.set_clip_variable(path, "_y", Value::Number(-39.0));
 }
 
 fn ruffle_startmenu_render_system(
