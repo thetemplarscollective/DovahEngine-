@@ -1660,9 +1660,7 @@ fn upload_ruffle_inventory_frame(
     let pixels = frame.into_raw();
     match texture {
         Some(texture) => {
-            if let Some(mut image) = images.get_mut(&texture.handle) {
-                image.data = Some(pixels);
-            }
+            crate::ruffle::update_menu_pixels(&mut images, &texture.handle, pixels);
         }
         None => {
             let image = Image::new(

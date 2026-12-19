@@ -2014,9 +2014,48 @@ fn drive_hud_from_state(harness: &mut Harness, state: &HudState, last: &mut Opti
     *last = Some(state.clone());
 }
 
+/// Menu captures are fixed-size RGBA8 and retain their CPU bytes. Compare
+/// before mutable access so an identical frame doesn't dirty the Bevy asset.
+/// Movie stepping, input, callbacks and the caller's visibility logic still run.
+pub(crate) fn update_menu_pixels(
+    images: &mut Assets<Image>,
+    handle: &bevy::asset::Handle<Image>,
+    pixels: Vec<u8>,
+) -> bool {
+    let Some(current) = images.get(handle) else {
+        return false;
+    };
+    if current.data.as_deref() == Some(pixels.as_slice()) {
+        return false;
+    }
+    if let Some(mut image) = images.get_mut(handle) {
+        image.data = Some(pixels);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_pixels_skip_duplicates_but_keep_alpha_changes_and_restore_data() {
+        let mut images = Assets::<Image>::default();
+        let handle = images.add(Image::default());
+        let pixels = vec![1, 2, 3, 255];
+        images.get_mut(&handle).unwrap().data = Some(pixels.clone());
+        let original = images.get(&handle).unwrap().data.as_ref().unwrap().as_ptr();
+        assert!(!update_menu_pixels(&mut images, &handle, pixels.clone()));
+        assert_eq!(images.get(&handle).unwrap().data.as_ref().unwrap().as_ptr(), original);
+        let faded = vec![1, 2, 3, 254];
+        assert!(update_menu_pixels(&mut images, &handle, faded.clone()));
+        assert_eq!(images.get(&handle).unwrap().data.as_ref(), Some(&faded));
+        images.get_mut(&handle).unwrap().data = None;
+        assert!(update_menu_pixels(&mut images, &handle, pixels.clone()));
+        images.remove(&handle);
+        assert!(!update_menu_pixels(&mut images, &handle, pixels));
+    }
     use crate::cell::SpawnPoint;
     use crate::dialogue::TalkableNpc;
     use crate::doors::{DoorAnim, DoorRuntime};

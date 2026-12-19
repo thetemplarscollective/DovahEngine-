@@ -1476,8 +1476,12 @@ impl AssetUploadMirror {
                 };
                 self.observe_image(id, has_data, bytes);
             }
-            self.images
-                .retain(|id, _| images.get(*id).is_some());
+            // Every live ID is now in the mirror. Equal sizes AFTER
+            // insertion prove there are no stale IDs, even when removals
+            // and additions balance. Avoid a second store scan in Last.
+            if self.images.len() != images.len() {
+                self.images.retain(|id, _| images.get(*id).is_some());
+            }
         }
         if let Some(meshes) = meshes {
             for (id, mesh) in meshes.iter() {
@@ -1490,7 +1494,9 @@ impl AssetUploadMirror {
                     }
                 }
             }
-            self.meshes.retain(|id, _| meshes.get(*id).is_some());
+            if self.meshes.len() != meshes.len() {
+                self.meshes.retain(|id, _| meshes.get(*id).is_some());
+            }
         }
     }
 
@@ -2488,6 +2494,25 @@ mod tests {
         assert_eq!(snap.mesh_cpu_bytes, 0);
         assert_eq!(snap.mesh_gpu_vtx_bytes, 0);
         assert_eq!(snap.mesh_extracted_cum_bytes, 102);
+    }
+
+    #[test]
+    fn mirror_prunes_replaced_ids_even_when_store_sizes_match() {
+        let mut mirror = AssetUploadMirror::default();
+        let mut images = Assets::<Image>::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let old_image = images.add(Image::default());
+        let old_mesh = meshes.add(triangle_mesh());
+        mirror.update(Some(&images), Some(&meshes));
+        images.remove(&old_image);
+        meshes.remove(&old_mesh);
+        let new_image = images.add(Image::default());
+        let new_mesh = meshes.add(triangle_mesh());
+        mirror.update(Some(&images), Some(&meshes));
+        assert_eq!(mirror.images.len(), 1);
+        assert_eq!(mirror.meshes.len(), 1);
+        assert!(mirror.images.contains_key(&new_image.id()));
+        assert!(mirror.meshes.contains_key(&new_mesh.id()));
     }
 
     #[test]
