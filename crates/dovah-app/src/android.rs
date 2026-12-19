@@ -243,7 +243,11 @@ pub fn reapply_immersive_on_focus(mut events: MessageReader<WindowFocused>) {
 }
 
 /// The APK's package name (also the `Android/data/` folder name).
-pub const PACKAGE_NAME: &str = "com.dovahengine.inntest";
+pub const PACKAGE_NAME: &str = if option_env!("DOVAH_MENU_TEST").is_some() {
+    "com.dovahengine.menu040"
+} else {
+    "com.dovahengine.inntest"
+};
 
 /// Where [`find_esm`] looks, in order.
 pub fn candidate_esm_paths() -> Vec<PathBuf> {
