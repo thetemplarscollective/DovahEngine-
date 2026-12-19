@@ -214,40 +214,20 @@ Scaleform-style host-driven movies. It should be proposed to ruffle-rs/ruffle
 Until then, the harness depends on this tree by path (see
 `crates/ruffle-harness/Cargo.toml`).
 
-## Reproducing
+## Reproducing on the Riverwood performance branch
 
-```sh
-rsync -a --exclude=.git \
-  ~/.cargo/git/checkouts/ruffle-b1b568dcb5621339/89a7049/ vendor/ruffle/
-cd vendor/ruffle && patch -p0 < 0001-call-root-function.patch
-cd vendor/ruffle && patch -p1 < 0002-clip-state.patch
-cd vendor/ruffle && patch -p1 < 0003-stage-visible-rect.patch
-cd vendor/ruffle && patch -p1 < 0004-goto-float-frame.patch
-cd vendor/ruffle && patch -p1 < 0005-nested-imports.patch
-cd vendor/ruffle && patch -p1 < 0006-set-clip-variable.patch
-cd vendor/ruffle && patch -p1 < 0007-safe-area-insets.patch
-cd vendor/ruffle && patch -p1 < 0008-selection-controller-focus.patch
-```
+From the engine root on Linux, run `bash scripts/restore-render-deps.sh`
+before Cargo. This checkout tracks eight patches and omits the upstream
+workspace. The script fetches the pinned commit with Git, applies all
+eight patches in order with zero fuzz, and checks the nine patched files
+and the fallback font. It also restores the three missing Bevy PBR KTX2
+textures from the revision recorded in the crate's .cargo_vcs_info.json.
 
-(The patch paths are relative to the repo root; `patch -p0` from
-`vendor/ruffle/` applies cleanly against a pristine 0.7.1 tree. 0002–
-0008 are git-style `a/`/`b/` paths, so they take `-p1`, applied in
-order after 0001. The chain was verified 2026-11-16: applying
-0001–0006 to a pristine checkout reproduces the vendored
-`loader.rs`, `library.rs`, `display_object/movie_clip.rs`, and
-`player.rs` byte-for-byte; 0007 was verified separately against
-the pre-0007 vendored files (all three touched files reproduce
-byte-for-byte); 0008 was verified 2026-11-18 the same way (both
-touched files reproduce byte-for-byte).)
+The script needs Bash, Git, GNU patch, curl and sha256sum. A rerun checks
+existing files. If a checksum differs, inspect the local changes or use a
+fresh worktree. The script leaves existing source and textures in place.
 
-## GitHub mirror note
-
-The GitHub copy of this tree carries every UTF-8 source file, but not the
-7,541 binary files (133 MB), because the push route is text-only. Only one
-of those binaries matters for building: `core/assets/notosans.subset.ttf.gz`
-(the fallback device font embedded by `core/src/player.rs`). After cloning,
-run `sh restore-binaries.sh` in this directory to fetch it from upstream
-at the pinned commit with its SHA-256 verified. The rest of the binaries
-are Ruffle's own test data (test movies, images, audio) -- needed only to
-run Ruffle's test suite, not to build Dovahengine. The complete tree
-including all binaries is in the with-vendor source ZIP.
+For an Android compile check with the NDK and Rust ARM64 target configured,
+run `cargo check --locked --target aarch64-linux-android -p dovah-app --lib --tests`.
+This checks types without linking an APK or executing tests. Desktop test
+linking also needs the project's FFmpeg static libraries (DOVAH_FFMPEG_DIR).
