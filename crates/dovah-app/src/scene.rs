@@ -517,7 +517,7 @@ impl FloorGrid {
     }
 }
 
-/// World-space triangles of a mesh under an entity transform.
+/// World-space vertices of a mesh under an entity transform.
 /// Used to build the floor grid (M8.1). Takes raw positions +
 /// indices rather than a Bevy mesh: our meshes use RENDER_WORLD
 /// usage, so their vertex data is extracted to the RenderWorld
@@ -527,27 +527,27 @@ impl FloorGrid {
 /// entry (the spawn_chunk panic, 2026-11-15). Positions are the
 /// Bevy-coords values convert baked in (NIF-local transform
 /// applied); indices are always U32.
-fn world_triangles(
+fn world_positions(
     positions: &[[f32; 3]],
-    indices: &[u32],
     transform: &bevy::transform::components::Transform,
-) -> Vec<(Vec3, Vec3, Vec3)> {
+) -> Vec<Vec3> {
     let matrix = transform.to_matrix();
-    let world: Vec<Vec3> = positions
-        .iter()
-        .map(|p| matrix.transform_point3(Vec3::from(*p)))
-        .collect();
-    let mut tris = Vec::new();
-    for t in indices.as_chunks::<3>().0 {
-        if let (Some(&a), Some(&b), Some(&c)) = (
-            world.get(t[0] as usize),
-            world.get(t[1] as usize),
-            world.get(t[2] as usize),
-        ) {
-            tris.push((a, b, c));
-        }
-    }
-    tris
+    positions.iter().map(|p| matrix.transform_point3(Vec3::from(*p))).collect()
+}
+
+/// Stream valid triangles directly to the grid in source order.
+/// A trailing partial triple or an out-of-range index is ignored.
+fn indexed_triangles<'a>(
+    world: &'a [Vec3],
+    indices: &'a [u32],
+) -> impl Iterator<Item = (Vec3, Vec3, Vec3)> + 'a {
+    indices.as_chunks::<3>().0.iter().filter_map(move |t| {
+        Some((
+            *world.get(t[0] as usize)?,
+            *world.get(t[1] as usize)?,
+            *world.get(t[2] as usize)?,
+        ))
+    })
 }
 
 /// Pull the rasterization geometry out of a freshly built Bevy
@@ -2722,22 +2722,23 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         let t0 = Instant::now();
         let mut tris_total = 0u64;
         let use_collision_floor = rasterize && collision.has_mesh();
+        // A placement can contribute to both grids. Transform once,
+        // and skip vertex work entirely for footprint-only obstacles.
+        let world = if use_collision_floor || (collide && !collision.obstacle_indices.is_empty()) {
+            world_positions(&collision.positions, &transform)
+        } else {
+            Vec::new()
+        };
         if use_collision_floor {
-            let tris = world_triangles(&collision.positions, &collision.floor_indices, &transform);
-            tris_total += tris.len() as u64;
-            for (a, b, c) in tris {
+            for (a, b, c) in indexed_triangles(&world, &collision.floor_indices) {
                 self.progress.floor_grid.add_triangle(a, b, c);
+                tris_total += 1;
             }
         }
         if collide && collision.has_obstacles() {
-            let tris = world_triangles(
-                &collision.positions,
-                &collision.obstacle_indices,
-                &transform,
-            );
-            tris_total += tris.len() as u64;
-            for (a, b, c) in tris {
+            for (a, b, c) in indexed_triangles(&world, &collision.obstacle_indices) {
                 self.progress.obstacle_grid.add_triangle(a, b, c);
+                tris_total += 1;
             }
             for footprint in collision.footprints.iter() {
                 let (min_x, max_x, min_z, max_z, min_y, max_y) =
@@ -3076,10 +3077,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                 // the NIF's collision meshes.
                 if rasterize && !collision_floor {
                     let t0 = Instant::now();
-                    let tris = world_triangles(&entry.positions, &entry.indices, &transform);
-                    let n = tris.len() as u64;
-                    for (a, b, c) in tris {
+                    let world = world_positions(&entry.positions, &transform);
+                    let mut n = 0u64;
+                    for (a, b, c) in indexed_triangles(&world, &entry.indices) {
                         self.progress.floor_grid.add_triangle(a, b, c);
+                        n += 1;
                     }
                     self.progress.rasterize_ms += t0.elapsed().as_secs_f64() * 1000.0;
                     self.progress.rasterize_tris += n;
@@ -3398,10 +3400,11 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
                         // the NIF's collision meshes.
                         if rasterize && !collision_floor {
                             let t0 = Instant::now();
-                            let tris = world_triangles(&positions, &indices, &transform);
-                            let n = tris.len() as u64;
-                            for (a, b, c) in tris {
+                            let world = world_positions(&positions, &transform);
+                            let mut n = 0u64;
+                            for (a, b, c) in indexed_triangles(&world, &indices) {
                                 self.progress.floor_grid.add_triangle(a, b, c);
+                                n += 1;
                             }
                             self.progress.rasterize_ms += t0.elapsed().as_secs_f64() * 1000.0;
                             self.progress.rasterize_tris += n;
@@ -8028,7 +8031,7 @@ mod tests {
         // after the first frame (RENDER_WORLD usage), so the
         // cached path cannot re-read it from Assets. The
         // rasterization geometry is captured once at cache time
-        // via mesh_geometry, and world_triangles works from the
+        // via mesh_geometry, and indexed_triangles works from the
         // captured copy alone — no Assets read at all.
         let mut mesh = Mesh::new(
             bevy::mesh::PrimitiveTopology::TriangleList,
@@ -8045,13 +8048,19 @@ mod tests {
         // A translation moves the triangle with the ref.
         let transform =
             bevy::transform::components::Transform::from_translation(Vec3::new(10.0, 2.0, 0.0));
-        let tris = world_triangles(&positions, &indices, &transform);
+        let world = world_positions(&positions, &transform);
+        let tris: Vec<_> = indexed_triangles(&world, &indices).collect();
         assert_eq!(tris.len(), 1);
         assert_eq!(tris[0].0, Vec3::new(10.0, 2.0, 0.0));
         assert_eq!(tris[0].1, Vec3::new(11.0, 2.0, 0.0));
         assert_eq!(tris[0].2, Vec3::new(10.0, 2.0, 1.0));
         // Empty geometry rasterizes to nothing.
-        assert!(world_triangles(&[], &[], &transform).is_empty());
+        assert_eq!(indexed_triangles(&[], &[]).count(), 0);
+        let mixed = [0, 99, 1, 2, 1, 0, 0, 1, 2, 1, 2];
+        assert_eq!(
+            indexed_triangles(&world, &mixed).collect::<Vec<_>>(),
+            vec![(world[2], world[1], world[0]), tris[0]]
+        );
     }
 
     /// Step 0 M-1: the peak delta needs both readings; the

@@ -66,7 +66,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::math::{Mat3, Quat, Vec3};
 use bevy::prelude::*;
-use bevy::render::mesh::Indices;
+use bevy::render::mesh::{Indices, VertexAttributeValues};
 use bevy::render::render_resource::PrimitiveTopology;
 use dovah_nif::{AlphaBlend, ParticleSystem};
 
@@ -687,11 +687,39 @@ fn rebuild_mesh(
     meshes: &mut Assets<Mesh>,
 ) {
     let alive = sim.alive_count();
-    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(alive * 4);
-    let mut normals: Vec<[f32; 3]> = Vec::with_capacity(alive * 4);
-    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(alive * 4);
-    let mut colors: Vec<[f32; 4]> = Vec::with_capacity(alive * 4);
-    let mut indices: Vec<u32> = Vec::with_capacity(alive * 6);
+    // A dormant emitter must clear its last visible frame once, then
+    // leave the already-empty mesh clean until another particle is born.
+    if alive == 0 && meshes.get(mesh_handle).is_some_and(|m| m.count_vertices() == 0) {
+        return;
+    }
+    let Some(mut mesh) = meshes.get_mut(mesh_handle) else {
+        return;
+    };
+    // Keep the birth mesh layout and recycle its four CPU buffers.
+    // Only particle count changes affect the quad index pattern.
+    macro_rules! reuse {
+        ($attribute:expr, $kind:ident) => {{
+            let mut values = match mesh.attribute_mut($attribute) {
+                Some(VertexAttributeValues::$kind(v)) => std::mem::take(v),
+                _ => Vec::new(),
+            };
+            values.clear();
+            values.reserve(alive * 4);
+            values
+        }};
+    }
+    let mut positions = reuse!(Mesh::ATTRIBUTE_POSITION, Float32x3);
+    let mut normals = reuse!(Mesh::ATTRIBUTE_NORMAL, Float32x3);
+    let mut uvs = reuse!(Mesh::ATTRIBUTE_UV_0, Float32x2);
+    let mut colors = reuse!(Mesh::ATTRIBUTE_COLOR, Float32x4);
+    if !matches!(mesh.indices(), Some(Indices::U32(v)) if v.len() == alive * 6) {
+        let mut indices = Vec::with_capacity(alive * 6);
+        for i in 0..alive {
+            let base = (i * 4) as u32;
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        mesh.insert_indices(Indices::U32(indices));
+    }
     let facing = (cam_pos - origin).normalize_or_zero();
     let normal = [facing.x, facing.y, facing.z];
     for p in &sim.particles {
@@ -706,7 +734,6 @@ fn rebuild_mesh(
         let (s, c) = p.angle.sin_cos();
         let r = right * c - up * s;
         let u = right * s + up * c;
-        let base = positions.len() as u32;
         for (rx, uy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let v = centre + r * (rx * half) + u * (uy * half);
             positions.push([v.x, v.y, v.z]);
@@ -722,20 +749,11 @@ fn rebuild_mesh(
             col[3],
         ];
         colors.extend_from_slice(&[rgba; 4]);
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    let mut mesh = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
-    );
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    mesh.insert_indices(Indices::U32(indices));
-    if let Some(mut m) = meshes.get_mut(mesh_handle) {
-        *m = mesh;
-    }
 }
 
 /// SubTex flipbook cell for a particle (D-P7 layout).
@@ -837,6 +855,36 @@ mod tests {
             emissive: [1.4235, 1.0935, 0.93],
             blend: AlphaBlend::Blend,
         }
+    }
+
+    #[test]
+    fn particle_buffers_survive_repeated_draws_and_clear_on_sleep() {
+        let def = flames_def();
+        let mut sim = ParticleSim::new(&def, 42);
+        sim.particles[0].age = 0.0;
+        sim.particles[0].life = 1.0;
+        let mut meshes = Assets::<Mesh>::default();
+        let handle = meshes.add(empty_particle_mesh());
+        let draw = |sim: &ParticleSim, meshes: &mut Assets<Mesh>| {
+            rebuild_mesh(&def, sim, Vec3::ZERO, Quat::IDENTITY, 1.0, &handle,
+                Vec3::Z, Vec3::X, Vec3::Y, meshes);
+        };
+        let buffer = |meshes: &Assets<Mesh>| {
+            let mesh = meshes.get(&handle).unwrap();
+            let Some(VertexAttributeValues::Float32x3(v)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else { panic!("missing positions") };
+            (v.as_ptr(), v.len(), mesh.indices().unwrap().len())
+        };
+        draw(&sim, &mut meshes);
+        let first = buffer(&meshes);
+        assert_eq!((first.1, first.2), (4, 6));
+        draw(&sim, &mut meshes);
+        assert_eq!(buffer(&meshes), first);
+        sim.particles[0] = Particle::DEAD;
+        draw(&sim, &mut meshes);
+        draw(&sim, &mut meshes);
+        let empty = buffer(&meshes);
+        assert_eq!((empty.1, empty.2), (0, 0));
     }
 
     #[test]

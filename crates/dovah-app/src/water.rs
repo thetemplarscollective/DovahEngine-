@@ -137,6 +137,17 @@ fn write_flow_uvs(
     let Some(mut mesh) = meshes.get_mut(mesh_handle.id()) else {
         return;
     };
+    // Keep the existing vertex buffer on the usual fixed-size path.
+    if let Some(bevy::render::mesh::VertexAttributeValues::Float32x2(uvs)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+    {
+        if uvs.len() == flow.base_uvs.len() {
+            for (dst, [u, v]) in uvs.iter_mut().zip(flow.base_uvs.iter()) {
+                *dst = [u + flow.offset.x, v + flow.offset.y];
+            }
+            return;
+        }
+    }
     let uvs: Vec<[f32; 2]> = flow
         .base_uvs
         .iter()

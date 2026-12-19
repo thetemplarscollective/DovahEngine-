@@ -524,18 +524,18 @@ fn track_touches(
     *input = TouchInputState::default();
     let (stick_centre, stick_radius) = joystick_zone(size);
 
-    // Lowest touch id wins each role, so two fingers in one zone
-    // behave deterministically.
-    let mut ordered: Vec<_> = touches.iter().collect();
-    ordered.sort_by_key(|t| t.id());
-
-    let mut stick_taken = false;
-    let mut look_taken = false;
-    for touch in ordered {
+    // Preserve lowest-ID priority without allocating and sorting a
+    // touch list. Only the winning stick finger is excluded below.
+    let stick = touches.iter()
+        .filter(|t| t.start_position().distance(stick_centre) <= stick_radius)
+        .min_by_key(|t| t.id());
+    if let Some(touch) = stick {
+        input.move_vec = joystick_vector(touch.position(), stick_centre, stick_radius / 1.3);
+    }
+    let mut look_id = None;
+    for touch in touches.iter() {
         let start = touch.start_position();
-        if !stick_taken && start.distance(stick_centre) <= stick_radius {
-            stick_taken = true;
-            input.move_vec = joystick_vector(touch.position(), stick_centre, stick_radius / 1.3);
+        if stick.map(|t| t.id()) == Some(touch.id()) {
             continue;
         }
         if let Some(action) = hit_button(start, size) {
@@ -555,9 +555,9 @@ fn track_touches(
         if menu_button_hit(start, size).is_some() {
             continue;
         }
-        if !look_taken && start.x > size.x / 2.0 {
-            look_taken = true;
-            input.look_delta += touch.delta();
+        if start.x > size.x / 2.0 && look_id.is_none_or(|id| touch.id() < id) {
+            look_id = Some(touch.id());
+            input.look_delta = touch.delta();
         }
     }
     // Jump is edge-triggered (M8.1): only a touch that *started*

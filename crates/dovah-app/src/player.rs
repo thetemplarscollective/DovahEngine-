@@ -1047,8 +1047,11 @@ pub fn mouse_look(
         angles.pitch =
             (angles.pitch + pitch_sign * touch.look_delta.y * sensitivity).clamp(-1.5, 1.5);
     }
-    transform.rotation =
+    let rotation =
         bevy::math::Quat::from_euler(bevy::math::EulerRot::YXZ, angles.yaw, angles.pitch, 0.0);
+    if transform.rotation != rotation {
+        transform.rotation = rotation;
+    }
 }
 
 /// Keyboard + touch movement, gravity, jumping, and stamina.
@@ -1249,7 +1252,9 @@ pub fn keyboard_move(
     physics.vy = new_vy;
     physics.grounded = new_grounded;
     physics.swimming = new_swimming;
-    transform.translation = next;
+    if transform.translation != next {
+        transform.translation = next;
+    }
 }
 
 #[cfg(test)]
