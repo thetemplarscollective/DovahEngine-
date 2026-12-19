@@ -17474,3 +17474,17 @@ Jarvis-side (restart-fragile link; GPT CI + phone
 verdict are the gates). Next gate: Dylan's run —
 menu size at 120%, theme music audible, boot mist,
 tap accuracy, session length.
+
+### §245 — v0.4.41 DELIVERED (2026-12-19): boot mist removed on Dylan's verdict
+
+Dylan ran v0.4.40 and sent the menu screenshot:
+emblem, 120% menu, Bethesda mark — and GPT's
+procedural boot-mist fog across the screen. Verdict:
+"The og fog this is shit". Mist systems + code
+removed from menu_backdrop.rs (be81b14 on
+gpt-frame-cost); clean black backdrop restored.
+Menu size at 120% drew no complaint in the shot.
+Theme-music audibility still unreported. APK
+536,025,761 B, sha256 514c33e8…, aapt versionName
+0.4.41, isGame + appCategory present; delivered in
+chat 2026-12-19.
