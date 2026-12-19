@@ -1283,7 +1283,10 @@ struct RuffleStartMenuPlayer {
 /// Leave the logo, save list and confirmation panels at authored scale.
 fn apply_menu_magnification(harness: &mut Harness) {
     let path = "MenuHolder.Menu_mc.MainList";
-    let scale = 2.45;
+    // Dylan's verdict 2026-12-19: main menu UI too big
+    // (140% in v0.4.38/39; GPT's 245% grow-menu reverted
+    // to 120% — between vanilla 100% "too small" and 140%).
+    let scale = 1.2;
     for (key, value) in [
         ("_xscale", scale * 100.0), ("_yscale", scale * 100.0),
         ("_x", 201.3 * (1.0 - scale)), ("_y", 97.0 * (1.0 - scale)),
