@@ -214,12 +214,18 @@ Scaleform-style host-driven movies. It should be proposed to ruffle-rs/ruffle
 Until then, the harness depends on this tree by path (see
 `crates/ruffle-harness/Cargo.toml`).
 
+## Menu readback
+
+0009 restores clip_children and _framesloaded from 5aa8a7a with the
+blank-line context adjusted for the clean patch chain. 0010 restores
+get_clip_variable from 89e21ba for inventory selection readback.
+
 ## Reproducing on the Riverwood performance branch
 
 From the engine root on Linux, run `bash scripts/restore-render-deps.sh`
-before Cargo. This checkout tracks eight patches and omits the upstream
+before Cargo. This checkout tracks ten patches and omits the upstream
 workspace. The script fetches the pinned commit with Git, applies all
-eight patches in order with zero fuzz, and checks the nine patched files
+ten patches in order with zero fuzz, and checks the nine patched files
 and the fallback font. It also restores the three missing Bevy PBR KTX2
 textures from the revision recorded in the crate's .cargo_vcs_info.json.
 

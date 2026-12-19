@@ -1,0 +1,66 @@
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -2710,6 +2710,63 @@
+         })
+     }
+ 
++    /// Reads a variable from a nested clip, resolved by dotted path
++    /// from the root clip (AVM1 only), e.g. `("InventoryLists_mc.
++    /// ItemsList", "selectedIndex")`.
++    ///
++    /// DOVAHENGINE PATCH (Inventory slice): the mirror of
++    /// `set_clip_variable` (patch 0006). Scaleform's host reads the
++    /// menus' list state directly — Skyrim's ItemSelect and
++    /// RequestItemCardInfo GameDelegate calls carry no index, so the
++    /// game resolves the selection from the movie itself. Stock
++    /// Ruffle has no public API for this. The value converts back
++    /// through `ExternalValue::from_avm1`, so getter properties
++    /// (e.g. BSScrollingList's `selectedIndex` / `selectedEntry`)
++    /// evaluate as they do for ActionScript. Returns `None` if the
++    /// path or the property does not resolve, or the value cannot
++    /// cross the external boundary.
++    pub fn get_clip_variable(&mut self, path: &str, name: &str) -> Option<ExternalValue> {
++        self.mutate_with_update_context(|context| {
++            if context.root_swf.is_action_script_3() {
++                tracing::warn!("get_clip_variable is AVM1-only; ignoring get of {path}.{name}");
++                return None;
++            }
++            let Some(root_clip) = context.stage.root_clip() else {
++                return None;
++            };
++            let Some(root_obj) = root_clip.object1() else {
++                return None;
++            };
++            let mut activation = Activation::from_nothing(
++                context,
++                ActivationIdentifier::root("[get_clip_variable]"),
++                root_clip,
++            );
++            // Walk the dotted path through the AVM1 object tree, as
++            // in `set_clip_variable`.
++            let mut current = root_obj;
++            for segment in path.split('.') {
++                if segment.is_empty() {
++                    continue;
++                }
++                let seg_name = AvmString::new_utf8(activation.gc(), segment);
++                let next = match current.get(seg_name, &mut activation) {
++                    Ok(value) => match value.coerce_to_object(&mut activation) {
++                        Ok(Some(obj)) => obj,
++                        _ => return None,
++                    },
++                    Err(_) => return None,
++                };
++                current = next;
++            }
++            let avm_name = AvmString::new_utf8(activation.gc(), name);
++            match current.get(avm_name, &mut activation) {
++                Ok(value) => ExternalValue::from_avm1(&mut activation, value).ok(),
++                Err(_) => None,
++            }
++        })
++    }
++
+     /// Diagnostic: read a nested clip's runtime state by dotted path
+     /// from the root clip (AVM1 only), e.g. `"HUDMovieBaseInstance.Health"`.
+     ///

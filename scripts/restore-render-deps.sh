@@ -20,7 +20,7 @@ b676de3c2ecf27a5c0851a8473b752d0c3542b7cf423793841dbb75a23c1607d  core/src/displ
 5fc3fe7e6fd4549f6691d691dd48a47c03dc0ab6fbf17f3bcb0e7db5e05ce88a  core/src/display_object/stage.rs
 87a8d0712109eb7b86e402b678e687651e4f7e5590d72a8466b701d165f4dbec  core/src/library.rs
 4d9999f62dab001f231094e971b9a2581f8a7aa91c42e031c6cc4b81d6da19b8  core/src/loader.rs
-67adc1daadaf84bdd8b1362e8efba48c3976cead0f67b590f91d2be1c5722821  core/src/player.rs
+df7a218d84b831587b64201bd1f8f8c2fbaf3b95ce48d7cf2c47b21fca248eaf  core/src/player.rs
 7169d53b641ef63abb98fc771ff1c944b53fbeab3ed040ed57d1f01339ffa32b  core/assets/notosans.subset.ttf.gz
 SUMS
 cat > "$tmp/pbr.sha" <<'SUMS'
@@ -54,7 +54,9 @@ else
         0005-nested-imports.patch \
         0006-set-clip-variable.patch \
         0007-safe-area-insets.patch \
-        0008-selection-controller-focus.patch
+        0008-selection-controller-focus.patch \
+        0009-clip-children-diagnostic.patch \
+        0010-get-clip-variable.patch
     do
         strip=1
         if [[ $patch_file == 0001-* ]]; then strip=0; fi
