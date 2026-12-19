@@ -669,7 +669,7 @@ pub fn nearest_npc_in_range_facing(
         let dx = npc.position.x - feet.x;
         let dz = npc.position.z - feet.z;
         let dist_sq = dx * dx + dz * dz;
-        if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
+        if best.is_none_or(|(prev, d)| dist_sq < d || (dist_sq == d && *ref_form_id < prev)) {
             best = Some((*ref_form_id, dist_sq));
         }
     }
@@ -695,8 +695,14 @@ pub fn dialogue_use(
     scale: Res<UiScale>,
     icons: Res<InterfaceIcons>,
     mut press_log: Option<ResMut<crate::touch::PressLog>>,
+    pause_open: Option<Res<crate::pause::PauseOpen>>,
+    character_open: Option<Res<crate::character::CharacterMenuOpen>>,
+    door_targeting: crate::doors::DoorTargeting,
 ) {
-    if open.0 || inventory_open.map(|o| o.0).unwrap_or(false) {
+    if open.0 || inventory_open.is_some_and(|o| o.0)
+        || pause_open.is_some_and(|o| o.0)
+        || character_open.is_some_and(|o| o.0)
+    {
         return;
     }
     let use_pressed = keyboard.just_pressed(KeyCode::KeyE)
@@ -716,6 +722,9 @@ pub fn dialogue_use(
         transform.translation.z,
     );
     let forward = *transform.forward();
+    if door_targeting.facing_target(feet, forward).is_some() {
+        return;
+    }
     let Some(npc_ref) = nearest_npc_in_range_facing(&talkable, feet, forward) else {
         return;
     };

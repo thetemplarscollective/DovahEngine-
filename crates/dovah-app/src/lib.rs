@@ -1829,7 +1829,7 @@ fn build_windowed_app(
         // M9: USE on a load door loads the scene on the other
         // side. Runs after movement so it sees this frame's
         // position, InGame only (never during a load). M15: USE
-        // toggles the nearest door and requests the transition
+        // toggles the nearest faced door and requests the transition
         // for a load door; the swing animates toward its target,
         // and the transition fires the frame it reaches
         // open_enough — chained in that order (no doorway-plane
@@ -1845,8 +1845,11 @@ fn build_windowed_app(
             (
                 doors::door_use,
                 dialogue::dialogue_use,
-                interact::pickup_use,
+                // Test the lower-priority container while the nearby
+                // pickup still exists. Removing it first would let a
+                // single press take both the item and the container.
                 interact::container_use,
+                interact::pickup_use,
                 doors::door_swing,
                 door_transition,
             )

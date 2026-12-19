@@ -89,10 +89,10 @@ use ruffle_harness::{synthesize_fontlib, FrameTiming, Harness, SharedWgpu, Value
 use crate::assets::AssetProvider;
 use crate::cell::{CellData, DoorTrigger, PlacedObject, SceneTarget};
 use crate::dialogue::{
-    is_facing_target, nearest_npc_in_range_facing, DialogueIndex, GameStrings, TalkableNpcs,
+    nearest_npc_in_range_facing, DialogueIndex, GameStrings, TalkableNpcs,
 };
 use crate::doors::{nearest_door_in_range_facing, Doors};
-use crate::interact::{in_use_range, Containers, Pickupables};
+use crate::interact::{nearest_container_facing, nearest_pickupable_facing, Containers, Pickupables};
 use crate::inventory::{prettify_edid, ItemCatalog, ItemDef};
 use crate::pause::GameSettings;
 use crate::player::{LookAngles, Stamina, EYE_HEIGHT};
@@ -929,66 +929,11 @@ struct CrosshairInputs<'a> {
     defs: &'a HashMap<u32, ItemDef>,
 }
 
-/// Nearest pickupable in USE range AND in the player's forward
-/// cone (mirrors `nearest_pickupable`'s range rule plus the
-/// facing check). Pure.
-fn nearest_pickupable_facing(items: &Pickupables, feet: Vec3, forward: Vec3) -> Option<u32> {
-    let mut best: Option<(u32, f32)> = None;
-    for (ref_form_id, item) in &items.items {
-        if !in_use_range(item.position, feet) {
-            continue;
-        }
-        if !is_facing_target(feet, forward, item.position) {
-            continue;
-        }
-        let dx = feet.x - item.position.x;
-        let dz = feet.z - item.position.z;
-        let dist = dx * dx + dz * dz;
-        let better = match best {
-            None => true,
-            Some((_, d)) => dist < d,
-        };
-        if better {
-            best = Some((*ref_form_id, dist));
-        }
-    }
-    best.map(|(id, _)| id)
-}
-
-/// Nearest container in USE range AND in the player's forward
-/// cone (mirrors `nearest_container`'s range rule plus the
-/// facing check). Pure.
-fn nearest_container_facing(items: &Containers, feet: Vec3, forward: Vec3) -> Option<u32> {
-    let mut best: Option<(u32, f32)> = None;
-    for (ref_form_id, item) in &items.items {
-        if !in_use_range(item.position, feet) {
-            continue;
-        }
-        if !is_facing_target(feet, forward, item.position) {
-            continue;
-        }
-        let dx = feet.x - item.position.x;
-        let dz = feet.z - item.position.z;
-        let dist = dx * dx + dz * dz;
-        let better = match best {
-            None => true,
-            Some((_, d)) => dist < d,
-        };
-        if better {
-            best = Some((*ref_form_id, dist));
-        }
-    }
-    best.map(|(id, _)| id)
-}
-
 /// Resolve the crosshair target at the player's feet, in the USE
 /// priority order (lib.rs): door > dialogue (NPC) > pickup >
 /// container. A candidate must be in range AND faced (v0.4.13:
 /// the crosshair named Embry while Dylan aimed at the fire pit
-/// — proximity alone is not a target). A candidate that cannot
-/// be named (a pickup whose def is missing and has no harvest
-/// name) falls through to the next priority instead of showing
-/// a blank target.
+/// — proximity alone is not a target). Unnamed pickups retain their verb.
 ///
 /// The name carries the verb — the player sees what USE will
 /// do, not just the name (v0.4.13: "no interaction boxes").
@@ -1044,7 +989,7 @@ fn resolve_crosshair(inputs: &CrosshairInputs, feet: Vec3, forward: Vec3) -> Cro
     }
     // Pickup: the harvest name (FLOR) or the catalog def's
     // name/weight/value. A missing def with no harvest name (an
-    // LVLI yield) falls through.
+    // LVLI yield) still owns USE, so never advertise a container below it.
     if let Some(ref_id) = nearest_pickupable_facing(inputs.pickupables, feet, forward) {
         if let Some(item) = inputs.pickupables.items.get(&ref_id) {
             if let Some(name) = &item.harvest_name {
@@ -1061,6 +1006,11 @@ fn resolve_crosshair(inputs: &CrosshairInputs, feet: Vec3, forward: Vec3) -> Cro
                     cost: Some(def.value),
                 };
             }
+            return CrosshairTarget::Target {
+                name: "Take".to_string(),
+                weight: None,
+                cost: None,
+            };
         }
     }
     // Container: the CONT base record's FULL.
@@ -2323,6 +2273,14 @@ mod tests {
                 rotation: Quat::IDENTITY,
                 harvest_name: None,
             },
+        );
+        assert_eq!(
+            resolve_crosshair(&fixture.inputs(), Vec3::ZERO, Vec3::Z),
+            CrosshairTarget::Target {
+                name: "Take".to_string(),
+                weight: None,
+                cost: None,
+            }
         );
         fixture.defs.insert(
             0x1397e,

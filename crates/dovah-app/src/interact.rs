@@ -219,48 +219,44 @@ pub(crate) fn in_use_range(target: Vec3, feet: Vec3) -> bool {
     horizontal <= USE_RANGE_M && vertical <= USE_HEIGHT_M
 }
 
-/// Nearest pickupable within USE range of the player's feet, or
-/// `None`. Pure — unit-tested.
-pub fn nearest_pickupable(items: &Pickupables, feet: Vec3) -> Option<u32> {
+/// Shared by the HUD and both USE handlers. Break distance ties by
+/// reference ID so identical placements stay stable across reloads.
+fn nearest_in_range(
+    items: impl Iterator<Item = (u32, Vec3)>,
+    feet: Vec3,
+    forward: Option<Vec3>,
+) -> Option<u32> {
     let mut best: Option<(u32, f32)> = None;
-    for (ref_form_id, item) in &items.items {
-        if !in_use_range(item.position, feet) {
+    for (id, position) in items {
+        if !in_use_range(position, feet)
+            || forward.is_some_and(|f| !crate::dialogue::is_facing_target(feet, f, position))
+        {
             continue;
         }
-        let dx = feet.x - item.position.x;
-        let dz = feet.z - item.position.z;
+        let dx = feet.x - position.x;
+        let dz = feet.z - position.z;
         let dist = dx * dx + dz * dz;
-        let better = match best {
-            None => true,
-            Some((_, d)) => dist < d,
-        };
-        if better {
-            best = Some((*ref_form_id, dist));
+        if best.is_none_or(|(prev, d)| dist < d || (dist == d && id < prev)) {
+            best = Some((id, dist));
         }
     }
     best.map(|(id, _)| id)
 }
 
-/// Nearest container within USE range of the player's feet, or
-/// `None`. Pure — unit-tested.
+pub fn nearest_pickupable(items: &Pickupables, feet: Vec3) -> Option<u32> {
+    nearest_in_range(items.items.iter().map(|(&id, v)| (id, v.position)), feet, None)
+}
+
 pub fn nearest_container(items: &Containers, feet: Vec3) -> Option<u32> {
-    let mut best: Option<(u32, f32)> = None;
-    for (ref_form_id, item) in &items.items {
-        if !in_use_range(item.position, feet) {
-            continue;
-        }
-        let dx = feet.x - item.position.x;
-        let dz = feet.z - item.position.z;
-        let dist = dx * dx + dz * dz;
-        let better = match best {
-            None => true,
-            Some((_, d)) => dist < d,
-        };
-        if better {
-            best = Some((*ref_form_id, dist));
-        }
-    }
-    best.map(|(id, _)| id)
+    nearest_in_range(items.items.iter().map(|(&id, v)| (id, v.position)), feet, None)
+}
+
+pub(crate) fn nearest_pickupable_facing(items: &Pickupables, feet: Vec3, forward: Vec3) -> Option<u32> {
+    nearest_in_range(items.items.iter().map(|(&id, v)| (id, v.position)), feet, Some(forward))
+}
+
+pub(crate) fn nearest_container_facing(items: &Containers, feet: Vec3, forward: Vec3) -> Option<u32> {
+    nearest_in_range(items.items.iter().map(|(&id, v)| (id, v.position)), feet, Some(forward))
 }
 
 /// Whether a USE press happened this frame (E on keyboard, the USE
@@ -366,7 +362,7 @@ pub fn pickup_use(
     // facing cone, or an unfaced NPC in range + a faced pickup
     // means USE does nothing at all.
     let forward = *player_transform.forward();
-    if door_targeting.action_target(feet).is_some() {
+    if door_targeting.facing_target(feet, forward).is_some() {
         return;
     }
     if let Some(talkable) = talkable {
@@ -374,7 +370,7 @@ pub fn pickup_use(
             return;
         }
     }
-    let Some(ref_form_id) = nearest_pickupable(&pickupables, feet) else {
+    let Some(ref_form_id) = nearest_pickupable_facing(&pickupables, feet, forward) else {
         return;
     };
     let Some(item) = pickupables.items.remove(&ref_form_id) else {
@@ -511,7 +507,7 @@ pub fn container_use(
     // containers. The NPC check is facing-aware (v0.4.14):
     // dialogue_use only spends the press for a FACED npc.
     let forward = *player_transform.forward();
-    if door_targeting.action_target(feet).is_some() {
+    if door_targeting.facing_target(feet, forward).is_some() {
         return;
     }
     if let Some(talkable) = talkable {
@@ -520,11 +516,11 @@ pub fn container_use(
         }
     }
     if let Some(pickupables) = pickupables {
-        if nearest_pickupable(&pickupables, feet).is_some() {
+        if nearest_pickupable_facing(&pickupables, feet, forward).is_some() {
             return;
         }
     }
-    let Some(ref_form_id) = nearest_container(&containers, feet) else {
+    let Some(ref_form_id) = nearest_container_facing(&containers, feet, forward) else {
         return;
     };
     let Some(container) = containers.items.remove(&ref_form_id) else {
@@ -669,6 +665,14 @@ mod tests {
     }
 
     #[test]
+    fn faced_pickup_ignores_closer_rear_item_and_breaks_ties_by_id() {
+        let items = pickupables_at(&[(9, -Vec3::X * 0.2), (4, Vec3::X), (2, Vec3::X)]);
+        assert_eq!(nearest_pickupable_facing(&items, Vec3::ZERO, Vec3::X), Some(2));
+        assert_eq!(nearest_pickupable_facing(&items, Vec3::ZERO, -Vec3::X), Some(9));
+        assert_eq!(nearest_pickupable_facing(&items, Vec3::ZERO, Vec3::Z), None);
+    }
+
+    #[test]
     fn nearest_container_picks_the_closest_in_range() {
         let mut containers = Containers::default();
         containers.items.insert(
@@ -776,7 +780,8 @@ mod tests {
             }
             // The player, standing at the origin at eye height.
             app.world_mut().spawn((
-                Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0)),
+                Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0))
+                    .looking_to(Vec3::X, Vec3::Y),
                 Player,
             ));
             // The tankard's entities: two sub-meshes at its
@@ -798,9 +803,29 @@ mod tests {
                 use_pressed: true,
                 ..Default::default()
             });
-            app.add_systems(Update, pickup_use);
+            use bevy::ecs::schedule::IntoScheduleConfigs;
+            app.add_systems(Update, (container_use, pickup_use).chain());
             app
         }
+
+        // A door behind the player must not steal the tankard press.
+        let mut app = test_app(true);
+        app.world_mut().resource_mut::<doors::Doors>()
+            .doors.get_mut(&0x13419).unwrap().plane_point = -Vec3::X;
+        app.update();
+        assert_eq!(app.world().resource::<Inventory>().count(0x300), 1);
+
+        // Check priority before pickup removes the last visible loose item.
+        let mut app = test_app(false);
+        let mut nearby = Containers::default();
+        nearby.items.insert(7, Container { position: Vec3::X, contents: vec![(0x300, 2)] });
+        app.insert_resource(nearby);
+        app.update();
+        assert_eq!(app.world().resource::<Inventory>().count(0x300), 1);
+        assert!(app.world().resource::<Containers>().items.contains_key(&7));
+        app.update();
+        assert_eq!(app.world().resource::<Inventory>().count(0x300), 3);
+        assert!(app.world().resource::<Containers>().items.is_empty());
 
         // No door: the tankard is picked up.
         let mut app = test_app(false);
@@ -921,7 +946,8 @@ mod tests {
         app.insert_resource(doors);
         // The player at eye height above the §89 feet.
         app.world_mut().spawn((
-            Transform::from_translation(feet + Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0)),
+            Transform::from_translation(feet + Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0))
+                .looking_to(Vec3::X, Vec3::Y),
             Player,
         ));
         app.world_mut().spawn((
@@ -1000,7 +1026,8 @@ mod tests {
         );
         app.insert_resource(catalog);
         app.world_mut().spawn((
-            Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0)),
+            Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0))
+                    .looking_to(Vec3::X, Vec3::Y),
             Player,
         ));
         let ring_pos = Vec3::new(1.0, 2.14, 0.0);
@@ -1107,7 +1134,8 @@ mod tests {
         );
         app.insert_resource(catalog);
         app.world_mut().spawn((
-            Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0)),
+            Transform::from_translation(Vec3::new(0.0, crate::player::EYE_HEIGHT, 0.0))
+                    .looking_to(Vec3::X, Vec3::Y),
             Player,
         ));
         app.world_mut().spawn((

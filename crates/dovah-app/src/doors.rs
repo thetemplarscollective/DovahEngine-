@@ -491,15 +491,13 @@ pub fn door_floor_relation(
 
 /// THE shared door resolver (§134 door fix): the one
 /// candidate-filtering/ranking implementation behind both the
-/// USE action (`nearest_door_in_range`) and the crosshair
-/// (`nearest_door_in_range_facing`) — §94 point 4. `forward:
-/// None` is action mode (no facing test); `forward: Some(v)` is
-/// crosshair mode (the facing cone is required). Gates, in
+/// live USE and crosshair (both pass forward). None is reserved
+/// for proximity queries and geometry tests. Gates, in
 /// order: horizontal distance from the feet ≤ USE_RANGE_M;
 /// floor reachability (`door_floor_relation` — replaces the old
 /// eye gate for doors; the eye rule stays in
 /// `interact.rs::in_use_range`, where pickups/containers/NPCs
-/// belong); the facing test in crosshair mode only. Ranking is
+/// belong); the facing test when forward is supplied. Ranking is
 /// lexicographic and deterministic: same-floor tier first
 /// (|Δ| ≤ STEP_HEIGHT), then smaller |Δ|, then smaller 3D
 /// distance from the feet (the pre-fix ranking metric), then
@@ -556,10 +554,7 @@ pub fn resolve_door_target(
     best.map(|(id, _, _, _)| id)
 }
 
-/// Action-mode wrapper over `resolve_door_target` (no facing
-/// test): what a USE press targets. `door_use` and the
-/// pickup/container suppression checks all call this, so a press
-/// is spent by exactly the door the suppression checks see.
+/// Proximity only. Live USE also requires the facing cone.
 pub fn nearest_door_in_range(
     doors: &Doors,
     grid: Option<&crate::scene::FloorGrid>,
@@ -594,14 +589,14 @@ pub struct DoorTargeting<'w> {
 }
 
 impl DoorTargeting<'_> {
-    /// The door a USE press at `feet` would target, if any.
+    /// Proximity only, retained for callers without a look direction.
     pub fn action_target(&self, feet: Vec3) -> Option<u32> {
         self.doors.as_deref().and_then(|doors| {
             nearest_door_in_range(doors, self.floor_grid.as_deref(), feet)
         })
     }
 
-    /// The door the crosshair at `feet` facing `forward` names,
+    /// The door both USE and the crosshair select,
     /// if any.
     pub fn facing_target(&self, feet: Vec3, forward: Vec3) -> Option<u32> {
         self.doors.as_deref().and_then(|doors| {
@@ -676,7 +671,9 @@ pub(crate) fn door_use(
         player_transform.translation.z,
     );
     let grid = floor_grid.as_deref();
-    let Some(ref_form_id) = nearest_door_in_range(doors, grid, feet) else {
+    let Some(ref_form_id) =
+        nearest_door_in_range_facing(doors, grid, feet, *player_transform.forward())
+    else {
         return;
     };
     let Some(door_ref) = doors.doors.get(&ref_form_id) else {
