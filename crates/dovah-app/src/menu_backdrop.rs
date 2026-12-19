@@ -76,9 +76,7 @@ impl Plugin for MenuBackdropPlugin {
                 Update,
                 spawn_menu_backdrop.run_if(in_state(AppState::MainMenu)),
             )
-            .add_systems(OnEnter(AppState::MainMenu), begin_mist)
-            .add_systems(Update, drift_mist.run_if(in_state(AppState::MainMenu)))
-            .add_systems(OnExit(AppState::MainMenu), (end_mist, despawn_menu_backdrop));
+            .add_systems(OnExit(AppState::MainMenu), despawn_menu_backdrop);
     }
 }
 
@@ -252,69 +250,4 @@ fn despawn_menu_backdrop(
         commands.entity(entity).despawn();
     }
     attempted.0 = false;
-}
-
-const W: usize = 224;
-const H: usize = 108;
-
-#[derive(Resource)]
-struct Mist {
-    image: Handle<Image>,
-    clear: Color,
-    next: f32,
-}
-
-fn begin_mist(mut commands: Commands, mut images: ResMut<Assets<Image>>, mut clear: ResMut<bevy::camera::ClearColor>) {
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    let image = images.add(Image::new_fill(
-        Extent3d { width: W as u32, height: H as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2, &[0; 4], TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    ));
-    commands.spawn((
-        Node { width: Val::Percent(100.), height: Val::Percent(100.),
-            position_type: PositionType::Absolute, ..default() },
-        ImageNode::new(image.clone()), GlobalZIndex(-1), Pickable::IGNORE, MenuBackdropEntity,
-    ));
-    commands.insert_resource(Mist { image, clear: clear.0, next: 0. });
-    clear.0 = Color::BLACK;
-}
-
-fn end_mist(mut commands: Commands, mist: Option<Res<Mist>>, mut clear: ResMut<bevy::camera::ClearColor>) {
-    if let Some(mist) = mist { clear.0 = mist.clear; }
-    commands.remove_resource::<Mist>();
-}
-
-// Low-resolution, smoothly interpolated density field. Keep the top black
-// and ease off behind the right-hand menu. No full-screen CPU compositing.
-fn fog_noise(x: f32, y: f32) -> f32 {
-    let hash = |a: i32, b: i32| {
-        let mut n = (a as u32).wrapping_mul(0x9e3779b9) ^ (b as u32).wrapping_mul(0x85ebca6b);
-        n = (n ^ (n >> 16)).wrapping_mul(0x7feb352d);
-        (n ^ (n >> 15)) as f32 / u32::MAX as f32
-    };
-    let (a,b) = (x.floor() as i32, y.floor() as i32);
-    let smooth = |t: f32| t*t*(3.-2.*t);
-    let (u,v) = (smooth(x - x.floor()), smooth(y - y.floor()));
-    (hash(a,b)*(1.-u) + hash(a+1,b)*u)*(1.-v)
-        + (hash(a,b+1)*(1.-u) + hash(a+1,b+1)*u)*v
-}
-
-fn drift_mist(time: Res<Time>, mist: Option<ResMut<Mist>>, mut images: ResMut<Assets<Image>>) {
-    let Some(mut mist) = mist else { return };
-    let t = time.elapsed_secs();
-    if t < mist.next { return; }
-    mist.next = t + 1./15.;
-    let Some(mut image) = images.get_mut(&mist.image) else { return };
-    let Some(pixels) = image.data.as_mut() else { return };
-    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-        let (x,y) = ((i%W) as f32/W as f32, (i/W) as f32/H as f32);
-        let curl = fog_noise(x*4. + t*0.055, y*3. + t*0.07);
-        let u = x*6. - t*0.09 + curl;
-        let v = y*5. + t*0.055 + curl*1.6;
-        let density = 0.55*fog_noise(u,v) + 0.3*fog_noise(2.1*u,2.5*v) + 0.15*fog_noise(5.*u,6.*v);
-        let fade = ((y - 0.18)*1.3).clamp(0.,1.) * (1.-0.8*x.powi(4));
-        let alpha = ((density - 0.28).max(0.).powi(2)*fade*270.) as u8;
-        pixel.copy_from_slice(&[132,138,145,alpha]);
-    }
 }
