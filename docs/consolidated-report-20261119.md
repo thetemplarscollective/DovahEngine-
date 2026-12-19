@@ -17451,3 +17451,26 @@ test evidence; phone verdict is the gate. APK
 0.4.39, isGame + appCategory present; delivered in
 chat 2026-12-19. Merge of GPT's branch into
 riverwood-build/main remains Dylan's call.
+
+### §244 — v0.4.40 DELIVERED (2026-12-19): GPT's menu/music update, main-menu magnification pulled back to 120% on Dylan's verdict
+
+GPT pushed two more commits on
+codex/riverwood-frame-cost (8f0ba12, 7bfe82f):
+Ruffle input pixels corrected, menu grown, boot mist,
+Android theme playback (xwm ungated on Android;
+scripts/ffmpeg-arm64.sh builds the ARM64 LGPL FFmpeg
+with ABI static-asserts — run here, libs at
+~/workspace/ffmpeg-lgpl-arm64, DOVAH_FFMPEG_DIR
+points the build at them), isolated menu-test APK
+packaging. Dylan directed the build (2026-12-19
+04:06), then flagged "The main menu ui is too big" —
+GPT's grow-menu had set MainList magnification to
+245% (v0.4.38/39 shipped 140%). Jarvis stopped the
+build, set scale 1.2 (8a308aa on gpt-frame-cost),
+rebuilt. APK 536,251,041 B, sha256 c5c7a291…, aapt
+versionName 0.4.40, isGame + appCategory present;
+delivered in chat 2026-12-19. Suite again not run
+Jarvis-side (restart-fragile link; GPT CI + phone
+verdict are the gates). Next gate: Dylan's run —
+menu size at 120%, theme music audible, boot mist,
+tap accuracy, session length.
