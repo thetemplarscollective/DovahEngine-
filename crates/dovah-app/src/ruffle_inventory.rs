@@ -1421,16 +1421,16 @@ fn route_inventory_input(
         wheel.clear();
         return;
     };
-    let sf = window.scale_factor();
+    let area = (window.width(), window.height());
     let mut events = input.0.lock().expect("inventory input mailbox lock");
     if let Some(pos) = window.cursor_position() {
-        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        let (x, y) = assets.viewport.pointer_pixels((pos.x, pos.y), area);
         if *last_cursor != Some((x, y)) {
             // B8: while a rotation drag is live, cursor motion
             // turns the rig's yaw (the rig's own drag scale).
             if preview.rotating {
                 if let Some((lx, _)) = *last_cursor {
-                    yaw.0 += crate::item_model::drag_yaw(x - lx);
+                    yaw.0 += crate::item_model::drag_yaw((x - lx) / assets.viewport.scale);
                 }
             }
             *last_cursor = Some((x, y));
@@ -1454,7 +1454,7 @@ fn route_inventory_input(
     }
     for touch in touches.iter_just_pressed() {
         let pos = touch.position();
-        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        let (x, y) = assets.viewport.pointer_pixels((pos.x, pos.y), area);
         *last_touch_x = Some(x);
         events.push(InventoryInputEvent::MouseMove { x, y });
         events.push(InventoryInputEvent::MouseDown { x, y });
@@ -1467,10 +1467,10 @@ fn route_inventory_input(
             continue;
         }
         let pos = touch.position();
-        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        let (x, y) = assets.viewport.pointer_pixels((pos.x, pos.y), area);
         if preview.rotating {
             if let Some(lx) = *last_touch_x {
-                yaw.0 += crate::item_model::drag_yaw(x - lx);
+                yaw.0 += crate::item_model::drag_yaw((x - lx) / assets.viewport.scale);
             }
         }
         *last_touch_x = Some(x);
@@ -1478,7 +1478,7 @@ fn route_inventory_input(
     }
     for touch in touches.iter_just_released() {
         let pos = touch.position();
-        let (x, y) = assets.viewport.stage_coords((pos.x, pos.y), sf);
+        let (x, y) = assets.viewport.pointer_pixels((pos.x, pos.y), area);
         *last_touch_x = None;
         events.push(InventoryInputEvent::MouseUp { x, y });
     }
@@ -1981,6 +1981,14 @@ mod tests {
         assert!(size.x > 428 * 3 / 2, "magnified past ShowAll 1.5x");
         // Empty rects do not map.
         assert_eq!(stage_rect_to_viewport((0.0, 0.0, 0.0, 10.0), &vp), None);
+    }
+
+    #[test]
+    fn pointer_pixels_preserve_letterbox_for_ruffle() {
+        let vp = MenuViewport::for_window((2340, 1080));
+        assert_eq!(vp.pointer_pixels((390., 180.), (780., 360.)), (1170., 540.));
+        assert_eq!(vp.pointer_pixels((700., 300.), (780., 360.)), (2100., 900.));
+        assert_eq!(vp.pointer_pixels((10., 0.), (2340., 1080.)), (10., 0.));
     }
 
     #[test]

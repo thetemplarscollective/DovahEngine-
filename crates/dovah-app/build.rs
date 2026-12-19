@@ -47,16 +47,13 @@ fn ffmpeg_link() {
         println!("cargo:rustc-link-lib=static={lib}");
     }
     println!("cargo:rustc-link-lib=m");
-    println!("cargo:rustc-link-lib=pthread");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
+        println!("cargo:rustc-link-lib=pthread");
+    }
 }
 
 fn main() {
-    // The installed FFmpeg static libs are x86_64 host
-    // builds; Android waits for the ARM64 build of the
-    // same configure line (mod xwm is gated to match).
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
-        ffmpeg_link();
-    }
+    ffmpeg_link();
     let manifest_dir = PathBuf::from(
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set"),
     );

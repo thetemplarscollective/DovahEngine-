@@ -103,7 +103,8 @@ pub struct UiSoundPlayer {
     /// The output sink — kept alive for the app's run;
     /// dropping it would stop the device stream.
     sink: Option<rodio::MixerDeviceSink>,
-    device_failed: bool,
+    retry_at: Option<std::time::Instant>,
+    theme: Option<rodio::Player>,
     bytes_cache: HashMap<String, Arc<Vec<u8>>>,
     variant_cursor: HashMap<String, usize>,
     misses_logged: HashSet<String>,
@@ -121,6 +122,8 @@ impl Plugin for UiSoundPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<UiSoundPlayer>()
             .init_resource::<HudSoundCalls>()
+            .add_systems(Update, start_theme.run_if(in_state(AppState::MainMenu)))
+            .add_systems(bevy::prelude::OnExit(AppState::MainMenu), stop_theme)
             .add_systems(
                 Update,
                 consume_hud_sound_calls.run_if(in_state(AppState::InGame)),
@@ -305,13 +308,9 @@ fn chain_string(resolved: &ResolvedSound) -> String {
 }
 
 impl UiSoundPlayer {
-    /// Decode + play WAV bytes at `gain`. Returns whether an
-    /// output device accepted the sound. The device open is
-    /// attempted once; a failure is logged once and the
-    /// player stays in resolve-and-log mode.
-    fn play_bytes(&mut self, bytes: &[u8], gain: f32) -> bool {
-        if self.device_failed {
-            return false;
+    fn output(&mut self) -> Option<&rodio::MixerDeviceSink> {
+        if self.retry_at.is_some_and(|t| std::time::Instant::now() < t) {
+            return None;
         }
         if self.sink.is_none() {
             match rodio::DeviceSinkBuilder::open_default_sink() {
@@ -320,17 +319,21 @@ impl UiSoundPlayer {
                     self.sink = Some(sink);
                 }
                 Err(e) => {
-                    self.device_failed = true;
+                    self.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                     let line = format!(
-                        "ui sound: no audio output device ({e}) — sounds resolve + log only"
+                        "ui sound: no audio output device ({e}) — retrying after 2s"
                     );
                     eprintln!("{line}");
                     crate::startup_log::log(&line);
-                    return false;
+                    return None;
                 }
             }
         }
-        let sink = self.sink.as_ref().expect("sink just opened");
+        self.sink.as_ref()
+    }
+
+    fn play_bytes(&mut self, bytes: &[u8], gain: f32) -> bool {
+        let Some(sink) = self.output() else { return false };
         let decoder = match rodio::Decoder::new(Cursor::new(bytes.to_vec())) {
             Ok(decoder) => decoder,
             Err(e) => {
@@ -470,4 +473,52 @@ mod tests {
         assert_eq!(misses.len(), 1);
         assert!(misses[0].file.is_none());
     }
+}
+
+#[derive(Clone, Resource, Default)]
+pub(crate) struct MenuTheme(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl MenuTheme {
+    // Called on the existing BSA worker after publishing the SWF. The UI
+    // never waits for decoding. Only one PCM track can be outstanding.
+    pub(crate) fn decode(self, provider: &mut AssetProvider) {
+        let tracks = provider.list_paths_with_prefix("music");
+        let path = tracks.iter().find(|path| {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+            matches!(name, "mus_maintheme.xwm" | "mus_mainmenu.xwm" | "mus_maintheme.wav")
+        }).map(String::as_str).unwrap_or("music/special/mus_maintheme.xwm");
+        let Some(data) = provider.read_file(path) else {
+            crate::startup_log::log(&format!("menu music: missing {path} ({} music entries, check Skyrim - Sounds.bsa)", tracks.len()));
+            return;
+        };
+        let wav = if path.ends_with(".wav") { Some(data) } else { crate::xwm::decode_xwm_to_wav(&data) };
+        crate::startup_log::log(&format!("menu music: {path}, {} WAV bytes", wav.as_ref().map_or(0, Vec::len)));
+        *self.0.lock().unwrap() = wav;
+    }
+}
+
+fn start_theme(theme: Option<Res<MenuTheme>>, mut audio: ResMut<UiSoundPlayer>) {
+    let Some(theme) = theme else { return };
+    if audio.theme.is_some() { return; }
+    let mut ready = theme.0.lock().unwrap();
+    if ready.is_none() { return; }
+    let Some(sink) = audio.output() else { return };
+    let bytes = ready.take().unwrap();
+    drop(ready);
+    match rodio::Decoder::new_looped(Cursor::new(bytes)) {
+        Ok(source) => {
+            let player = rodio::Player::connect_new(sink.mixer());
+            player.set_volume(0.55);
+            player.append(source);
+            audio.theme = Some(player);
+            crate::startup_log::log("menu music: loop submitted to device");
+        }
+        Err(err) => crate::startup_log::log(&format!("menu music: decoder failed {err}")),
+    }
+}
+
+fn stop_theme(mut audio: ResMut<UiSoundPlayer>, mut commands: Commands) {
+    if let Some(player) = audio.theme.take() { player.stop(); }
+    // Release even a late worker result when the user starts a game.
+    commands.remove_resource::<MenuTheme>();
 }

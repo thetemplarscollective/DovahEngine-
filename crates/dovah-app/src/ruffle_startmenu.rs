@@ -523,6 +523,8 @@ impl Plugin for RuffleStartMenuPlugin {
                 }
             });
         }
+        let theme = crate::ui_sound::MenuTheme::default();
+        app.insert_resource(theme.clone());
         let frame_mailbox = StartMenuFrameMailbox::default();
         let calls_mailbox = StartMenuCalls::default();
         let input_mailbox = StartMenuInputMailbox::default();
@@ -537,7 +539,8 @@ impl Plugin for RuffleStartMenuPlugin {
         {
             let slot = assets_slot.0.clone();
             std::thread::spawn(move || {
-                let result = prepare_startmenu_assets(&data_dir);
+                let mut provider = AssetProvider::new(&data_dir);
+                let result = prepare_startmenu_assets(&data_dir, &mut provider);
                 match &result {
                     Ok(assets) => crate::startup_log::log(&format!(
                         "ruffle start menu: assets prepared (swf {} bytes, fontlib {} bytes)",
@@ -549,6 +552,7 @@ impl Plugin for RuffleStartMenuPlugin {
                     )),
                 }
                 *slot.lock().expect("start menu assets slot lock") = Some(result);
+                theme.decode(&mut provider);
             });
         } else {
             *assets_slot.0.lock().expect("start menu assets slot lock") =
@@ -628,8 +632,7 @@ impl Plugin for RuffleStartMenuPlugin {
 /// for the slice (the dialogue sizes from the window at
 /// InGame; the boot menu has no window-size snapshot yet —
 /// a sizing refinement rides with the phone batch).
-fn prepare_startmenu_assets(data_dir: &std::path::Path) -> Result<StartMenuAssets, String> {
-    let mut provider = AssetProvider::new(data_dir);
+fn prepare_startmenu_assets(data_dir: &std::path::Path, provider: &mut AssetProvider) -> Result<StartMenuAssets, String> {
     let startmenu_swf_raw = provider
         .read_file_latest(STARTMENU_SWF_PATH)
         .ok_or_else(|| format!("{STARTMENU_SWF_PATH} not found in the game data"))?;
@@ -766,18 +769,15 @@ fn route_startmenu_input(
     let Ok(window) = windows.single() else {
         return;
     };
-    let sf = window.scale_factor();
+    let area = (window.width(), window.height());
     let mut events = input.0.lock().expect("start menu input mailbox lock");
-    for touch in touches.iter_just_pressed() {
-        let pos = touch.position();
-        let (x, y) = viewport.stage_coords((pos.x, pos.y), sf);
+    // Android may synthesize a mouse press from the same finger.
+    let pos = touches.iter_just_pressed().min_by_key(|t| t.id()).map(|t| t.position())
+        .or_else(|| mouse.just_pressed(MouseButton::Left).then(|| window.cursor_position()).flatten());
+    if let Some(pos) = pos {
+        let (x, y) = viewport.pointer_pixels((pos.x, pos.y), area);
+        crate::startup_log::log(&format!("start menu: tap {x:.0},{y:.0} / {}x{}", viewport.width, viewport.height));
         events.push(StartMenuInputEvent::Tap { x, y });
-    }
-    if mouse.just_pressed(MouseButton::Left) {
-        if let Some(pos) = window.cursor_position() {
-            let (x, y) = viewport.stage_coords((pos.x, pos.y), sf);
-            events.push(StartMenuInputEvent::Tap { x, y });
-        }
     }
     if keyboard.just_pressed(KeyCode::Tab) || keyboard.just_pressed(KeyCode::Escape) {
         events.push(StartMenuInputEvent::Key(MenuKey::Tab));
@@ -840,7 +840,11 @@ fn consume_startmenu_calls(
     mut sound_player: Option<ResMut<crate::ui_sound::UiSoundPlayer>>,
     shared_plugin: Option<Res<crate::SharedPlugin>>,
     mut provider: Option<ResMut<AssetProvider>>,
+    mut deferred: Local<Option<String>>,
 ) {
+    if let (Some(player), Some(shared), Some(assets)) = (sound_player.as_deref_mut(), shared_plugin.as_deref(), provider.as_deref_mut()) {
+        if let Some(name) = deferred.take() { crate::ui_sound::play_ui_sound(player, &shared.0, assets, &name); }
+    }
     let pending = {
         let mut guard = calls.0.lock().expect("start menu calls mailbox lock");
         std::mem::take(&mut *guard)
@@ -929,6 +933,8 @@ fn consume_startmenu_calls(
                     provider.as_deref_mut(),
                 ) {
                     crate::ui_sound::play_ui_sound(player, &shared.0, provider, &name);
+                } else {
+                    *deferred = Some(name);
                 }
             }
             StartMenuCall::FadeOutStarted => {
@@ -1270,28 +1276,20 @@ struct RuffleStartMenuPlayer {
     slow_step_logged: bool,
     capture_none_logged: bool,
     build_started: Option<Instant>,
+    release: Option<(f64, f64)>,
 }
 
-/// Touch magnification for the start menu's main list
-/// (v0.4.38, §241): 140% with the offset that keeps the
-/// list's authored right/bottom anchor fixed, so it grows
-/// left/up from its vanilla position. Whole-`Menu_mc`
-/// magnification was rejected — it pushes the Bethesda logo
-/// off the left edge. The offset is measured from the movie
-/// (entry right edge 201.3, list bottom ~97 in list space;
-/// harness probe at phone aspect + app demo). The save-list
-/// holder and confirm panel are NOT magnified: width-derived
-/// offsets for them pushed the confirm text offscreen in
-/// the app demo, and unproven scale does not ship — they
-/// stay vanilla size until measured the same way. Host
-/// input needs no compensation: Ruffle hit-tests through
-/// clip transforms.
+/// Anchor the list at its measured bottom-right (201.3, 97).
+/// Leave the logo, save list and confirmation panels at authored scale.
 fn apply_menu_magnification(harness: &mut Harness) {
     let path = "MenuHolder.Menu_mc.MainList";
-    harness.set_clip_variable(path, "_xscale", Value::Number(140.0));
-    harness.set_clip_variable(path, "_yscale", Value::Number(140.0));
-    harness.set_clip_variable(path, "_x", Value::Number(-80.0));
-    harness.set_clip_variable(path, "_y", Value::Number(-39.0));
+    let scale = 2.45;
+    for (key, value) in [
+        ("_xscale", scale * 100.0), ("_yscale", scale * 100.0),
+        ("_x", 201.3 * (1.0 - scale)), ("_y", 97.0 * (1.0 - scale)),
+    ] {
+        harness.set_clip_variable(path, key, Value::Number(value));
+    }
 }
 
 fn ruffle_startmenu_render_system(
@@ -1335,6 +1333,7 @@ fn ruffle_startmenu_render_system(
         slow_step_logged,
         capture_none_logged,
         build_started,
+        release,
     } = &mut *player;
     if harness.is_none() {
         let Some(viewport) = state.viewport else {
@@ -1408,7 +1407,6 @@ fn ruffle_startmenu_render_system(
                 "SetPlatform",
                 vec![Value::Number(0.0), Value::Bool(false)],
             );
-            apply_menu_magnification(harness);
             harness.call(
                 "sendMenuProperties",
                 vec![
@@ -1438,6 +1436,7 @@ fn ruffle_startmenu_render_system(
                     Value::Bool(true), // arg8: signed in → no login screen
                 ],
             );
+            apply_menu_magnification(harness);
             *initialized = true;
             let open_ms = build_started
                 .map(|t| t.elapsed().as_secs_f64() * 1000.0)
@@ -1556,21 +1555,28 @@ fn ruffle_startmenu_render_system(
     }
     // Inject the queued input, step the movie on its 30 fps
     // clock, capture the frame, drain the SWF→game calls.
-    let pending_input = {
-        let mut guard = input.0.lock().expect("start menu input mailbox lock");
-        std::mem::take(&mut *guard)
-    };
-    for event in pending_input {
-        match event {
-            StartMenuInputEvent::Tap { x, y } => harness.click(x as f64, y as f64),
-            StartMenuInputEvent::Key(key) => harness.press_key(key),
-        }
-    }
-    let force_first = !*first_frame_logged;
-    let (steps, new_accum) = movie_steps_due(*time_accum, state.delta_secs, force_first);
+    let (steps, new_accum) = movie_steps_due(*time_accum, state.delta_secs, !*first_frame_logged);
     *time_accum = new_accum;
     if steps == 0 {
         return;
+    }
+    // Give CLIK one actual movie frame in the pressed state.
+    if let Some((x, y)) = release.take() {
+        harness.mouse_up(x, y);
+    } else {
+        let event = {
+            let mut queue = input.0.lock().expect("start menu input mailbox lock");
+            if queue.is_empty() { None } else { Some(queue.remove(0)) }
+        };
+        match event {
+            Some(StartMenuInputEvent::Tap { x, y }) => {
+                harness.mouse_move(x as f64, y as f64);
+                harness.mouse_down(x as f64, y as f64);
+                *release = Some((x as f64, y as f64));
+            }
+            Some(StartMenuInputEvent::Key(key)) => harness.press_key(key),
+            None => {}
+        }
     }
     let timing = harness.step();
     if !*first_frame_logged {

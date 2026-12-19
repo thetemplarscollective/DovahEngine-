@@ -171,6 +171,13 @@ impl MenuViewport {
         )
     }
 
+    /// Ruffle Player::handle_event applies inverse_view_matrix itself.
+    /// UI nodes fill the window, including the movie's letterbox margins.
+    pub fn pointer_pixels(&self, pos: (f32, f32), window: (f32, f32)) -> (f32, f32) {
+        (pos.0 * self.width as f32 / window.0.max(1.0),
+         pos.1 * self.height as f32 / window.1.max(1.0))
+    }
+
     /// A tap/cursor at logical window coordinates → SWF stage
     /// coordinates. The magnification lives inside the movie
     /// (Ruffle hit-tests through clip transforms), so the host

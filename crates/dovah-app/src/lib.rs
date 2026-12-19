@@ -168,16 +168,7 @@ pub mod vtxt;
 /// (private — the spawn path runs through `scene`, the
 /// system is registered by the player + screenshot plugins).
 mod water;
-/// XWM / FUZ decoding (audio slice 2): music + voice
-/// decoded in-engine through the LGPL FFmpeg static
-/// build (§229). No consumer yet — the MUSC/MUST and
-/// dialogue wiring is the next step — so the entry
-/// points are intentionally unused for now. Gated off
-/// Android until the ARM64 build of the same FFmpeg
-/// configure line exists (the installed static libs are
-/// x86_64); nothing audible is lost, the decoder has no
-/// consumer yet.
-#[cfg(not(target_os = "android"))]
+/// XWM decoded with the ABI-checked ARM64 FFmpeg build on Android.
 #[allow(dead_code)]
 mod xwm;
 
