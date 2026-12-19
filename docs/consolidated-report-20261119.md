@@ -17427,3 +17427,27 @@ sha256 bdb948bf…, aapt versionName 0.4.38, isGame +
 appCategory present; delivered in chat 2026-12-16.
 Next gate: Dylan's S25 run — menu size/sharpness,
 tap accuracy, inventory open cost, session length.
+
+### §243 — v0.4.39 DELIVERED (2026-12-19): GPT's riverwood-frame-cost branch built to APK at Dylan's direction
+
+Dylan directed (2026-12-18, voice): GPT ("Sophia")
+updated the repo, build the APK and see. GPT's branch
+origin/codex/riverwood-frame-cost (6 commits on
+0c5a4c1): frame-cost work (stream scene triangles,
+reuse particle/water buffers, avoid redundant touch
+sorting/player writes/asset-mirror scans/Ruffle menu
+uploads), USE matched to HUD facing with one action
+per press, clean-checkout restore script (pinned
+Ruffle + Bevy PBR assets), CI ARM64 check on branch
+pushes, and restoration of the omitted 0009/0010
+Ruffle patch files. Built in dovah-gpt-wt (branch
+gpt-frame-cost, version bump 5c9e79b). Two runtime
+restarts killed the host test-suite link mid-flight
+(63 min + 57 min); the suite was then skipped by
+Jarvis's call and the APK built directly — suite NOT
+run on this side for v0.4.39, GPT's CI is the only
+test evidence; phone verdict is the gate. APK
+534,456,993 B, sha256 5b9da8bf…, aapt versionName
+0.4.39, isGame + appCategory present; delivered in
+chat 2026-12-19. Merge of GPT's branch into
+riverwood-build/main remains Dylan's call.
